@@ -26,6 +26,7 @@
 
 #include "diagnostics.h"
 #include "guest_native/guest_native.h"
+#include "oracle_trace.h"
 
 REXCVAR_DEFINE_BOOL(lavender_loading_screen_minimum, false, "Lavender Shift",
                     "Keep the console's minimum time on screen for loading screens even when "
@@ -53,6 +54,7 @@ bool ShowWithoutMinimum(PPCContext& ctx, uint8_t* base) {
         uint32_t(*rex::memory::GuestPtr<rex::be_u32*>(base, renderer + kMinimumOffset)));
     diagnostics::RecordEvent("loading_screen.minimum_skipped",
                              {{"seconds", fmt::format("{:.2f}", minimum)}});
+    oracle_trace::NoteLoadingScreen(minimum);
   }
   *deadline = kNoDeadline;
   return true;

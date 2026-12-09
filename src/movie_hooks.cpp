@@ -21,6 +21,7 @@
 
 #include "dev_options.h"
 #include "movie_hooks.h"
+#include "oracle_trace.h"
 
 REXCVAR_DEFINE_BOOL(lavender_skip_intro_movies, true, "Lavender Shift",
                     "Skip the logo movies at boot (media/ui/videos/splash_intros)");
@@ -34,6 +35,7 @@ std::atomic<uint32_t> g_skipped{0};
 void ObserveGuestFileOpen(std::string_view guest_path) {
   // The launch-options object is read during boot, before the first step.
   lavender_shift::dev_options::Update();
+  lavender_shift::oracle_trace::NoteFileOpen(guest_path);
   if (guest_path.size() < 4) return;
   std::string path(guest_path);
   for (char& c : path) c = char(std::tolower(static_cast<unsigned char>(c)));

@@ -54,6 +54,7 @@ set(LAVENDER_SHIFT_SOURCES
     src/camera_editor.cpp
     src/cvar_cycle.cpp
     src/movie_hooks.cpp
+    src/oracle_trace.cpp
     src/pause_menu_hooks.cpp
     src/wide_view.cpp
     src/ui/photo_export.cpp

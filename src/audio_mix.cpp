@@ -196,4 +196,14 @@ void Update() {
   REXLOG_INFO("Audio mix: re-applied snapshot {}", current);
 }
 
+bool CurrentSnapshots(std::array<int32_t, 9>& out) {
+  if (!table || table <= kTableInMixer) return false;
+  const uint32_t mixer = table - kTableInMixer;
+  if (!Readable(mixer + kCurrentByGroup, 36)) return false;
+  for (uint32_t g = 0; g < 9; ++g) {
+    out[g] = int32_t(LoadU32(mixer + kCurrentByGroup + 4 * g));
+  }
+  return true;
+}
+
 }  // namespace lavender_shift::audio_mix

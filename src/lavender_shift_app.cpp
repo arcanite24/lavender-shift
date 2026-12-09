@@ -31,6 +31,7 @@
 #include "platform/display_hdr.h"
 #include "graphics_hooks.h"
 #include "movie_hooks.h"
+#include "oracle_trace.h"
 #include "wide_view.h"
 #include "ui/photo_export.h"
 #include "cvar_cycle.h"
@@ -641,6 +642,7 @@ void LavenderShiftApp::OnShutdown() {
   rex::ui::UnregisterBind("bind_fullscreen");
   if (!kQuitKeys.empty()) rex::ui::UnregisterBind("bind_quit");
   lavender_shift::movies::Uninstall();
+  lavender_shift::oracle_trace::Shutdown();
   lavender_shift::wide_view::SetNarrowCallback(nullptr);
   rex::cvar::UnregisterChangeCallbacks("lavender_hor_plus");
   rex::cvar::UnregisterChangeCallbacks("lavender_master_volume");
