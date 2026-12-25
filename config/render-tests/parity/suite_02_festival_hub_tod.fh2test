@@ -1,0 +1,22 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Global Parity Suite 02: FH2 Festival Overlook Sky & Time-of-Day Sweep (Sunrise / Noon / Sunset / Night).
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 6.5
+capture 1020 tod_sunrise
+cvar 1080 lavender_cheat_time_of_day 12.5
+capture 1260 tod_noon
+cvar 1320 lavender_cheat_time_of_day 18.25
+capture 1500 tod_sunset
+cvar 1560 lavender_cheat_time_of_day 22.5
+capture 1740 tod_night
+capture 1746 burst_night_f00
+capture 1748 burst_night_f01
+capture 1750 burst_night_f02
+capture 1752 burst_night_f03
+stop 1820

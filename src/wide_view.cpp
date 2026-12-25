@@ -26,6 +26,7 @@
 #include <rex/ppc/context.h>
 
 #include "guest_memory.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "wide_view.h"
 
 namespace {
@@ -73,7 +74,10 @@ void LavenderViewportAspect(PPCContext& context, [[maybe_unused]] uint8_t* base,
 
 namespace lavender_shift::wide_view {
 
-void SetAspectScale(float scale) { g_scale.store(scale, std::memory_order_relaxed); }
+void SetAspectScale(float scale) {
+  g_scale.store(scale, std::memory_order_relaxed);
+  lavender_shift::native_renderer::forzatech_bridge::SetViewportAspectScale(scale);
+}
 
 void SetNarrowCallback(std::function<void(bool)> callback) {
   std::lock_guard lock(g_callback_mutex);
@@ -90,10 +94,14 @@ void Update() {
   const bool game_recent = game != 0 && frame - game <= 2;
   const bool map_recent = map != 0 && frame - map <= 3;
   const bool game_gone = game == 0 || frame - game > 30;
-  const bool now_narrow = narrow ? !game_recent : (game_gone || (map_recent && frame - game > 3));
+  const bool map_only = map_recent && (!game_recent || (frame - game > 3));
+  const bool now_narrow = narrow ? !game_recent : (game_gone || map_only);
+  lavender_shift::native_renderer::forzatech_bridge::SetGameViewActive(game_recent);
+  lavender_shift::native_renderer::forzatech_bridge::SetMapViewActive(now_narrow && map_recent);
   if (now_narrow == narrow) return;
   narrow = now_narrow;
   g_narrow.store(narrow, std::memory_order_relaxed);
+  lavender_shift::native_renderer::forzatech_bridge::SetNarrowView(narrow);
   std::function<void(bool)> callback;
   {
     std::lock_guard lock(g_callback_mutex);

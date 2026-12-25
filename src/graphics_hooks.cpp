@@ -11,11 +11,13 @@
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
+#include <rex/perf/counter.h>
 #include <rex/ppc/context.h>
 #include <rex/ui/upscaler.h>
 
 #include "graphics_hooks.h"
 #include "guest_memory.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "render_settings.h"
 #include "simulation_hooks.h"
 
@@ -137,6 +139,23 @@ void LavenderCameraFieldOfView(PPCRegister& f1) {
   CountHook(kFieldOfView);
   const double scale = REXCVAR_GET(lavender_fov_scale);
   if (scale != 1.0) f1.f64 = double(float(f1.f64 * scale));
+}
+
+// Guest VdSwap call site (TU v2 0x82B728B8 inside sub_82B72530).
+void LavenderObserveGraphicsFrame() {
+  PROFILE_SOURCE_FRAME();
+  const uint64_t source_frame =
+      uint64_t(rex::perf::GetTotalCounter(rex::perf::CounterId::kSourceFrameCount));
+  lavender_shift::native_renderer::forzatech_bridge::ObserveVdSwap(source_frame);
+}
+
+// Guest save decrypted site (TU v2 0x82DEE0D4: r24 = size, [r30] = buffer).
+void LavenderObserveSaveDecrypted(PPCRegister& r24, PPCRegister& r30) {
+  const uint32_t size = r24.u32;
+  const uint32_t addr =
+      lavender_shift::guest::Readable(r30.u32, 4u) ? lavender_shift::guest::LoadU32(r30.u32) : 0u;
+  if (addr == 0u || size == 0u || size > (16u << 20)) return;
+  lavender_shift::native_renderer::forzatech_bridge::NotifySaveDecrypted();
 }
 
 namespace {

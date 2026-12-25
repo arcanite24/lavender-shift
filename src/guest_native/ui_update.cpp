@@ -32,6 +32,7 @@
 #include <rex/ppc/func.h>
 
 #include "guest_native/guest_native.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
 REXCVAR_DEFINE_UINT32(lavender_ui_update_interval,
                       1, "Lavender Shift",
@@ -50,7 +51,10 @@ namespace {
 uint32_t Interval() { return REXCVAR_GET(lavender_ui_update_interval); }
 // Also on while SAVE GAME waits: the title's full save runs from here
 // (src/manual_save.cpp).
-bool Enabled() { return Interval() > 1 || manual_save::Pending(); }
+bool Enabled() {
+  return Interval() > 1 || manual_save::Pending() ||
+         lavender_shift::native_renderer::forzatech_bridge::IsNativeFullBypassActive();
+}
 
 // Only the simulation thread runs the update and the controls' submissions.
 constexpr size_t kMaxControls = 16;
@@ -76,19 +80,30 @@ void CloseRecording() {
 
 bool UiUpdateNative(PPCContext& ctx, uint8_t* base) {
   manual_save::Update();
-  if (Interval() <= 1) return false;  // the original updates
+  const bool stage4_hud =
+      lavender_shift::native_renderer::forzatech_bridge::IsNativeFullBypassActive();
+  if (Interval() <= 1 && !stage4_hud) return false;  // the original updates
   CloseRecording();
   if (ctx.r3.u32 != state.ui_object) {
     state = State{};
     state.ui_object = ctx.r3.u32;
   }
-  if (state.control_count != 0 && state.skipped + 1 < Interval()) {
+  const double dt = ctx.f1.f64;
+  bool should_skip = false;
+  if (stage4_hud && dt > 0.0 && dt < 0.05) {
+    should_skip = (state.carried + dt) < 0.048 && state.skipped < 6;
+  } else if (state.control_count != 0 && state.skipped + 1 < Interval()) {
+    should_skip = true;
+  }
+  if (should_skip) {
     ++state.skipped;
-    state.carried += ctx.f1.f64;
-    for (size_t i = 0; i < state.control_count; ++i) {
-      PPCContext call = ctx;
-      call.r3.u64 = state.controls[i];
-      __imp__sub_829435A0(call, base);
+    state.carried += dt;
+    if (!stage4_hud) {
+      for (size_t i = 0; i < state.control_count; ++i) {
+        PPCContext call = ctx;
+        call.r3.u64 = state.controls[i];
+        __imp__sub_829435A0(call, base);
+      }
     }
     return true;  // the rest of the update waits for the next full frame
   }
@@ -107,6 +122,9 @@ bool CustomRendererNative(PPCContext& ctx, uint8_t* /*base*/) {
     bool seen = false;
     for (size_t i = 0; i < state.recording_count; ++i) seen |= state.recording[i] == control;
     if (!seen) state.recording[state.recording_count++] = control;
+  }
+  if (lavender_shift::native_renderer::forzatech_bridge::IsNativeFullBypassActive()) {
+    return true;
   }
   return false;  // the original submits
 }

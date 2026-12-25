@@ -165,6 +165,7 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   std::unique_ptr<MenuScreen> Camera();
   std::unique_ptr<MenuScreen> HdrCalibration();
   std::unique_ptr<MenuScreen> Graphics();
+  std::unique_ptr<MenuScreen> NativeGraphics();
   std::unique_ptr<MenuScreen> Audio();
   std::unique_ptr<MenuScreen> Gameplay();
   std::unique_ptr<MenuScreen> Debug();
@@ -787,6 +788,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   }
   rows.push_back(Setting("MASTER VOLUME", std::move(volumes)));
   rows.push_back(Toggle("MUTE", "audio_mute"));
+  rows.push_back(Toggle("NATIVE AUDIO ENGINE (SHIFT ENGINE)", "lavender_native_audio"));
   const auto mix = [&](std::string label, std::string name) {
     std::vector<Choice> levels;
     for (int percent = 0; percent <= 200; percent += 10) {
@@ -951,8 +953,71 @@ std::unique_ptr<MenuScreen> SettingsPages::Cheats() {
   return std::make_unique<MenuScreen>("CHEATS", std::move(rows), std::move(note));
 }
 
+std::unique_ptr<MenuScreen> SettingsPages::NativeGraphics() {
+  std::vector<MenuRow> rows;
+  rows.push_back(Setting("3D RENDERER",
+                         {{"XENOS (RETAIL)", {{"lavender_native_renderer", "\"xenos\""}}},
+                          {"NATIVE FORZATECH (VULKAN)", {{"lavender_native_renderer", "\"native\""}}}}));
+  rows.push_back(Setting(
+      "TARGET RESOLUTION",
+      {{"MONITOR NATIVE", {{"lavender_native_target_width", "0"}, {"lavender_native_target_height", "0"}}},
+       {"1280 X 720 (720P)", {{"lavender_native_target_width", "1280"}, {"lavender_native_target_height", "720"}}},
+       {"1920 X 1080 (1080P)", {{"lavender_native_target_width", "1920"}, {"lavender_native_target_height", "1080"}}},
+       {"2560 X 1440 (1440P)", {{"lavender_native_target_width", "2560"}, {"lavender_native_target_height", "1440"}}},
+       {"3840 X 2160 (4K)", {{"lavender_native_target_width", "3840"}, {"lavender_native_target_height", "2160"}}}}));
+  rows.push_back(Setting("ASPECT RATIO",
+                         {{"AUTO", {{"lavender_native_aspect", "\"auto\""}}},
+                          {"16:9", {{"lavender_native_aspect", "\"16:9\""}}},
+                          {"16:10", {{"lavender_native_aspect", "\"16:10\""}}},
+                          {"21:9", {{"lavender_native_aspect", "\"21:9\""}}},
+                          {"32:9", {{"lavender_native_aspect", "\"32:9\""}}}}));
+  rows.push_back(Setting("RENDER SCALE",
+                         {{"50%", {{"lavender_native_render_scale_pct", "50"}}},
+                          {"67%", {{"lavender_native_render_scale_pct", "67"}}},
+                          {"75%", {{"lavender_native_render_scale_pct", "75"}}},
+                          {"100%", {{"lavender_native_render_scale_pct", "100"}}},
+                          {"125%", {{"lavender_native_render_scale_pct", "125"}}},
+                          {"150%", {{"lavender_native_render_scale_pct", "150"}}}}));
+  rows.push_back(Setting("QUALITY PRESET",
+                         {{"RETAIL PURE", {{"lavender_native_renderer_quality", "4"}}},
+                          {"LOW", {{"lavender_native_renderer_quality", "0"}}},
+                          {"MEDIUM", {{"lavender_native_renderer_quality", "1"}}},
+                          {"HIGH", {{"lavender_native_renderer_quality", "2"}}},
+                          {"ULTRA", {{"lavender_native_renderer_quality", "3"}}},
+                          {"CUSTOM", {{"lavender_native_renderer_quality", "5"}}}}));
+  rows.push_back(Setting("NATIVE MSAA",
+                         {{"OFF (1X)", {{"lavender_native_renderer_msaa", "1"}}},
+                          {"2X", {{"lavender_native_renderer_msaa", "2"}}},
+                          {"4X", {{"lavender_native_renderer_msaa", "4"}}}}));
+  rows.push_back(Setting("SHADOW RESOLUTION",
+                         {{"OFF", {{"lavender_native_renderer_shadow_size", "0"}}},
+                          {"1024", {{"lavender_native_renderer_shadow_size", "1024"}}},
+                          {"2048", {{"lavender_native_renderer_shadow_size", "2048"}}},
+                          {"4096", {{"lavender_native_renderer_shadow_size", "4096"}}}}));
+  rows.push_back(Setting("SHADOW CASCADES",
+                         {{"2", {{"lavender_native_renderer_shadow_cascades", "2"}}},
+                          {"3", {{"lavender_native_renderer_shadow_cascades", "3"}}}}));
+  rows.push_back(Setting("RAY TRACING",
+                         {{"OFF", {{"lavender_native_renderer_rt", "0"}}},
+                          {"HYBRID", {{"lavender_native_renderer_rt", "1"}}},
+                          {"PATH TRACE", {{"lavender_native_renderer_rt", "2"}}}}));
+  rows.push_back(Setting("BYPASS STAGE",
+                         {{"STAGE 1 (GPU SKIP)", {{"lavender_native_renderer_bypass_stage", "1"}}},
+                          {"STAGE 2 (+CMDBUF)", {{"lavender_native_renderer_bypass_stage", "2"}}},
+                          {"STAGE 3 (+DIRECT DRAW, RETAIL HUD)", {{"lavender_native_renderer_bypass_stage", "3"}}},
+                          {"STAGE 4 (NATIVE HUD)", {{"lavender_native_renderer_bypass_stage", "4"}}}}));
+  rows.push_back(Setting("COMPARE MODE",
+                         {{"OFF", {{"lavender_native_renderer_compare", "0"}}},
+                          {"SPLIT (XENOS | NATIVE)", {{"lavender_native_renderer_compare", "1"}}},
+                          {"DIFF HEATMAP", {{"lavender_native_renderer_compare", "2"}}},
+                          {"SIDE BY SIDE", {{"lavender_native_renderer_compare", "3"}}}}));
+  rows.push_back(Toggle("NATIVE WMV9 FMV", "lavender_native_fmv"));
+  return std::make_unique<MenuScreen>("NATIVE RENDERER", std::move(rows));
+}
+
 std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
   std::vector<MenuRow> rows;
+  rows.push_back(Page("NATIVE RENDERER (SHIFT ENGINE)", &SettingsPages::NativeGraphics));
   // Presets leave the frame rate alone (DISPLAY > FRAME RATE), but for
   // CONSOLE, which also runs the console's 30.
   const auto preset = [](const char* scale, const char* effect, const char* msaa_off,

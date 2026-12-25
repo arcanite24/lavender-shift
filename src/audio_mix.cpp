@@ -206,4 +206,8 @@ bool CurrentSnapshots(std::array<int32_t, 9>& out) {
   return true;
 }
 
+uint32_t MixerAddress() {
+  return (table && table > kTableInMixer) ? (table - kTableInMixer) : 0u;
+}
+
 }  // namespace lavender_shift::audio_mix

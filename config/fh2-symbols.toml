@@ -52,6 +52,21 @@ executable = "default.xex"  # USA disc with TU v2 applied
 "event.class_stamp" = 0x82743170          # stamps the event class into bucket-0 records
 "ai.spawn_config_filled" = 0x82511B18     # in sub_82511790: AI racer config at r1+464 filled
 "ai.config_filler" = 0x82B2D6C0           # fills it from AISkills and AIRubberbands
+"gpu.vdswap_call" = 0x82B728B8            # VdSwap call site inside sub_82B72530
+"d3d.run_command_buffer" = 0x824268E8     # D3DDevice_RunCommandBuffer (Stage 2 PM4 bypass)
+"d3d.draw_indexed_vertices" = 0x82426268  # D3DDevice_DrawIndexedVertices (Stage 3 direct draw bypass)
+"d3d.draw_vertices" = 0x82425E50          # D3DDevice_DrawVertices (Stage 3 direct draw bypass)
+# 0x8241DB40 (BeginVertices), 0x82418A70 (BeginIndexedVertices), 0x82464680 (SetDepthStencilSurface) are non-elidable state/allocation calls.
+"save.after_decrypt" = 0x82DEE0D4         # r24 size, [r30] buffer after save decryption
+"ui.pause_menu_bind" = 0x8265F0D0         # CAnthem_PauseMenu bind entry
+"ui.pause_menu_unbind" = 0x8265F950       # CAnthem_PauseMenu unbind entry
+"game_control.singleton" = 0x83429C84     # CGameControl* ([gc + 0] == 0 in gameplay)
+"load_game.singleton" = 0x8342BA58        # LoadGame* ([loader + 0] == 24 when ready; 22 in FH1)
+"car.presentation_deferred_vtable" = 0x822503AC
+"audio.set_category_volume" = 0x82D34798  # (dynamics, category, f1=gain); 22 cats x 10 groups, stride 88
+"components.type_count" = 0x83424B54    # total registered game component type slots
+"components.activity_mgr_idx" = 0x834467B4  # CActivityManager component slot index
+"components.satnav_idx" = 0x83446998    # CSatNav component slot index
 
 [offsets]
 "render.scenario_skip_shadow" = 0x194      # bool control in each scenario
@@ -80,3 +95,14 @@ executable = "default.xex"  # USA disc with TU v2 applied
 "ai_config.start_catch_up_distance" = 436
 "ai_config.stop_catch_up_distance" = 440
 "ai_config.catch_up_factor" = 444
+"car.dynamics_interface" = 0x2D90         # CCar -> ICarDynamics*
+"car.presentation_interface" = 0x2D94     # CCar -> ICarPresentation*
+"car.driver_type" = 11728                 # 0 = player, 4 = traffic/SLOD
+"car.car_id" = 11856                      # 0x2E50 Data_Car Id
+"car.checkpoint_tracker" = 11744          # stride 144 (96 in FH1)
+"car_presentation.model" = 5676           # 0x162C -> CCarModel*
+"car_body.world_pos" = 0x4EE0             # CG world pos on body = dyn - 0xAD0 (+64 vs FH1 0x4EA0)
+"car_dyn.wheel_stride" = 1040             # 0x410 per wheel (1024 in FH1)
+"car_dyn.wheel_contact" = 800             # 0x320 (+4 vs FH1 796)
+"audio.radio_system" = 52                 # CAudioManager + 52 -> CRadioSystem* (+164 cur, +168 off)
+"audio.group_stride" = 88                 # CAudioDynamics + 8 + group*88 + cat*4 (22 cats x 10 groups)

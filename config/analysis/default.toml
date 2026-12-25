@@ -35,7 +35,8 @@ host_overridden_functions = [0x82B72EA8, 0x82448D90, 0x831DDA78,
     0x83191FA8, 0x83192F58, 0x831999C8, 0x831999A0, 0x830B1B30, 0x8246D418,
     0x8261C510, 0x82D404E8, 0x824F81E0, 0x824F8310, 0x824F8488,
     0x83000358, 0x829435A0, 0x82450288, 0x82446498, 0x82451660, 0x8244F030,
-    0x824516C0, 0x8244EFF0, 0x824517C8, 0x82F6A310]
+    0x824516C0, 0x8244EFF0, 0x824517C8, 0x82F6A310,
+    0x824268E8, 0x82426268, 0x82425E50, 0x8241DB40, 0x82418A70, 0x82464680]
 fold_rodata_loads = true
 host_local_register_saves = true
 host_local_lr = true
@@ -924,6 +925,102 @@ address = 0x823FDEF4
 name = "LavenderObserveSimulationDelta"
 registers = ["f31"]
 
+# TU2 read-only probes. Observe original branches, never change a register.
+# Compare the per-step sample to actual wheel tests and accepted contacts.
+[[midasm_hook]]
+address = 0x82EB8C50
+name = "LavenderTraceWheelTest"
+registers = ["r3", "r6"]
+
+[[midasm_hook]]
+address = 0x82EB9038
+name = "LavenderTraceWheelAccepted"
+registers = ["r26", "r31", "r24"]
+
+# FIZ manager requests, async queue, resident and released slots. Observe
+# the consumer after the status store, including the separate dirty path.
+[[midasm_hook]]
+address = 0x82EA3AB8
+name = "LavenderTraceFizAcquire"
+registers = ["r4"]
+
+[[midasm_hook]]
+address = 0x82EA3B38
+name = "LavenderTraceFizRelease"
+registers = ["r3"]
+
+[[midasm_hook]]
+address = 0x82EA39A8
+name = "LavenderTraceFizAttach"
+registers = ["r30", "r31"]
+
+[[midasm_hook]]
+address = 0x82EA1EE4
+name = "LavenderTraceFizAttach"
+registers = ["r28", "r31"]
+
+[[midasm_hook]]
+address = 0x82EA3A78
+name = "LavenderTraceFizDetach"
+registers = ["r30", "r31"]
+
+[[midasm_hook]]
+address = 0x82EA23D8
+name = "LavenderTraceFizSubmit"
+registers = ["r29", "r31"]
+
+[[midasm_hook]]
+address = 0x82EA1E60
+name = "LavenderTraceFizDetach"
+registers = ["r31", "r30"]
+
+# The fall branch, the two request producers, and return from the dynamics
+# placement call on the normal recovery path. Other placement paths are separate.
+[[midasm_hook]]
+address = 0x82D0AAD8
+name = "LavenderTraceRecoveryCheck"
+registers = ["r3"]
+
+[[midasm_hook]]
+address = 0x82D0AD68
+name = "LavenderTraceWaypointReset"
+registers = ["r31"]
+
+[[midasm_hook]]
+address = 0x82D0ADB0
+name = "LavenderTraceDistanceReset"
+registers = ["r31"]
+
+[[midasm_hook]]
+address = 0x82D0ADF0
+name = "LavenderTraceSlowReset"
+registers = ["r31"]
+
+[[midasm_hook]]
+address = 0x82D0AE74
+name = "LavenderTraceInvertedReset"
+registers = ["r31"]
+
+[[midasm_hook]]
+address = 0x82D0AEA0
+name = "LavenderTraceFall"
+registers = ["r31"]
+
+[[midasm_hook]]
+address = 0x82D1BA40
+name = "LavenderTraceRequest"
+registers = ["r11"]
+
+[[midasm_hook]]
+address = 0x82D1D254
+name = "LavenderTraceRequest"
+registers = ["r11"]
+
+[[midasm_hook]]
+address = 0x82512184
+name = "LavenderTracePlacement"
+registers = ["r29"]
+
 # Graphics settings (src/graphics_hooks.cpp). Each site's nine instructions
 # match FH1 v4's.
 
@@ -1164,3 +1261,27 @@ registers = ["r3", "r24"]
 address = 0x82D8ABEC
 name = "LavenderAcceptModdedFileSize"
 registers = ["r1", "r6", "r31"]
+
+# Native ForzaTech renderer & audio bridge hooks (FH2 TU v2 verified).
+# VdSwap call site inside sub_82B72530 (bl 0x832f22e4 -> __imp__VdSwap).
+[[midasm_hook]]
+address = 0x82B728B8
+name = "LavenderObserveGraphicsFrame"
+registers = []
+
+# Save decrypted site (r24 = size, [r30] = buffer pointer).
+[[midasm_hook]]
+address = 0x82DEE0D4
+name = "LavenderObserveSaveDecrypted"
+registers = ["r24", "r30"]
+
+# CAnthem_PauseMenu bind/unbind entry hooks for native pause blur & Stage 4 gate.
+[[midasm_hook]]
+address = 0x8265F0D0
+name = "LavenderPauseMenuBind"
+registers = []
+
+[[midasm_hook]]
+address = 0x8265F950
+name = "LavenderPauseMenuUnbind"
+registers = []

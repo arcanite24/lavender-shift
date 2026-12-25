@@ -16,6 +16,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <cstring>
 
 #include <fmt/format.h>
 
@@ -26,6 +27,7 @@
 
 #include "diagnostics.h"
 #include "guest_native/guest_native.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "oracle_trace.h"
 
 REXCVAR_DEFINE_BOOL(lavender_loading_screen_minimum, false, "Lavender Shift",
@@ -49,6 +51,19 @@ bool ShowWithoutMinimum(PPCContext& ctx, uint8_t* base) {
   const uint32_t renderer = ctx.r3.u32;
   __imp__sub_8261C510(ctx, base);
   auto* deadline = rex::memory::GuestPtr<rex::be_u64*>(base, renderer + kDeadlineOffset);
+  if (lavender_shift::native_renderer::forzatech_bridge::ShouldHoldLoadingScreenForPriming()) {
+    const uint64_t raw = *deadline;
+    double d = 0.0;
+    std::memcpy(&d, &raw, sizeof(d));
+    if (d > 0.0 && d < 1e9) {
+      d += 3.0;
+      uint64_t ext = 0;
+      std::memcpy(&ext, &d, sizeof(ext));
+      *deadline = ext;
+    }
+    lavender_shift::native_renderer::forzatech_bridge::RegisterLoadingScreenDeadline(renderer);
+    return true;
+  }
   if (uint64_t(*deadline) != kNoDeadline) {
     const float minimum = std::bit_cast<float>(
         uint32_t(*rex::memory::GuestPtr<rex::be_u32*>(base, renderer + kMinimumOffset)));

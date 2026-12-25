@@ -283,3 +283,33 @@ how = """Mapper and masked comparison; the gates' log (`lavender_audio_update_lo
 confidence = """confirmed"""
 note = """Because the drain rate is already near the console's, skipping calls saves almost nothing: no measurable process CPU change (4.08 against 4.04 cores)."""
 source = """src/guest_native/audio_update.cpp"""
+
+[[finding]]
+group = """Native renderer state"""
+name = """CGameControl, LoadGame ready state, save decryption, and CCar/wheel layout deltas"""
+v2 = """CGameControl 0x83429C84 ([gc+0]==0 gameplay); LoadGame 0x8342BA58 ([loader+0]==24 ready); save decrypt 0x82DEE0D4 (r24 size, [r30] ptr); CAnthem_PauseMenu bind 0x8265F0D0 / unbind 0x8265F950; CCarPresentationDeferred vtable 0x822503AC; CCarPresentation+5676 CCarModel*; body+0x4EE0 CG world pos; wheel stride 1040 (0x410), contact +800"""
+fh1_v4 = """FH1 LoadGame ready == 22, body+0x4EA0, wheel stride 1024, contact +796"""
+what = """Captures the FH2 TU v2 struct deltas required by the Shift Engine native renderer and audio bridges: LoadGame reaches state 24 (not 22) when gameplay is ready; car physics CG world position moved +64 bytes to body+0x4EE0; the per-wheel struct grew by 16 bytes to 1040 bytes with contact at +800 (fields before +724 including hub pos +208 and forward +272 remain unchanged)."""
+how = """TU2 class vtable decompilation (vtable_CWaitForLoadingComplete_States, vtable_CAttemptToAcquireGameControl_States, vtable_CCar, vtable_CCarDynamics, vtable_CCarPresentation_Presentation_Unified) and fh2_index.py queries."""
+confidence = """confirmed"""
+source = """src/native_renderer/forzatech_bridge/forzatech_bridge.cpp; config/fh2-symbols.toml"""
+
+[[finding]]
+group = """Audio"""
+name = """CAudioDynamics 22-category volume setter and CRadioSystem station offsets"""
+v2 = """sub_82D34798(dynamics, category, f1=gain); group gain matrix dynamics + 8 + group*88 + cat*4 (22 categories x 10 groups); CAudioManager+52 -> CRadioSystem* (+164 current station, +168 off station)"""
+fh1_v4 = """FH1 base sub_82BAE4B0 (21 categories x 9 groups, stride 84)"""
+what = """FH2 adds SatNav (19) and RallyCoDriver (21) for 22 total audio categories across 10 snapshot groups (stride 88 bytes). During native audio playback, muting categories 0..16 and 20 via sub_82D34798 isolates retail GameUI (17), VO (18), SatNav (19), and RallyCoDriver (21) for clean additive mixing."""
+how = """TU2 AudioMixerSnapshots.xml inspection via shift-re-tool --inspect-snapshots and vtable_CAudioDynamics / vtable_CRadioSystem_RadioSystem decomp."""
+confidence = """confirmed"""
+source = """src/guest_native/audio_update.cpp"""
+
+[[finding]]
+group = """Native renderer state"""
+name = """Game component registry, CActivityManager, and CSatNav indices"""
+v2 = """game=0x83422224 -> scene=[game+4] -> registry=[scene+116]; count=0x83424B54; CActivityManager idx=0x834467B4 (sub_824B0970); CSatNav idx=0x83446998 (sub_82497EF8, set dest action 0x82ABEFF0 -> sub_82B1F618)"""
+fh1_v4 = """FH1 base registry=[scene+76], CActivityManager idx=0x832FEE8C, CSatNav idx=0x832FF054"""
+what = """FH2 TU v2 expands the scene object before the component registry pointer from +76 to +116 (0x74), and indexes slots using count at 0x83424B54. Component index globals 0x834467B4 and 0x83446998 resolve CActivityManager and CSatNav respectively."""
+how = """Generated PPC inspection of sub_827432B0, sub_8289AC98, sub_824B0970, sub_82497EF8, and sub_82ABEFF0 alongside oracle_trace.cpp."""
+confidence = """confirmed"""
+source = """src/native_renderer/forzatech_bridge/forzatech_bridge.cpp; config/fh2-symbols.toml"""

@@ -1,0 +1,20 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Global Parity Suite 04: FH2 Dynamic Steering, Braking, Reverse Lamps & Horizon Motion.
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 16.0
+input 960 0000 0 255 0 0 0 0
+capture 1140 drive_accel_01
+input 1180 0000 0 190 -16000 0 0 0
+capture 1230 drive_steer_left
+input 1260 0000 255 0 0 0 0 0
+capture 1320 drive_brake_hard
+input 1380 0000 255 0 0 0 0 0
+capture 1500 drive_reverse_lamps
+input 1560 0000 0 0 0 0 0 0
+stop 1620

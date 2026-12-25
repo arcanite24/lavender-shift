@@ -18,12 +18,60 @@ if(LAVENDER_SHIFT_PERF_COUNTERS)
     add_compile_definitions(REXGLUE_ENABLE_PERF_COUNTERS)
 endif()
 
+if(WIN32)
+    set(SDL_HIDAPI_LIBUSB OFF CACHE BOOL "Disable optional libusb HID backend on Windows" FORCE)
+    set(LIBC_HAS_ITOA "" CACHE INTERNAL "SDL fails to link the probed itoa")
+endif()
+
 include(cmake/rexglue.cmake)
+
+set(LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR "" CACHE PATH
+    "Optional path to a sibling shift-engine checkout providing libs/forzatech_render")
+if(NOT LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../shift-engine/libs/forzatech_render/include/shift/forzatech_render_api.h")
+    get_filename_component(LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR
+        "${CMAKE_CURRENT_SOURCE_DIR}/../shift-engine" ABSOLUTE)
+endif()
+if(LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
+   EXISTS "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include/shift/forzatech_render_api.h")
+    set(LAVENDER_SHIFT_HAS_FORZATECH_RENDER TRUE)
+    if(WIN32)
+        set(LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_render/shift_forzatech_render.dll")
+    else()
+        set(LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_render/libshift_forzatech_render.so")
+    endif()
+    message(STATUS "ForzaTech native renderer bridge enabled: ${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}")
+else()
+    set(LAVENDER_SHIFT_HAS_FORZATECH_RENDER FALSE)
+endif()
+
+if(LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
+   EXISTS "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_audio/include/shift/forzatech_audio_api.h")
+    set(LAVENDER_SHIFT_HAS_FORZATECH_AUDIO TRUE)
+    if(WIN32)
+        set(LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_audio/shift_forzatech_audio.dll")
+    else()
+        set(LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_audio/libshift_forzatech_audio.so")
+    endif()
+    message(STATUS "ForzaTech native audio bridge enabled: ${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}")
+else()
+    set(LAVENDER_SHIFT_HAS_FORZATECH_AUDIO FALSE)
+endif()
 
 set(LAVENDER_SHIFT_SOURCES
     src/main.cpp
     src/lavender_shift_app.cpp
     src/diagnostics.cpp
+    src/diagnostics/frame_profiler.cpp
+    src/platform/host_platform.cpp
+    src/native_renderer/forzatech_bridge/forzatech_bridge.cpp
+    src/native_renderer/guest_output_renderer.cpp
+    src/native_audio/forzatech_audio_bridge.cpp
+    src/fh2_render_test.cpp
     src/stall_dump.cpp
     src/save_backups.cpp
     src/save_sync.cpp
@@ -59,6 +107,8 @@ set(LAVENDER_SHIFT_SOURCES
     src/wide_view.cpp
     src/ui/photo_export.cpp
     src/ui/png_writer.cpp
+    src/ui/bug_report_capture.cpp
+    src/ui/debug_hud_panel.cpp
     src/config/host_config.cpp
     src/mods/data_patches.cpp
     src/mods/immersive_camera.cpp
@@ -118,6 +168,42 @@ rexglue_setup_target(lavender_shift GPU_PLUGINS fh1)
 # The crash reporter writes minidumps and symbolized stacks.
 if(WIN32)
     target_link_libraries(lavender_shift PRIVATE dbghelp)
+    set(_lavender_win_manifest "${CMAKE_CURRENT_SOURCE_DIR}/config/lavender-shift-windows.manifest")
+    target_link_options(lavender_shift PRIVATE
+        "LINKER:/MANIFEST:EMBED"
+        "LINKER:/MANIFESTINPUT:${_lavender_win_manifest}")
+    set_property(TARGET lavender_shift APPEND PROPERTY LINK_DEPENDS "${_lavender_win_manifest}")
+endif()
+
+if(LAVENDER_SHIFT_HAS_FORZATECH_RENDER)
+    target_include_directories(lavender_shift PRIVATE
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+    target_compile_definitions(lavender_shift PRIVATE
+        LAVENDER_SHIFT_HAS_FORZATECH_RENDER=1
+        LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL="${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}")
+    if(WIN32 AND EXISTS "${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}")
+        add_custom_target(lavender_shift_stage_forzatech_render ALL
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}" "$<TARGET_FILE_DIR:lavender_shift>"
+            DEPENDS lavender_shift "${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}"
+            COMMENT "Staging shift_forzatech_render.dll beside lavender_shift"
+            VERBATIM)
+    endif()
+endif()
+if(LAVENDER_SHIFT_HAS_FORZATECH_AUDIO)
+    target_include_directories(lavender_shift PRIVATE
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_audio/include")
+    target_compile_definitions(lavender_shift PRIVATE
+        LAVENDER_SHIFT_HAS_FORZATECH_AUDIO=1
+        LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL="${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}")
+    if(WIN32 AND EXISTS "${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}")
+        add_custom_target(lavender_shift_stage_forzatech_audio ALL
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}" "$<TARGET_FILE_DIR:lavender_shift>"
+            DEPENDS lavender_shift "${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}"
+            COMMENT "Staging shift_forzatech_audio.dll beside lavender_shift"
+            VERBATIM)
+    endif()
 endif()
 
 # The game and the SDK's DLLs use the Visual C++ runtime DLLs. Copies sit

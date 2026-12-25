@@ -20,7 +20,9 @@
 #include <rex/ppc/context.h>
 
 #include "dev_options.h"
+#include "fh2_render_test.h"
 #include "movie_hooks.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "oracle_trace.h"
 
 REXCVAR_DEFINE_BOOL(lavender_skip_intro_movies, true, "Lavender Shift",
@@ -36,17 +38,26 @@ void ObserveGuestFileOpen(std::string_view guest_path) {
   // The launch-options object is read during boot, before the first step.
   lavender_shift::dev_options::Update();
   lavender_shift::oracle_trace::NoteFileOpen(guest_path);
+  lavender_shift::fh2_render_test::ObserveFileOpened(guest_path);
   if (guest_path.size() < 4) return;
   std::string path(guest_path);
   for (char& c : path) c = char(std::tolower(static_cast<unsigned char>(c)));
   if (!path.ends_with(".wmv")) return;
+  lavender_shift::fh2_render_test::ObserveMovieOpened(guest_path);
   // Movies play one at a time, so the last one opened is the one decoding.
-  g_movie_is_splash.store(path.find("splash_intros") != std::string::npos,
-                          std::memory_order_release);
+  const bool is_splash = (path.find("splash_intros") != std::string::npos);
+  g_movie_is_splash.store(is_splash, std::memory_order_release);
+  const bool skip_requested = is_splash && REXCVAR_GET(lavender_skip_intro_movies);
+  lavender_shift::native_renderer::forzatech_bridge::ObserveMovieOpened(guest_path,
+                                                                        skip_requested);
 }
 }  // namespace
 
 void LavenderCompleteOpeningMovie(PPCRegister& r3) {
+  if (lavender_shift::native_renderer::forzatech_bridge::ConsumeNativeFmvFinished()) {
+    r3.u32 = kEndOfStream;
+    return;
+  }
   if (!REXCVAR_GET(lavender_skip_intro_movies) ||
       !g_movie_is_splash.load(std::memory_order_acquire)) {
     return;

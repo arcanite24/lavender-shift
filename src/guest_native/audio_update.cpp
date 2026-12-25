@@ -31,6 +31,7 @@
 // engine update, 2 the +52 call, 3 the +64 call).
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <bit>
@@ -42,8 +43,12 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
+#include "audio_mix.h"
 #include "diagnostics.h"
 #include "guest_native/guest_native.h"
+
+extern "C" REX_FUNC(__imp__sub_824F81E0);
+extern "C" REX_FUNC(__imp__sub_82D34798);
 
 REXCVAR_DEFINE_UINT32(lavender_audio_update_interval, 2, "Lavender Shift",
                       "Run the game's per-frame audio updates (car audio models, the audio "
@@ -110,6 +115,40 @@ struct State {
   std::chrono::steady_clock::time_point last_drain{};
 };
 State state;
+std::atomic<int32_t> g_guest_radio_station{-1};
+std::atomic<int32_t> g_guest_radio_off_index{7};
+std::atomic<bool> g_guest_vo_passthrough{false};
+bool g_last_native_audio_on_thread = false;
+
+bool GuestAddrValid(uint32_t addr) {
+  return addr >= 0x00010000u && addr < 0xE0000000u && (addr & 3u) == 0u;
+}
+
+// FH2 TU v2 CAudioDynamics has 22 categories across 10 groups (stride 88 bytes
+// at dynamics + 8 + group * 88 + cat * 4) and sets category gain via sub_82D34798.
+void ApplyGuestCategoryIsolation(const PPCContext& ctx, uint8_t* base, bool mute_driving) {
+  const uint32_t dynamics = lavender_shift::audio_mix::MixerAddress();
+  if (!GuestAddrValid(dynamics)) return;
+  // Categories 0..16 (vehicle/tyre/wind/ambience/music) and 20 (DJModifier) are owned by
+  // shift_forzatech_audio.dll; 17=GameUI, 18=VO, 19=SatNav, 21=RallyCoDriver stay retail.
+  for (uint32_t cat = 0u; cat < 22u; ++cat) {
+    if (cat == 17u || cat == 18u || cat == 19u || cat == 21u) continue;
+    float gain = 0.0f;
+    if (!mute_driving) {
+      gain = 1.0f;
+      for (uint32_t g = 0u; g < 10u; ++g) {
+        gain *= LoadF32(base, dynamics + 8u + g * 88u + cat * 4u);
+      }
+      if (!(gain >= 0.0f)) gain = 0.0f;
+      if (gain > 1.0f) gain = 1.0f;
+    }
+    PPCContext sub = ctx;
+    sub.r3.u64 = dynamics;
+    sub.r4.u64 = cat;
+    sub.f1.f64 = double(gain);
+    __imp__sub_82D34798(sub, base);
+  }
+}
 
 // Calls to run one in, so that the updates keep at least the console's
 // 30 Hz; never above the cvar. Unlike FH1's, FH2's audio thread does not
@@ -202,19 +241,49 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
   if (object == 0) return false;
   const uint32_t table = Load32(base, object);
   if (table == 0 || Load32(base, table + c.slot_offset) != c.target) return false;
+  if constexpr (kIndex == 1) {
+    if (GuestAddrValid(object)) {
+      const uint32_t radio_sys = Load32(base, object + 52u);
+      if (GuestAddrValid(radio_sys)) {
+        const int32_t cur = static_cast<int32_t>(Load32(base, radio_sys + 164u));
+        const int32_t off = static_cast<int32_t>(Load32(base, radio_sys + 168u));
+        if (cur >= 0 && cur <= 12 && off >= 0 && off <= 12) {
+          g_guest_radio_off_index.store(off, std::memory_order_relaxed);
+          g_guest_radio_station.store(cur, std::memory_order_release);
+        }
+      }
+    }
+  }
   if (c.timed) {
     const float dt = LoadF32(base, ctx.r4.u32 + 4);
     if (dt > 0.0f && dt < 1.0f) state.frame_time = dt;
   }
   if (kIndex == 1) NoteDrain();
-  const uint32_t interval = Interval();
+  const bool native_audio = IsNativeAudioEngineActive();
+  const bool native_toggled = (native_audio != g_last_native_audio_on_thread);
+  if (!native_audio && g_last_native_audio_on_thread) {
+    for (size_t i = 0; i < state.count; ++i) state.entries[i].skipped = ~0u;
+  }
+  const uint32_t interval = native_audio ? 8u : Interval();
   if (REXCVAR_GET(lavender_audio_update_log)) LogGate(kIndex, interval);
-  const bool on = interval > 1 && (REXCVAR_GET(lavender_audio_update_mask) >> kIndex) & 1;
-  if (!on && state.carrying == 0) return false;
+  const bool on =
+      interval > 1 && (native_audio || ((REXCVAR_GET(lavender_audio_update_mask) >> kIndex) & 1));
+  if (!on && state.carrying == 0 && !native_toggled) {
+    if constexpr (kIndex == 1) {
+      if (native_audio) {
+        __imp__sub_824F81E0(ctx, base);
+        ApplyGuestCategoryIsolation(ctx, base, true);
+        g_guest_vo_passthrough.store(true, std::memory_order_release);
+        g_last_native_audio_on_thread = true;
+        return true;
+      }
+    }
+    return false;
+  }
   Entry* e = Find(kIndex, object, on);
   if (e == nullptr) return false;
   const bool flag_changed = c.flagged && *Host(base, ctx.r4.u32 + 8) != e->flag;
-  if (on && !flag_changed && e->skipped + 1 < interval) {
+  if (on && !flag_changed && !native_toggled && e->skipped + 1 < interval) {
     ++e->skipped;
     if (c.timed) {
       if (e->carried == 0.0f) ++state.carrying;
@@ -223,6 +292,22 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
     return true;  // this frame's call waits for the next run
   }
   Run(*e, c, ctx, base);
+  if constexpr (kIndex == 1) {
+    if (native_audio) {
+      __imp__sub_824F81E0(ctx, base);
+      ApplyGuestCategoryIsolation(ctx, base, true);
+      g_guest_vo_passthrough.store(true, std::memory_order_release);
+      g_last_native_audio_on_thread = true;
+      return true;
+    }
+    if (g_last_native_audio_on_thread ||
+        g_guest_vo_passthrough.exchange(false, std::memory_order_acq_rel)) {
+      g_last_native_audio_on_thread = false;
+      __imp__sub_824F81E0(ctx, base);
+      ApplyGuestCategoryIsolation(ctx, base, false);
+      return true;
+    }
+  }
   return false;  // the original runs, with the carried time
 }
 
@@ -247,6 +332,16 @@ LAVENDER_AUDIO_REPLACEMENT(slot64_replacement, 3, "audio.update_rate.slot64", 0x
 #undef LAVENDER_AUDIO_REPLACEMENT
 
 }  // namespace
+
+int32_t GetGuestRadioStation(int32_t* out_off_index) {
+  if (out_off_index) *out_off_index = g_guest_radio_off_index.load(std::memory_order_relaxed);
+  return g_guest_radio_station.load(std::memory_order_acquire);
+}
+
+bool IsGuestVoPassthroughActive() {
+  return g_guest_vo_passthrough.load(std::memory_order_acquire);
+}
+
 }  // namespace lavender_shift::guest_native
 
 LAVENDER_GUEST_NATIVE(82D404E8, ::lavender_shift::guest_native::car_models_replacement)

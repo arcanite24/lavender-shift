@@ -1,0 +1,48 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Global Parity Suite 01: FH2 Open-Road Free Roam, All Cameras & 5-Frame Driving Flicker Burst.
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 12
+capture 960 parked
+# 4-frame parked burst after world streaming settles
+capture 966 burst_parked_f00
+capture 968 burst_parked_f01
+capture 970 burst_parked_f02
+capture 972 burst_parked_f03
+# Accelerate gently down road without colliding with festival barriers
+input 1020 0000 0 255 0 0 0 0
+capture 1260 driving_chase
+# 5-frame consecutive driving burst for temporal flicker / specular starlight detection
+capture 1270 burst_drive_f00
+capture 1272 burst_drive_f01
+capture 1274 burst_drive_f02
+capture 1276 burst_drive_f03
+capture 1278 burst_drive_f04
+# Brake hard for skidmarks / brake lights
+input 1300 0000 255 0 0 0 0 0
+capture 1360 braking_skid
+input 1420 0000 0 0 0 0 0 0
+# Cycle cameras (RB = 0200) cleanly while clear of obstacles
+input 1480 0200 0 0 0 0 0 0
+input 1486 0000 0 0 0 0 0 0
+capture 1560 cam_1_chase_far
+input 1600 0200 0 0 0 0 0 0
+input 1606 0000 0 0 0 0 0 0
+capture 1680 cam_2_cockpit
+input 1720 0200 0 0 0 0 0 0
+input 1726 0000 0 0 0 0 0 0
+capture 1800 cam_3_hood
+input 1840 0200 0 0 0 0 0 0
+input 1846 0000 0 0 0 0 0 0
+capture 1920 cam_4_bumper
+# Cycle back to normal chase cam and switch to night lighting
+input 1960 0200 0 0 0 0 0 0
+input 1966 0000 0 0 0 0 0 0
+cvar 2000 lavender_cheat_time_of_day 23
+capture 2160 night_freeroam
+stop 2220

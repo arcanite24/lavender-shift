@@ -223,6 +223,18 @@ struct State {
   std::atomic<uint64_t> phase_errors{0};
   std::atomic<uint64_t> observations{0};
   std::atomic<uint64_t> moved_while_native{0};
+
+  // Optional native FMV stereo PCM source mixed directly on the host audio worker.
+  std::mutex fmv_audio_mutex;
+  NativeFmvAudioFn fmv_audio_fn = nullptr;
+  void* fmv_audio_user = nullptr;
+  std::atomic<bool> fmv_audio_active{false};
+
+  // Optional Shift Engine native ForzaTech audio engine stereo PCM source.
+  std::mutex native_engine_mutex;
+  NativeFmvAudioFn native_engine_fn = nullptr;
+  void* native_engine_user = nullptr;
+  std::atomic<bool> native_engine_active{false};
 };
 
 State& S() {
@@ -748,9 +760,65 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
         ++fallbacks_;
       }
       if (mode_ != Mode::kGuest) {
-        ReadBlock(s.host_counter.load(std::memory_order_relaxed), frame, true);
-        s.host_counter.fetch_add(kBlock, std::memory_order_acq_rel);
+        const bool want_engine =
+            (mode_ == Mode::kNative) && s.native_engine_active.load(std::memory_order_acquire);
+        const bool need_engine_pcm = want_engine || (native_engine_fade_ > 0.0f);
+        float eng_lr[kBlock * 2]{};
+        bool got_engine = false;
+        if (need_engine_pcm) {
+          got_engine = PullNativeAudioEngine(eng_lr);
+          if (!got_engine) native_engine_fade_ = 0.0f;
+        }
+        const float fade_start = native_engine_fade_;
+        const float fade_step = want_engine ? 0.5f : -0.5f;  // 2 blocks = 512 samples (10.6 ms)
+        const float fade_end = std::clamp(fade_start + fade_step, 0.0f, 1.0f);
+        if (got_engine && fade_start >= 1.0f && fade_end >= 1.0f) {
+          if (IsGuestVoPassthroughActive()) {
+            ReadBlock(s.host_counter.load(std::memory_order_relaxed), frame, true);
+            for (uint32_t i = 0; i < kBlock; ++i) {
+              const float fl = std::clamp(Float(frame[i]) + eng_lr[i * 2u], -1.0f, 1.0f);
+              const float fr = std::clamp(Float(frame[kBlock + i]) + eng_lr[i * 2u + 1u], -1.0f, 1.0f);
+              frame[i] = std::byteswap(std::bit_cast<uint32_t>(fl));
+              frame[kBlock + i] = std::byteswap(std::bit_cast<uint32_t>(fr));
+            }
+          } else {
+            for (uint32_t i = 0; i < kBlock; ++i) {
+              frame[i] = std::byteswap(std::bit_cast<uint32_t>(std::clamp(eng_lr[i * 2u], -1.0f, 1.0f)));
+              frame[kBlock + i] =
+                  std::byteswap(std::bit_cast<uint32_t>(std::clamp(eng_lr[i * 2u + 1u], -1.0f, 1.0f)));
+            }
+            std::fill(frame + 2u * kBlock, frame + kFrameWords, 0u);
+          }
+          MixNativeFmvAudio(frame);
+          s.host_counter.fetch_add(kBlock, std::memory_order_acq_rel);
+        } else {
+          ReadBlock(s.host_counter.load(std::memory_order_relaxed), frame, true);
+          if (got_engine && (fade_start > 0.0f || fade_end > 0.0f)) {
+            const float inv_n = 1.0f / float(kBlock);
+            for (uint32_t i = 0; i < kBlock; ++i) {
+              const float w = fade_start + (fade_end - fade_start) * (float(i) * inv_n);
+              const float g = 1.0f - w;
+              const float fl = std::clamp(Float(frame[i]) * g + eng_lr[i * 2u] * w, -1.0f, 1.0f);
+              const float fr =
+                  std::clamp(Float(frame[kBlock + i]) * g + eng_lr[i * 2u + 1u] * w, -1.0f, 1.0f);
+              frame[i] = std::byteswap(std::bit_cast<uint32_t>(fl));
+              frame[kBlock + i] = std::byteswap(std::bit_cast<uint32_t>(fr));
+              for (uint32_t ch = 2u; ch < 6u; ++ch) {
+                const float fc = Float(frame[ch * kBlock + i]) * g;
+                frame[ch * kBlock + i] = std::byteswap(std::bit_cast<uint32_t>(fc));
+              }
+            }
+          }
+          MixNativeFmvAudio(frame);
+          s.host_counter.fetch_add(kBlock, std::memory_order_acq_rel);
+        }
+        native_engine_fade_ = got_engine ? fade_end : 0.0f;
         ++native_blocks_;
+        built = true;
+      } else if (s.fmv_audio_active.load(std::memory_order_acquire) &&
+                 !s.fmod_started.load(std::memory_order_acquire)) {
+        std::fill(frame, frame + kFrameWords, 0u);
+        MixNativeFmvAudio(frame);
         built = true;
       }
     }
@@ -925,6 +993,42 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
     std::fill(frame + channels * kBlock, frame + kFrameWords, 0u);
   }
 
+  bool PullNativeAudioEngine(float* out_lr) const {
+    State& s = S();
+    NativeFmvAudioFn fn = nullptr;
+    void* user = nullptr;
+    {
+      std::lock_guard lock(s.native_engine_mutex);
+      fn = s.native_engine_fn;
+      user = s.native_engine_user;
+    }
+    if (!fn) return false;
+    return fn(user, out_lr, int(kBlock)) > 0;
+  }
+
+  void MixNativeFmvAudio(uint32_t* frame) const {
+    State& s = S();
+    if (!s.fmv_audio_active.load(std::memory_order_acquire)) return;
+    NativeFmvAudioFn fn = nullptr;
+    void* user = nullptr;
+    {
+      std::lock_guard lock(s.fmv_audio_mutex);
+      fn = s.fmv_audio_fn;
+      user = s.fmv_audio_user;
+    }
+    if (!fn) return;
+    float lr[kBlock * 2]{};
+    const int got = fn(user, lr, int(kBlock));
+    if (got <= 0) return;
+    const uint32_t n = std::min<uint32_t>(uint32_t(got), kBlock);
+    for (uint32_t i = 0; i < n; ++i) {
+      const float fl = std::clamp(Float(frame[i]) + lr[i * 2u], -1.0f, 1.0f);
+      const float fr = std::clamp(Float(frame[kBlock + i]) + lr[i * 2u + 1u], -1.0f, 1.0f);
+      frame[i] = std::byteswap(std::bit_cast<uint32_t>(fl));
+      frame[kBlock + i] = std::byteswap(std::bit_cast<uint32_t>(fr));
+    }
+  }
+
   // Before a guest block: the host's blocks at the guest's count and a block
   // either side, for ObserveGuestFrame to compare.
   void PrepareShadow() {
@@ -1037,6 +1141,7 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
   uint64_t fallbacks_ = 0;
   uint64_t guest_blocks_ = 0;
   uint64_t native_blocks_ = 0;
+  float native_engine_fade_ = 0.0f;
   uint32_t mode_events_ = 0;
   int64_t last_log_ns_ = 0;
 
@@ -1055,6 +1160,39 @@ const bool frame_source_registered = [] {
 }();
 
 }  // namespace
+
+void SetNativeFmvAudioSource(NativeFmvAudioFn fn, void* user) {
+  State& s = S();
+  std::lock_guard lock(s.fmv_audio_mutex);
+  s.fmv_audio_fn = fn;
+  s.fmv_audio_user = user;
+  s.fmv_audio_active.store(fn != nullptr, std::memory_order_release);
+}
+
+bool IsNativeFmvAudioActive() {
+  return S().fmv_audio_active.load(std::memory_order_acquire);
+}
+
+void SetNativeAudioEngineSource(NativeFmvAudioFn fn, void* user) {
+  State& s = S();
+  std::lock_guard lock(s.native_engine_mutex);
+  if (fn != nullptr) {
+    s.native_engine_fn = fn;
+    s.native_engine_user = user;
+    s.native_engine_active.store(true, std::memory_order_release);
+  } else {
+    s.native_engine_active.store(false, std::memory_order_release);
+    if (user == nullptr) {
+      s.native_engine_fn = nullptr;
+      s.native_engine_user = nullptr;
+    }
+  }
+}
+
+bool IsNativeAudioEngineActive() {
+  return S().native_engine_active.load(std::memory_order_acquire);
+}
+
 }  // namespace lavender_shift::guest_native
 
 LAVENDER_GUEST_NATIVE(8319A498, ::lavender_shift::guest_native::get_state_replacement)

@@ -29,10 +29,17 @@
 
 #include "config/default_keys.h"
 #include "platform/display_hdr.h"
+#include "platform/host_platform.h"
 #include "graphics_hooks.h"
 #include "movie_hooks.h"
+#include "native_audio/forzatech_audio_bridge.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
+#include "native_renderer/guest_output_renderer.h"
+#include "fh2_render_test.h"
 #include "oracle_trace.h"
 #include "wide_view.h"
+#include "ui/bug_report_capture.h"
+#include "ui/debug_hud_panel.h"
 #include "ui/photo_export.h"
 #include "cvar_cycle.h"
 #include "diagnostics.h"
@@ -127,6 +134,7 @@ void TurnOnWindowsHdr(void* native_window) {
 // Stage 0 renders through ShiftGlue's Xenos (PM4) plugin, rexgpu-fh1, unless
 // --gpu_plugin names another one.
 void LavenderShiftApp::OnPreSetup(rex::RuntimeConfig& config) {
+  lavender_shift::platform::ApplyProcessPerformancePolicy(true);
   // Before the guest reads its video mode (frame generation's render cap is
   // half of it).
   lavender_shift::frame_rate::PublishRefreshRate(window() ? window()->GetNativeWindowHandle()
@@ -152,11 +160,12 @@ void LavenderShiftApp::OnPreSetup(rex::RuntimeConfig& config) {
   if (!config.graphics) {
     config.graphics = rex::system::LoadGpuPlugin(config.gpu_plugin, REXCVAR_GET(gpu_backend));
   }
+  lavender_shift::fh2_render_test::Configure(config);
   // FH2 has no split screen and only user 0 is signed in, so every pad plays
   // as user 0, as in Pinyon Shift (its #553). With the SDK's slot assignment
   // a pad behind a virtual one (Steam Input, ViGEm) or a wheel pressed Start
   // as user 1 and FH2 showed "No Profiles".
-  if (config.input_factory) {
+  if (!lavender_shift::fh2_render_test::Enabled() && config.input_factory) {
     config.input_factory = [base = config.input_factory](bool tool_mode) {
       auto input = base(tool_mode);
       if (auto* system = dynamic_cast<rex::input::InputSystem*>(input.get())) {
@@ -234,7 +243,11 @@ void LavenderShiftApp::OnConfigurePaths(rex::PathConfig& paths) {
     }
     return value;
   };
-  const std::string sync_folder = setting("lavender_sync_folder", REXCVAR_GET(lavender_sync_folder));
+  const bool scripted_route =
+      (std::getenv("LAVENDER_SHIFT_FH2_RENDER_TEST_SCRIPT") != nullptr) ||
+      !rex::cvar::GetFlagByName("fh2_render_test_script").empty();
+  const std::string sync_folder =
+      scripted_route ? std::string{} : setting("lavender_sync_folder", REXCVAR_GET(lavender_sync_folder));
   if (!sync_folder.empty()) {
     save_sync_ = std::make_unique<lavender_shift::SaveSync>(
         paths.user_data_root, rex::to_path(sync_folder),
@@ -347,6 +360,7 @@ void LavenderShiftApp::MountMods() {
     game_roots.push_back(std::move(empty));
   }
   if (auto roots = std::move(game_roots); !roots.empty()) {
+    mod_game_roots_ = roots;
     auto overlay = std::make_unique<lavender_shift::mods::OverlayDevice>(
         "\\Device\\Harddisk0\\Partition1", game_data_root(), std::move(roots));
     if (overlay->Initialize() && runtime()->file_system()->ReplaceDevice(std::move(overlay))) {
@@ -406,6 +420,36 @@ void LavenderShiftApp::OnPostSetup() {
 #endif
   if (config_created_) ApplyFirstRunDefaults();
   MountMods();
+  {
+    lavender_shift::native_renderer::forzatech_bridge::MountConfig render_mount{};
+    render_mount.game_root = game_data_root();
+    render_mount.tu_path = update_data_root();
+    render_mount.mod_roots = mod_game_roots_;
+    lavender_shift::native_renderer::forzatech_bridge::Install(
+        runtime() ? runtime()->graphics_system() : nullptr, render_mount);
+
+    lavender_shift::native_audio::forzatech_audio_bridge::MountConfig audio_mount{};
+    audio_mount.game_root = game_data_root();
+    audio_mount.tu_path = update_data_root();
+    audio_mount.cache_dir = photos_dir_.parent_path() / "cache" / "forzatech_audio";
+    audio_mount.mod_roots = mod_game_roots_;
+    audio_mount.input_system =
+        runtime() ? static_cast<rex::input::InputSystem*>(runtime()->input_system()) : nullptr;
+    lavender_shift::native_audio::forzatech_audio_bridge::Install(audio_mount);
+  }
+  lavender_shift::native_renderer::InstallGuestOutputRenderer(
+      runtime() ? runtime()->graphics_system() : nullptr);
+  lavender_shift::fh2_render_test::Start(
+      runtime() ? runtime()->graphics_system() : nullptr, &app_context(), window(), {});
+  lavender_shift::ui::InstallDebugHudPanel(
+      {.toggle_renderer = [this] { ToggleNativeRenderer(); },
+       .capture_dual_pair = [this] { CaptureDualBugReport(); }});
+  rex::ui::RegisterBind("bind_toggle_renderer", "F5",
+                        "Toggle between Xenos and Shift Engine Native ForzaTech renderer",
+                        [this] { ToggleNativeRenderer(); });
+  rex::ui::RegisterBind("bind_bug_report_pair", "F12",
+                        "Capture same-frame Xenos + Native ForzaTech bug report pair",
+                        [this] { CaptureDualBugReport(); });
   lavender_shift::movies::Install();
   lavender_shift::frame_rate::Install(window() ? window()->GetNativeWindowHandle() : nullptr);
   ApplyMasterVolume();
@@ -627,6 +671,16 @@ void LavenderShiftApp::OnPostSetup() {
 }
 
 void LavenderShiftApp::OnShutdown() {
+  rex::ui::UnregisterBind("bind_toggle_renderer");
+  rex::ui::UnregisterBind("bind_bug_report_pair");
+  lavender_shift::ui::UninstallDebugHudPanel();
+  lavender_shift::ui::WaitForBugReportCapture();
+  lavender_shift::fh2_render_test::Stop();
+  lavender_shift::native_renderer::UninstallGuestOutputRenderer(
+      runtime() ? runtime()->graphics_system() : nullptr);
+  lavender_shift::native_audio::forzatech_audio_bridge::Uninstall();
+  lavender_shift::native_renderer::forzatech_bridge::Uninstall(
+      runtime() ? runtime()->graphics_system() : nullptr);
   rex::ui::UnregisterBind("bind_frame_inspector");
   frame_inspector_.reset();
   lavender_shift::guest_native::RecordSummary();
@@ -675,6 +729,23 @@ void LavenderShiftApp::PostToast(std::string heading, std::string title, std::st
         if (EnsureHostUi()) {
           host_ui_->ShowToast(std::move(heading), std::move(title), std::move(detail), nullptr);
         }
+      });
+}
+
+void LavenderShiftApp::ToggleNativeRenderer() {
+  const bool to_native = rex::cvar::GetFlagByName("lavender_native_renderer") != "native";
+  const char* next = to_native ? "native" : "xenos";
+  rex::cvar::SetFlagByName("lavender_native_renderer", next);
+  PostToast("3D RENDERER", to_native ? "SHIFT ENGINE NATIVE (VULKAN 1.3)" : "XENOS PM4 EXECUTOR",
+            to_native ? "Native ForzaTech 3D + Retail HUD (Stage 3)" : "Retail Xbox 360 Xenos");
+}
+
+void LavenderShiftApp::CaptureDualBugReport() {
+  auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+  auto* presenter = graphics ? graphics->presenter() : nullptr;
+  lavender_shift::ui::SaveBugReportPair(
+      presenter, [this](std::string heading, std::string title, std::string detail) {
+        PostToast(std::move(heading), std::move(title), std::move(detail));
       });
 }
 

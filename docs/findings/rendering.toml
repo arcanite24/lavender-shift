@@ -190,3 +190,13 @@ how = """Mapper and masked instruction comparison of every function; Pinyon's na
 confidence = """confirmed"""
 note = """Native culling is correct but cost the desktop process CPU (5.00 against 4.57 cores at the same draw rate), so it stays off. LOD distance scale 2 cut draws 9 % and showed coarser buildings."""
 source = """src/guest_native/scene_cull.cpp"""
+
+[[finding]]
+group = """Native renderer bypass"""
+name = """VdSwap call site and D3D9 direct draw / command-buffer bypass points"""
+v2 = """VdSwap call 0x82B728B8 (inside sub_82B72530); D3DDevice_RunCommandBuffer 0x824268E8; direct D3D draw emitters 0x82426268 (DrawIndexedVertices), 0x82425E50 (DrawVertices), 0x8241DB40, 0x82418A70, 0x82464680; D3D9 device shadow register offsets +11068 (record_flags), +10372 (RB_COLOR_INFO[0]), +10460 (rt0_mask), +10548 (depth_ctrl), +10580 (RB_MODECONTROL)"""
+fh1_v4 = """FH1 base RunCommandBuffer 0x82416A00 (v4 0x824469B0); direct draw emitters +0xFEE8 XDK shift"""
+what = """Provides the per-frame VdSwap observation hook and Stage 2/3 guest CPU draw elision points for the Shift Engine native Vulkan 1.3 ForzaTech renderer. D3D9 device shadow register offsets match FH1 identically, allowing Stage 3 direct draw elision to keep retail Xenos Transmittance-Alpha HUD and minimap draws while skipping 3D world/car PM4 emission."""
+how = """Generated PPC disassembly inspection of sub_82B72530 and XDK D3D9 functions referencing device +11068 / +12563."""
+confidence = """confirmed"""
+source = """src/native_renderer/forzatech_bridge/forzatech_bridge.cpp; src/graphics_hooks.cpp"""

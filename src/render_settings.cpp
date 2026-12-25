@@ -33,6 +33,7 @@
 #include <rex/thread/mutex.h>
 
 #include "guest_memory.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "render_settings.h"
 
 REXCVAR_DEFINE_DOUBLE(lavender_env_map_rate, 1.0, "Lavender Shift",
@@ -174,6 +175,13 @@ void Apply() {
     for (const RenderScenario& scenario : g_scenarios) SetEnvMapRate(scenario, rate);
     g_applied_env_rate = rate;
     REXLOG_INFO("Reflection updates x{:.2f} ({} render scenarios)", rate, g_scenarios.size());
+  }
+  if (lavender_shift::native_renderer::forzatech_bridge::ShouldBypassGuest3dDisplayLists()) {
+    if (!g_shadows_skipped) {
+      for (const RenderScenario& scenario : g_scenarios) SetShadowsSkipped(scenario, true);
+      g_shadows_skipped = true;
+    }
+    return;
   }
   if (!REXCVAR_GET(lavender_shadows) && !CarLightsOn()) {
     KeepShadowsOff();

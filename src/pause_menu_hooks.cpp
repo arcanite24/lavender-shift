@@ -31,6 +31,7 @@
 #include <rex/system/kernel_state.h>
 
 #include "guest_memory.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
 REXCVAR_DEFINE_BOOL(lavender_pause_settings, true, "Lavender Shift",
                     "The pause menu's ONLINE ROAD TRIP tile opens the settings menu");
@@ -113,4 +114,13 @@ bool LavenderStringLookup(PPCContext& context, uint8_t* /*base*/) {
   if (!label) return false;
   context.r3.u64 = label;
   return true;
+}
+
+// CAnthem_PauseMenu bind (0x8265F0D0) and unbind (0x8265F950) entry hooks.
+void LavenderPauseMenuBind() {
+  lavender_shift::native_renderer::forzatech_bridge::SetPauseMenuOpen(true);
+}
+
+void LavenderPauseMenuUnbind() {
+  lavender_shift::native_renderer::forzatech_bridge::SetPauseMenuOpen(false);
 }
