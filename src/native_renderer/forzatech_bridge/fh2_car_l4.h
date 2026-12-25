@@ -1,0 +1,611 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+
+namespace lavender_shift::native_renderer::forzatech_bridge {
+
+// Verified Xbox 360 Forza Horizon 2 TU2 (4D530AA4) car/dynamics/livery/damage/mirror layout.
+// Every address and offset below is traced directly from TU2 PPC codegen (lavender_shift_recomp).
+struct Fh2CarL4Layout {
+  // CCar offsets
+  static constexpr uint32_t kCarDynamicsOfs = 0x2D90u;      // CCar -> ICarDynamics*
+  static constexpr uint32_t kCarPresentationOfs = 0x2D94u;  // CCar -> ICarPresentation*
+  static constexpr uint32_t kCarDriverPtrOfs = 11724u;      // CCar -> CDriver*
+  static constexpr uint32_t kCarDriverTypeOfs = 11728u;     // 0=player, 4=traffic/SLOD
+  static constexpr uint32_t kCarIdOfs = 11856u;             // Data_Car Id
+  static constexpr uint32_t kCarLiveryResOfs = 12292u;      // CCarLiveryResource*
+  static constexpr uint32_t kCarMediaNameOfs = 12388u;      // MSVC std::string media name
+  static constexpr uint32_t kCarModelShortOfs = 12476u;     // ModelShort StringHandle
+  static constexpr uint32_t kCarDirtFallbackOfs = 15432u;   // f32 body dirt fallback
+  // Verified TU2 CCar headlight state (sub_824FA850 / recomp.16.cpp:10355-10370 / recomp.7.cpp:9768).
+  static constexpr uint32_t kCarAutoHeadlightsEnabledOfs = 15604u;  // u8 auto-headlights enabled
+  static constexpr uint32_t kCarHeadlightsSuppressedOfs = 15605u;   // u8 suppressed (pop-up cover / forced off)
+  static constexpr uint32_t kCarHeadlightsOnOfs = 15606u;           // u8 authoritative headlights_on bool
+  static constexpr uint32_t kCarUpdateAutoHeadlightsAddr = 0x824FA850u;
+  static constexpr uint32_t kCarHeadlightsStaggerProbGlobal = 0x83350B8Cu;
+
+  // CRigidBody / ICarDynamics offsets (body = dyn - 0xAD0; sub_82EC4468 / sub_82E9BF10 / sub_82ED3E18)
+  static constexpr uint32_t kBodyFromDynDelta = 0xAD0u;
+  static constexpr uint32_t kBodyRxOfs = 0x70u;
+  static constexpr uint32_t kBodyRyOfs = 0x80u;
+  static constexpr uint32_t kBodyRzOfs = 0x90u;
+  static constexpr uint32_t kBodyVelOfs = 0xC0u;
+  static constexpr uint32_t kBodyCgOffOfs = 0x150u;         // (body + 16) + 320 vec4 local CG-to-model
+  static constexpr uint32_t kBodyWorldCgOfs = 0x4EE0u;      // copied from body+0xB0 by sub_82ED4F10
+
+  // CWheel array on ICarDynamics (dyn + 3936 + gw * 1040; sub_82EC4468 / sub_82EA95A8)
+  static constexpr uint32_t kWheelArrayOfs = 3936u;
+  static constexpr uint32_t kWheelStride = 1040u;
+  static constexpr uint32_t kWheelSpinOfs = 8u;
+  static constexpr uint32_t kWheelOmegaOfs = 12u;
+  static constexpr uint32_t kWheelContactPosOfs = 208u;
+  static constexpr uint32_t kWheelHubPosOfs = 224u;
+  static constexpr uint32_t kWheelFwdFallbackOfs = 272u;
+  static constexpr uint32_t kWheelVisualFwdOfs = 320u;      // dyn + 4256 (recomp.32.cpp:109717)
+  static constexpr uint32_t kWheelSurfaceOfs = 337u;
+  static constexpr uint32_t kWheelSlipRatioOfs = 496u;
+  static constexpr uint32_t kWheelSlipAngleOfs = 520u;
+  static constexpr uint32_t kWheelContactOfs = 800u;
+  static constexpr uint32_t kWheelRadiusOfs = 832u;
+
+  // CCarPresentation offsets (recomp.18.cpp:2574, recomp.32/43, sub_82F64DC0, sub_8247ACB0)
+  static constexpr uint32_t kPresChassisMatrixOfs = 912u;         // 4x4 chassis world matrix -> car_model+800
+  static constexpr uint32_t kPresDamageVoxelsOfs = 5228u;         // float[8000] 10x10x10 voxel grid
+  static constexpr uint32_t kPresDamageDirtyOfs = 5248u;          // u8 voxel dirty flag
+  static constexpr uint32_t kPresBackfireEmitterOfs = 5520u;      // CParticleEmitter* ("Backfire%d", sub_82F64DC0)
+  static constexpr uint32_t kPresBackfireTimerActiveOfs = 5652u;  // u8 CBackfireTimer active (sub_8247ACB0)
+  static constexpr uint32_t kPresBackfireTimerRemMsOfs = 5656u;   // f32 remaining ms (sub_8247B520 / sub_823F9410)
+  static constexpr uint32_t kPresCarModelOfs = 5676u;             // CCarModel*
+
+  // Verified TU2 Camera vtables & GetNearPlane (+32) sources (sub_829BB418 / sub_82B24790).
+  static constexpr uint32_t kCamControllerActiveCamOfs = 20u;     // controller + 20 -> CCameraBase*
+  static constexpr uint32_t kVtCamCockpit = 0x8209B6D4u;          // base vt[+32] 0.30f; cockpit pass uses CarAttribs <CockpitNearPlane> 0.10f
+  static constexpr uint32_t kVtCamDriver = 0x8209B7D4u;           // sub_829CE520 -> *(f32*)0x83390590
+  static constexpr uint32_t kVtCamHood = 0x8209B754u;             // sub_829CE4B0 -> *(f32*)0x83390254
+  static constexpr uint32_t kVtCamBumperHigh = 0x8209B854u;       // sub_829CE5E8 -> *(f32*)0x8339057C
+  static constexpr uint32_t kVtCamRearView = 0x8209B9D4u;         // sub_829CE608 -> *(f32*)0x83390588
+  static constexpr uint32_t kVtCamFollow = 0x8209AF2Cu;           // sub_829CCC20 -> *(*(cam+192)+24)
+  static constexpr uint32_t kVtCamFollowLow = 0x8209AFACu;
+  static constexpr uint32_t kVtCamFollowHigh = 0x8209B02Cu;
+  static constexpr uint32_t kVtCamFree = 0x8209B0ACu;             // sub_829CCD28 -> *(cam+308)
+  static constexpr uint32_t kVtCamFreeTargetCar = 0x8209B144u;
+  static constexpr uint32_t kVtCamFreeTrack = 0x8209B1DCu;
+  static constexpr uint32_t kVtCamPhotoMode = 0x8209B354u;
+  static constexpr uint32_t kCamDriverNearGlobal = 0x83390590u;
+  static constexpr uint32_t kCamHoodNearGlobal = 0x83390254u;
+  static constexpr uint32_t kCamBumperNearGlobal = 0x8339057Cu;
+  static constexpr uint32_t kCamRearViewNearGlobal = 0x83390588u;
+  static constexpr uint32_t kCamFollowParamsPtrOfs = 192u;
+  static constexpr uint32_t kCamFollowNearOfs = 24u;
+  static constexpr uint32_t kCamFreeNearOfs = 308u;
+  static constexpr float kCamDefaultNearPlane = 0.30f;            // sub_829B7CC0 (0x820999D8)
+  static constexpr float kCamCockpitNearPlane = 0.10f;            // retail CarAttribs.xml <CockpitNearPlane value="0.100000"/>
+
+  // CCarModel / SBakedLiveryTextures offsets (sub_82F26018, sub_8245B330, recomp.36.cpp:111690)
+  // Verified TU2 CCarModel geometry model slots (sub_82F1E7B0 / sub_824484C0 / sub_82F23B00 / sub_82F236B0):
+  //   car_model + {68, 72, 76} -> CModel* slots (cockpit/exterior/secondary)
+  //   geom_model + 124 -> CCarPart** array (4 B stride), + 128 -> u16 part count
+  //   part_obj + 4 -> MSVC std::string name, + 280 -> u8 authoritative enabled/visible flag
+  //   (cleared to 0 & selectively set to 1 for installed upgrades by sub_82F3BAE8 -> sub_82F211F8;
+  //   tested directly by draw gate sub_82F2A350).
+  static constexpr uint32_t kModelGeomSlot0Ofs = 68u;
+  static constexpr uint32_t kModelGeomSlot1Ofs = 72u;
+  static constexpr uint32_t kModelGeomSlot2Ofs = 76u;
+  static constexpr uint32_t kGeomModelPartsPtrOfs = 124u;
+  static constexpr uint32_t kGeomModelPartsCountOfs = 128u;
+  static constexpr uint32_t kGeomPartNameOfs = 4u;
+  static constexpr uint32_t kGeomPartEnabledOfs = 280u;
+  static constexpr uint32_t kCarModelApplyUpgradesAddr = 0x82F3BAE8u;
+  static constexpr uint32_t kCarModelEnablePartAddr = 0x82F211F8u;
+  static constexpr uint32_t kCarPartDrawGateAddr = 0x82F2A350u;
+  static constexpr uint8_t kUpgradeFlagRollCage = (1u << 0);  // matches SHIFT_CAR_UPGRADE_ROLL_CAGE
+
+  static constexpr uint32_t kModelChassisMatrixOfs = 800u;
+  static constexpr uint32_t kModelHasLiveryLod1Ofs = 928u;  // u8 has_pristine_lod1
+  static constexpr uint32_t kModelHasLiveryLod0Ofs = 929u;  // u8 has_pristine_lod0
+  static constexpr uint32_t kModelLiveryLod1Ofs = 932u;     // CTextureResource* pristine_lod1
+  static constexpr uint32_t kModelLiveryLod0Ofs = 936u;     // CTextureResource* pristine_lod0
+  static constexpr uint32_t kModelBakedActiveOfs = 985u;    // u8 baked_livery_active
+  static constexpr uint32_t kModelBodyDirtOfs = 988u;       // f32 clamped render dirt
+  static constexpr uint32_t kModelBakedAltActiveOfs = 1001u;// u8 secondary baked livery flag
+  static constexpr uint32_t kModelLiveryAlt0Ofs = 13272u;   // CTextureResource* alt slot 0
+  static constexpr uint32_t kModelLiveryAlt1Ofs = 13276u;   // CTextureResource* alt slot 1
+  static constexpr uint32_t kModelAabbMinOfs = 32672u;      // float3 car-space damage AABB min
+  static constexpr uint32_t kModelAabbMaxOfs = 32688u;      // float3 car-space damage AABB max
+  static constexpr uint32_t kModelPartsBeginOfs = 32844u;   // std::vector<CCarSubModel*> begin (8 B stride)
+  static constexpr uint32_t kModelPartsEndOfs = 32848u;     // std::vector<CCarSubModel*> end
+  static constexpr uint32_t kModelCarIdOfs = 32884u;        // u32 Data_Car Id
+  static constexpr uint32_t kModelDriverHandsModeOfs = 32888u;  // u32 (0=Race, 1=FreeRoam, 2=Rally)
+
+  // CCarSubModel offsets (sub_82F23820 / sub_82F23878)
+  static constexpr uint32_t kPartDetachedOfs = 28u;         // u8 detached (NOT +30!)
+  static constexpr uint32_t kPartDetachPendingOfs = 29u;    // u8 detach_pending
+  static constexpr uint32_t kPartGlassBrokenOfs = 30u;      // u8 glass_broken
+  static constexpr uint32_t kPartDamageOfs = 256u;          // f32 raw part damage
+
+  // CTextureResource -> CTexture -> IDirect3DTexture9 (sub_8244CD18 / sub_82F26018)
+  static constexpr uint32_t kTexResState0Ofs = 40u;         // must equal 4 (Loaded)
+  static constexpr uint32_t kTexResState1Ofs = 41u;         // must equal 4 (Loaded)
+  static constexpr uint8_t kTexResLoadedState = 4u;
+  static constexpr uint32_t kTexResCTextureOfs = 168u;      // CTexture*
+  static constexpr uint32_t kCTextureD3dTexOfs = 4u;        // IDirect3DTexture9*
+
+  // CRaceStatistics / CRaceStatRecord (sub_82784628)
+  static constexpr uint32_t kRaceStatsSingletonAddr = 0x83446B2Cu;
+  static constexpr uint32_t kRaceStatsStandingsBeginOfs = 1832u;
+  static constexpr uint32_t kRaceStatsStandingsEndOfs = 1836u;
+  static constexpr uint32_t kRaceStatRecordCarOfs = 16u;
+  static constexpr uint32_t kRaceStatRecordDriverNameOfs = 40u;
+  static constexpr uint32_t kRaceStatRecordModelShortOfs = 44u;
+  static constexpr uint32_t kRaceStatRecordPlaceOfs = 140u;
+  static constexpr uint32_t kRaceStatRecordTotalCarsOfs = 141u;
+
+  // Retail ForzaTech 360 single-camera 384x128 3-band rearview mirror contract.
+  static constexpr double kMirrorFovYDeg = 15.0;
+  static constexpr double kMirrorAspect = 4.5;
+  static constexpr double kMirrorNear = 0.20;
+  static constexpr double kMirrorFar = 2500.0;
+  static constexpr double kMirrorEyeUpOffsetM = 1.08;
+  static constexpr double kMirrorEyeFwdOffsetM = 0.25;
+};
+
+struct Fh2PrimeSpawnPolicy {
+  static constexpr int kMaxPollAttempts = 1500;                    // 15.0 s at 10 ms per poll
+  static constexpr uint64_t kLoadingHoldPrimeCapNs = 10'000'000'000ull;  // 10.0 s
+  static constexpr uint64_t kLoadingHoldOuterCapNs = 15'000'000'000ull;  // 15.0 s
+  static constexpr double kFocusJumpReprimeMeters = 150.0;
+};
+
+inline bool IsFiniteVec3(const float v[3]) {
+  return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+}
+
+inline bool IsFiniteVec3d(const double v[3]) {
+  return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+}
+
+// Validate a 3x3 right-handed orthonormal rotation basis (rejects NaN, zero, scaled, or sheared).
+inline bool IsOrthonormalBasis3x3(const float rx[3], const float ry[3], const float rz[3]) {
+  if (!IsFiniteVec3(rx) || !IsFiniteVec3(ry) || !IsFiniteVec3(rz)) return false;
+  auto dot3 = [](const float a[3], const float b[3]) -> double {
+    return double(a[0]) * b[0] + double(a[1]) * b[1] + double(a[2]) * b[2];
+  };
+  const double lx2 = dot3(rx, rx);
+  const double ly2 = dot3(ry, ry);
+  const double lz2 = dot3(rz, rz);
+  if (std::fabs(lx2 - 1.0) > 0.16 || std::fabs(ly2 - 1.0) > 0.16 || std::fabs(lz2 - 1.0) > 0.16) {
+    return false;
+  }
+  if (std::fabs(dot3(rx, ry)) > 0.10 || std::fabs(dot3(rx, rz)) > 0.10 ||
+      std::fabs(dot3(ry, rz)) > 0.10) {
+    return false;
+  }
+  const double det = double(rx[0]) * (double(ry[1]) * rz[2] - double(ry[2]) * rz[1]) -
+                     double(rx[1]) * (double(ry[0]) * rz[2] - double(ry[2]) * rz[0]) +
+                     double(rx[2]) * (double(ry[0]) * rz[1] - double(ry[1]) * rz[0]);
+  return std::isfinite(det) && det > 0.5 && det < 1.5;
+}
+
+// Retail CRigidBody::GetWorldTransform: P_chassis_model = CG + R * [body + 0x150].
+// Returns false on NaN, degenerate basis, or implausible CG-to-model offset (|component| >= 3.0 m).
+inline bool ComputeFh2ExactChassisOrigin(const double cg[3], const float rx[3], const float ry[3],
+                                         const float rz[3], const float cg_off[3],
+                                         double out_pos[3]) {
+  if (!IsFiniteVec3d(cg) || !IsFiniteVec3(cg_off)) return false;
+  if (!IsOrthonormalBasis3x3(rx, ry, rz)) return false;
+  if (std::fabs(cg_off[0]) >= 3.0f || std::fabs(cg_off[1]) >= 3.0f ||
+      std::fabs(cg_off[2]) >= 3.0f) {
+    return false;
+  }
+  out_pos[0] = cg[0] + double(cg_off[0]) * rx[0] + double(cg_off[1]) * ry[0] +
+               double(cg_off[2]) * rz[0];
+  out_pos[1] = cg[1] + double(cg_off[0]) * rx[1] + double(cg_off[1]) * ry[1] +
+               double(cg_off[2]) * rz[1];
+  out_pos[2] = cg[2] + double(cg_off[0]) * rx[2] + double(cg_off[1]) * ry[2] +
+               double(cg_off[2]) * rz[2];
+  return IsFiniteVec3d(out_pos);
+}
+
+// Derive front wheel steering angle in radians from verified TU2 CWheel visual forward (+320),
+// falling back to physics forward (+272), then steer input * 0.65.
+// Returns true if computed from a live wheel forward vector.
+inline bool ComputeFh2WheelSteerRad(const float visual_fwd[3], const float fallback_fwd[3],
+                                    const float rx[3], const float rz[3], float steer_in,
+                                    float& out_steer_rad) {
+  auto try_fwd = [&](const float wf[3]) -> bool {
+    if (!IsFiniteVec3(wf)) return false;
+    const float len2 = wf[0] * wf[0] + wf[1] * wf[1] + wf[2] * wf[2];
+    if (!std::isfinite(len2) || len2 <= 0.25f || len2 >= 2.25f) return false;
+    const float local_x = wf[0] * rx[0] + wf[1] * rx[1] + wf[2] * rx[2];
+    const float local_z = wf[0] * rz[0] + wf[1] * rz[1] + wf[2] * rz[2];
+    if (!std::isfinite(local_x) || !std::isfinite(local_z)) return false;
+    out_steer_rad =
+        std::clamp(std::atan2(local_x, std::max(std::fabs(local_z), 0.1f)), -0.75f, 0.75f);
+    return true;
+  };
+  if (try_fwd(visual_fwd)) return true;
+  if (try_fwd(fallback_fwd)) return true;
+  const float safe_in = std::isfinite(steer_in) ? std::clamp(steer_in, -1.0f, 1.0f) : 0.0f;
+  out_steer_rad = safe_in * 0.65f;
+  return false;
+}
+
+// Decode TU2 CCarModel + 32888 driver_hands_mode guarded by CCarModel + 32884 == expected_car_id.
+// Fails loudly (returns false) when car_id is stale/mismatched or mode is out of range (0..2).
+inline bool DecodeFh2DriverHandsMode(uint32_t model_car_id, uint32_t raw_hands_mode,
+                                     int32_t expected_car_id, uint8_t& out_hands_mode) {
+  if (expected_car_id <= 0 || model_car_id == 0u ||
+      model_car_id != static_cast<uint32_t>(expected_car_id)) {
+    return false;
+  }
+  if (raw_hands_mode > 2u) return false;
+  out_hands_mode = static_cast<uint8_t>(raw_hands_mode);
+  return true;
+}
+
+enum class Fh2LiveryRejectReason : uint8_t {
+  kOk = 0,
+  kBakedInactive,
+  kSlotDisabled,
+  kTextureNotLoaded,
+  kInvalidDimensions,
+  kUnsupportedFormat,
+  kNullBaseAddr,
+};
+
+struct Fh2ValidatedLiveryTexture {
+  uint32_t base_addr = 0;
+  uint32_t data_format = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t pitch_px = 0;
+  uint32_t endian = 0;
+  bool tiled = false;
+};
+
+// Validate a guest CTextureResource + IDirect3DTexture9 fetch block for BC1/BC3/RGBA8 livery upload.
+// Enforces CTextureResource::IsLoaded ([tex_res+40]==4 && [tex_res+41]==4, sub_8244CD18).
+inline Fh2LiveryRejectReason ValidateFh2LiveryTextureResource(
+    uint8_t baked_active, uint8_t slot_valid, uint8_t tex_state0, uint8_t tex_state1, uint32_t w0,
+    uint32_t w2, uint32_t w3, Fh2ValidatedLiveryTexture& out) {
+  out = {};
+  if (baked_active == 0u) return Fh2LiveryRejectReason::kBakedInactive;
+  if (slot_valid == 0u) return Fh2LiveryRejectReason::kSlotDisabled;
+  if (tex_state0 != Fh2CarL4Layout::kTexResLoadedState ||
+      tex_state1 != Fh2CarL4Layout::kTexResLoadedState) {
+    return Fh2LiveryRejectReason::kTextureNotLoaded;
+  }
+  const uint32_t base_addr = w2 & ~0xFFFu;
+  if (base_addr == 0u) return Fh2LiveryRejectReason::kNullBaseAddr;
+  const uint32_t fmt = w2 & 0x3Fu;
+  if (fmt != 0x12u && fmt != 0x14u && fmt != 0x06u) {
+    return Fh2LiveryRejectReason::kUnsupportedFormat;
+  }
+  const uint32_t w = (w3 & 0x1FFFu) + 1u;
+  const uint32_t h = ((w3 >> 13) & 0x1FFFu) + 1u;
+  if (w < 32u || h < 32u || w > 2048u || h > 2048u) {
+    return Fh2LiveryRejectReason::kInvalidDimensions;
+  }
+  out.base_addr = base_addr;
+  out.data_format = fmt;
+  out.width = w;
+  out.height = h;
+  out.pitch_px = ((w0 >> 22) & 0x1FFu) * 32u;
+  out.endian = (w2 >> 6) & 3u;
+  out.tiled = (w0 >> 31) != 0u;
+  return Fh2LiveryRejectReason::kOk;
+}
+
+// Compute expected guest byte footprint for a validated Xenos livery texture.
+inline uint32_t ComputeFh2LiveryByteSize(const Fh2ValidatedLiveryTexture& desc) {
+  if (desc.width == 0u || desc.height == 0u) return 0u;
+  if (desc.data_format == 0x12u || desc.data_format == 0x14u) {
+    const uint32_t bw = (desc.width + 3u) / 4u;
+    const uint32_t bh = (desc.height + 3u) / 4u;
+    const uint32_t pitch_hint_b = (desc.pitch_px >= desc.width) ? ((desc.pitch_px + 3u) / 4u) : bw;
+    const uint32_t pitch_b = desc.tiled ? ((pitch_hint_b + 31u) & ~31u) : pitch_hint_b;
+    const uint32_t h_b = desc.tiled ? ((bh + 31u) & ~31u) : bh;
+    const uint32_t bpb = (desc.data_format == 0x14u) ? 16u : 8u;
+    return pitch_b * h_b * bpb;
+  }
+  if (desc.data_format == 0x06u) {
+    const uint32_t pitch_hint = (desc.pitch_px >= desc.width) ? desc.pitch_px : desc.width;
+    const uint32_t pitch = desc.tiled ? ((pitch_hint + 31u) & ~31u) : pitch_hint;
+    const uint32_t h_al = desc.tiled ? ((desc.height + 31u) & ~31u) : desc.height;
+    return pitch * h_al * 4u;
+  }
+  return 0u;
+}
+
+// Fast 128-point sampled FNV-1a hash over the guest baked livery buffer to detect in-place rebakes
+// (e.g. Paintshop / Apply Vinyl overwriting the same base_addr).
+inline uint64_t ComputeFh2LiverySampleHash(const uint8_t* data, size_t byte_size) {
+  if (!data || byte_size < 8u) return 0ull;
+  uint64_t h = 14695981039346656037ull;
+  constexpr size_t kSamples = 128u;
+  const size_t word_count = byte_size / 8u;
+  const size_t step = std::max<size_t>(1u, word_count / kSamples);
+  for (size_t wi = 0u, n = 0u; wi < word_count && n < kSamples; wi += step, ++n) {
+    uint64_t w = 0ull;
+    std::memcpy(&w, data + wi * 8u, sizeof(w));
+    h ^= w;
+    h *= 1099511628211ull;
+  }
+  // Always fold the final 8 bytes too.
+  uint64_t tail = 0ull;
+  std::memcpy(&tail, data + (byte_size - 8u), sizeof(tail));
+  h ^= tail;
+  h *= 1099511628211ull;
+  return h ? h : 1ull;
+}
+
+// Determine whether a car's cached native livery must be cleared before sync (world/car swap or
+// transition from baked to unbaked).
+inline bool ShouldClearFh2CarLiveryCache(bool prev_has_baked, int32_t prev_car_id,
+                                         uint32_t prev_track_id, bool cur_has_baked,
+                                         int32_t cur_car_id, uint32_t cur_track_id) {
+  if (!prev_has_baked) return false;
+  if (!cur_has_baked) return true;
+  if (prev_track_id != 0u && cur_track_id != 0u && prev_track_id != cur_track_id) return true;
+  if (prev_car_id > 0 && cur_car_id > 0 && prev_car_id != cur_car_id) return true;
+  return false;
+}
+
+struct Fh2PartDamageResult {
+  uint32_t detached_bit = 0u;
+  uint32_t detach_pending_bit = 0u;
+  uint32_t glass_broken_bit = 0u;
+  int glass_pane = -1;
+  float glass_damage = 0.0f;
+  float clamped_damage = 0.0f;
+};
+
+// Decode a single TU2 CCarSubModel's damage flags (+28 detached, +29 detach_pending,
+// +30 glass_broken, +256 raw_dmg). Returns false on corrupted flag values (> 1) or NaN/out-of-range
+// raw damage so structural tests catch offset drift loudly.
+inline bool DecodeFh2CarPartDamage(std::string_view part_name_lower, uint8_t detached_byte,
+                                   uint8_t detach_pending_byte, uint8_t glass_broken_byte,
+                                   float raw_dmg, Fh2PartDamageResult& out) {
+  out = {};
+  if (detached_byte > 1u || detach_pending_byte > 1u || glass_broken_byte > 1u) {
+    return false;
+  }
+  if (!std::isfinite(raw_dmg) || raw_dmg < 0.0f || raw_dmg > 100.0f) {
+    return false;
+  }
+  out.clamped_damage = std::min(raw_dmg, 1.0f);
+
+  uint32_t part_bit = 0u;
+  if (part_name_lower.rfind("bumperf", 0) == 0) part_bit = (1u << 0);
+  else if (part_name_lower.rfind("bumperr", 0) == 0) part_bit = (1u << 1);
+  else if (part_name_lower.rfind("mirrorl", 0) == 0) part_bit = (1u << 2);
+  else if (part_name_lower.rfind("mirrorr", 0) == 0) part_bit = (1u << 3);
+  else if (part_name_lower.rfind("wing", 0) == 0 || part_name_lower.rfind("spoiler", 0) == 0) {
+    part_bit = (1u << 4);
+  } else if (part_name_lower.rfind("exhaustl", 0) == 0) part_bit = (1u << 6);
+  else if (part_name_lower.rfind("exhaustr", 0) == 0) part_bit = (1u << 7);
+  else if (part_name_lower.rfind("exhaust", 0) == 0) part_bit = (1u << 5);
+
+  if (detached_byte != 0u) out.detached_bit = part_bit;
+  if (detach_pending_byte != 0u) out.detach_pending_bit = part_bit;
+
+  const bool is_glass = part_name_lower.rfind("glass", 0) == 0 ||
+                        part_name_lower.rfind("lexan", 0) == 0 ||
+                        part_name_lower.find("windsh") != std::string_view::npos;
+  if (is_glass) {
+    int pane = -1;
+    if (part_name_lower == "glassf" || part_name_lower == "lexanf" ||
+        part_name_lower.find("windsh") != std::string_view::npos) {
+      pane = 0;
+    } else if (part_name_lower == "glassr" || part_name_lower == "lexanr") {
+      pane = 1;
+    } else if (part_name_lower.rfind("glassl", 0) == 0 || part_name_lower.rfind("lexanl", 0) == 0 ||
+               part_name_lower == "glassfl" || part_name_lower == "glassrl") {
+      pane = 2;
+    } else if (part_name_lower.rfind("glassr", 0) == 0 || part_name_lower.rfind("lexanr", 0) == 0 ||
+               part_name_lower == "glassfr" || part_name_lower == "glassrr") {
+      pane = 3;
+    } else if (part_name_lower.rfind("glasst", 0) == 0 || part_name_lower.rfind("lexant", 0) == 0) {
+      pane = 4;
+    }
+    if (pane >= 0 && pane < 5) {
+      out.glass_pane = pane;
+      out.glass_damage = std::clamp(1.0f - std::exp(-raw_dmg), 0.0f, 1.0f);
+      if (glass_broken_byte != 0u && pane > 0) {
+        out.glass_broken_bit = (1u << static_cast<uint32_t>(pane));
+      }
+    }
+  }
+  return true;
+}
+
+inline bool ValidateFh2DamageAabb(const float bmin[3], const float bmax[3]) {
+  if (!IsFiniteVec3(bmin) || !IsFiniteVec3(bmax)) return false;
+  const float dx = bmax[0] - bmin[0];
+  const float dy = bmax[1] - bmin[1];
+  const float dz = bmax[2] - bmin[2];
+  return (dx > 0.2f && dx < 12.0f) && (dy > 0.2f && dy < 12.0f) && (dz > 0.2f && dz < 16.0f);
+}
+
+// Retail ForzaTech 360 single-camera 384x128 3-band rearview mirror VP builder.
+// Rejects NaN / degenerate car pose loudly by returning false.
+inline bool BuildFh2RearviewMirrorVp(const float rx[3], const float ry[3], const float rz[3],
+                                     const double car_pos[3], float out_vp[16], float out_eye[3]) {
+  if (!IsFiniteVec3d(car_pos) || !IsOrthonormalBasis3x3(rx, ry, rz)) {
+    std::memset(out_vp, 0, sizeof(float) * 16u);
+    out_eye[0] = out_eye[1] = out_eye[2] = 0.0f;
+    return false;
+  }
+  const double ex = car_pos[0] + double(ry[0]) * Fh2CarL4Layout::kMirrorEyeUpOffsetM +
+                    double(rz[0]) * Fh2CarL4Layout::kMirrorEyeFwdOffsetM;
+  const double ey = car_pos[1] + double(ry[1]) * Fh2CarL4Layout::kMirrorEyeUpOffsetM +
+                    double(rz[1]) * Fh2CarL4Layout::kMirrorEyeFwdOffsetM;
+  const double ez = car_pos[2] + double(ry[2]) * Fh2CarL4Layout::kMirrorEyeUpOffsetM +
+                    double(rz[2]) * Fh2CarL4Layout::kMirrorEyeFwdOffsetM;
+  out_eye[0] = float(ex);
+  out_eye[1] = float(ey);
+  out_eye[2] = float(ez);
+
+  // Right-handed rear-facing camera (det = +1 so world triangles keep front-face winding;
+  // mirror shader flips horizontal U).
+  const double r[3] = {-double(rx[0]), -double(rx[1]), -double(rx[2])};
+  const double u[3] = {double(ry[0]), double(ry[1]), double(ry[2])};
+  const double f[3] = {-double(rz[0]), -double(rz[1]), -double(rz[2])};
+  double view[16]{};
+  view[0] = r[0];
+  view[4] = r[1];
+  view[8] = r[2];
+  view[12] = -(r[0] * ex + r[1] * ey + r[2] * ez);
+  view[1] = u[0];
+  view[5] = u[1];
+  view[9] = u[2];
+  view[13] = -(u[0] * ex + u[1] * ey + u[2] * ez);
+  view[2] = -f[0];
+  view[6] = -f[1];
+  view[10] = -f[2];
+  view[14] = (f[0] * ex + f[1] * ey + f[2] * ez);
+  view[15] = 1.0;
+
+  constexpr double kPi = 3.14159265358979323846;
+  const double fov = Fh2CarL4Layout::kMirrorFovYDeg * kPi / 180.0;
+  const double fv = 1.0 / std::tan(fov * 0.5);
+  const double zn = Fh2CarL4Layout::kMirrorNear;
+  const double zf = Fh2CarL4Layout::kMirrorFar;
+  double proj[16]{};
+  proj[0] = fv / Fh2CarL4Layout::kMirrorAspect;
+  proj[5] = -fv;
+  proj[10] = zn / (zf - zn);
+  proj[11] = -1.0;
+  proj[14] = (zf * zn) / (zf - zn);
+  for (int c = 0; c < 4; ++c) {
+    for (int row = 0; row < 4; ++row) {
+      const double v = proj[0 * 4 + row] * view[c * 4 + 0] + proj[1 * 4 + row] * view[c * 4 + 1] +
+                       proj[2 * 4 + row] * view[c * 4 + 2] + proj[3 * 4 + row] * view[c * 4 + 3];
+      if (!std::isfinite(v)) return false;
+      out_vp[c * 4 + row] = float(v);
+    }
+  }
+  return true;
+}
+
+// Strict prime_spawn completion gate: NEVER mark scene_primed when ready == 0 or prime_failed!
+inline bool ShouldMarkFh2ScenePrimed(bool has_prime_api, uint8_t ready, bool prime_failed,
+                                     bool reprime_needed) {
+  if (!has_prime_api) return true;
+  if (prime_failed || ready == 0u || reprime_needed) return false;
+  return true;
+}
+
+// Verified TU2 guest exhaust backfire predicate (sub_8247ACB0 / sub_8247B520 / sub_823F9410 /
+// sub_82F64DC0): backfire is active strictly when TU2's CBackfireTimer (+5652 active != 0 &&
+// +5656 remaining_ms > 0) is firing OR the car's dedicated "Backfire%d" CParticleEmitter*
+// (+5520) currently has live emitted particles. Rejects NaN/garbage timer values loudly.
+inline bool EvaluateFh2GuestBackfire(uint8_t timer_active, float timer_rem_ms,
+                                     uint32_t emitter_active, uint32_t emitter_particle_count) {
+  if (timer_active > 1u) return false;
+  const bool timer_live =
+      (timer_active == 1u) && std::isfinite(timer_rem_ms) && (timer_rem_ms > 0.0f) &&
+      (timer_rem_ms <= 10000.0f);
+  const bool emitter_live = (emitter_active != 0u) && (emitter_particle_count > 0u) &&
+                            (emitter_particle_count <= 4096u);
+  return timer_live || emitter_live;
+}
+
+// Describe how a verified TU2 active_cam vtable resolves GetNearPlane (+32, sub_829BB418).
+enum class Fh2CamNearSource : uint8_t {
+  kConstDefault = 0,
+  kGlobalFloat,
+  kFollowParamPtr,
+  kCameraField,
+  kUnknown,
+};
+
+struct Fh2CamNearSpec {
+  Fh2CamNearSource source = Fh2CamNearSource::kUnknown;
+  uint32_t addr_or_ofs = 0u;
+  float const_value = Fh2CarL4Layout::kCamDefaultNearPlane;
+};
+
+inline Fh2CamNearSpec ClassifyFh2CameraNearPlane(uint32_t active_cam_vtable) {
+  switch (active_cam_vtable) {
+    case Fh2CarL4Layout::kVtCamCockpit:
+      return {Fh2CamNearSource::kConstDefault, 0u, Fh2CarL4Layout::kCamCockpitNearPlane};
+    case Fh2CarL4Layout::kVtCamDriver:
+      return {Fh2CamNearSource::kGlobalFloat, Fh2CarL4Layout::kCamDriverNearGlobal, 0.0f};
+    case Fh2CarL4Layout::kVtCamHood:
+      return {Fh2CamNearSource::kGlobalFloat, Fh2CarL4Layout::kCamHoodNearGlobal, 0.0f};
+    case Fh2CarL4Layout::kVtCamBumperHigh:
+      return {Fh2CamNearSource::kGlobalFloat, Fh2CarL4Layout::kCamBumperNearGlobal, 0.0f};
+    case Fh2CarL4Layout::kVtCamRearView:
+      return {Fh2CamNearSource::kGlobalFloat, Fh2CarL4Layout::kCamRearViewNearGlobal, 0.0f};
+    case Fh2CarL4Layout::kVtCamFollow:
+    case Fh2CarL4Layout::kVtCamFollowLow:
+    case Fh2CarL4Layout::kVtCamFollowHigh:
+      return {Fh2CamNearSource::kFollowParamPtr, Fh2CarL4Layout::kCamFollowParamsPtrOfs, 0.0f};
+    case Fh2CarL4Layout::kVtCamFree:
+    case Fh2CarL4Layout::kVtCamFreeTargetCar:
+    case Fh2CarL4Layout::kVtCamFreeTrack:
+    case Fh2CarL4Layout::kVtCamPhotoMode:
+      return {Fh2CamNearSource::kCameraField, Fh2CarL4Layout::kCamFreeNearOfs, 0.0f};
+    default:
+      return {Fh2CamNearSource::kUnknown, 0u, Fh2CarL4Layout::kCamDefaultNearPlane};
+  }
+}
+
+// Validate a guest-read near plane distance (meters); rejects NaN, <= 0.01 m, or > 5.0 m.
+inline bool ValidateFh2CameraNearPlane(float raw_near, float& out_near) {
+  if (!std::isfinite(raw_near) || raw_near < 0.02f || raw_near > 5.0f) return false;
+  out_near = raw_near;
+  return true;
+}
+
+// Resolve effective camera near plane for a camera mode: in cockpit view (camera_mode == 2),
+// clamp world near planes (e.g. 0.30 m) down to retail CarAttribs <CockpitNearPlane> (0.10 m)
+// so the cockpit headliner, sun-visor, and upper windshield frit band are never near-clipped.
+inline bool ResolveFh2CameraNearPlane(uint32_t camera_mode, float raw_near, float& out_near) {
+  float valid = 0.0f;
+  if (!ValidateFh2CameraNearPlane(raw_near, valid)) return false;
+  out_near =
+      (camera_mode == 2u) ? std::min(valid, Fh2CarL4Layout::kCamCockpitNearPlane) : valid;
+  return true;
+}
+
+// Decode verified TU2 CCar headlight state (sub_824FA850 / recomp.16.cpp:10355-10370):
+// Effective headlamps are ON iff (car+15606 != 0) && (car+15605 == 0).
+// Rejects corrupt non-boolean bytes (> 1u) loudly so caller can diagnose/fallback cleanly.
+inline bool DecodeFh2GuestHeadlights(uint8_t headlights_on_raw,
+                                     uint8_t headlights_suppressed_raw,
+                                     bool& out_headlights_on) {
+  out_headlights_on = false;
+  if (headlights_on_raw > 1u || headlights_suppressed_raw > 1u) return false;
+  out_headlights_on = (headlights_on_raw != 0u) && (headlights_suppressed_raw == 0u);
+  return true;
+}
+
+// Decode verified TU2 CCarPart upgrade visibility (+4 name, +280 u8 enabled set by sub_82F3BAE8 ->
+// sub_82F211F8 and gated at draw time by sub_82F2A350) into SHIFT_CAR_UPGRADE_* bitmask flags.
+// Rejects corrupt non-boolean bytes (> 1u) loudly; stock/disabled parts (enabled_raw == 0) never
+// assert upgrade flags.
+inline bool DecodeFh2CarUpgradePartFlag(std::string_view part_name_lower, uint8_t enabled_raw,
+                                        uint8_t& out_flags) {
+  out_flags = 0u;
+  if (enabled_raw > 1u) return false;
+  if (enabled_raw == 0u) return true;
+  auto matches_family = [&](std::string_view family) -> bool {
+    if (part_name_lower == family) return true;
+    return part_name_lower.size() > family.size() &&
+           part_name_lower.rfind(family, 0) == 0 &&
+           part_name_lower[family.size()] == '_';
+  };
+  if (matches_family("cagerace") || matches_family("rollcagerace")) {
+    out_flags = Fh2CarL4Layout::kUpgradeFlagRollCage;
+  }
+  return true;
+}
+
+}  // namespace lavender_shift::native_renderer::forzatech_bridge

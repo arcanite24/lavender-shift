@@ -11,6 +11,7 @@
 #include <rex/ui/upscaler.h>
 
 #include "config/host_config.h"
+#include "platform/hardware_profile.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/hostui/menu.h"
 
@@ -42,6 +43,8 @@ struct SettingsServices {
   SaveBackups* save_backups = nullptr;
   // Save sync; no SAVE SYNC row without it.
   SaveSync* save_sync = nullptr;
+  // Recommended Native ForzaTech hardware preset for the active GPU.
+  std::function<lavender_shift::platform::HardwarePreset()> recommended_preset;
 };
 
 // The in-game settings screen: DISPLAY and GRAPHICS pages over the host UI.

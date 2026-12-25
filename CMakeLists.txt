@@ -68,8 +68,12 @@ set(LAVENDER_SHIFT_SOURCES
     src/diagnostics.cpp
     src/diagnostics/frame_profiler.cpp
     src/platform/host_platform.cpp
+    src/platform/sha256.cpp
+    ${LAVENDER_SHIFT_SDK_SOURCE_DIR}/thirdparty/crypto/sha256.cpp
     src/native_renderer/forzatech_bridge/forzatech_bridge.cpp
+    src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
     src/native_renderer/guest_output_renderer.cpp
+    src/native_renderer/shader_capture.cpp
     src/native_audio/forzatech_audio_bridge.cpp
     src/fh2_render_test.cpp
     src/stall_dump.cpp
@@ -116,6 +120,8 @@ set(LAVENDER_SHIFT_SOURCES
     src/mods/archive_checks.cpp
     src/mods/overlay_device.cpp
     src/platform/display_hdr.cpp
+    src/platform/graphics_probe.cpp
+    src/platform/hardware_profile.cpp
     src/ui/frame_inspector.cpp
     src/ui/music.cpp
     src/ui/settings_menu.cpp
@@ -155,7 +161,9 @@ endif()
 # The SDK injects rex_app.cpp into the game target; ImGui stays a private SDK
 # dependency, so its headers come from the source tree, and rex/version.h is
 # configured into the SDK's sub-build (as in Pinyon Shift's CMake).
-target_include_directories(lavender_shift PRIVATE "${LAVENDER_SHIFT_SDK_SOURCE_DIR}/thirdparty/imgui"
+target_include_directories(lavender_shift PRIVATE
+    "${LAVENDER_SHIFT_SDK_SOURCE_DIR}"
+    "${LAVENDER_SHIFT_SDK_SOURCE_DIR}/thirdparty/imgui"
     "${LAVENDER_SHIFT_SDK_SOURCE_DIR}/thirdparty/renderdoc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(REXSDK_DIR)
@@ -285,3 +293,104 @@ add_executable(lavender_shift_save_sync_test EXCLUDE_FROM_ALL
 )
 target_include_directories(lavender_shift_save_sync_test PRIVATE src)
 target_link_libraries(lavender_shift_save_sync_test PRIVATE rex::runtime)
+
+if(NOT ANDROID)
+    enable_testing()
+
+    add_executable(bridge_view_policy_tests
+        tests/native_renderer/bridge_view_policy_test.cpp
+    )
+    target_include_directories(bridge_view_policy_tests PRIVATE src)
+    add_test(NAME bridge_view_policy_tests COMMAND bridge_view_policy_tests)
+
+    add_executable(coherent_pose_tests
+        tests/native_renderer/coherent_pose_test.cpp
+    )
+    target_include_directories(coherent_pose_tests PRIVATE src)
+    add_test(NAME coherent_pose_tests COMMAND coherent_pose_tests)
+
+    add_executable(readable_page_cache_tests
+        tests/native_renderer/readable_page_cache_test.cpp
+    )
+    target_include_directories(readable_page_cache_tests PRIVATE src)
+    add_test(NAME readable_page_cache_tests COMMAND readable_page_cache_tests)
+
+    add_executable(fh2_symbols_tests
+        tests/config/fh2_symbols_test.cpp
+    )
+    target_compile_definitions(fh2_symbols_tests PRIVATE
+        LAVENDER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME fh2_symbols_tests COMMAND fh2_symbols_tests)
+
+    add_executable(fh2_auth_lighting_tests
+        tests/native_renderer/fh2_auth_lighting_test.cpp
+    )
+    target_include_directories(fh2_auth_lighting_tests PRIVATE
+        src
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+    add_test(NAME fh2_auth_lighting_tests COMMAND fh2_auth_lighting_tests)
+
+    add_executable(fh2_world_oids_tests
+        tests/native_renderer/fh2_world_oids_test.cpp
+    )
+    target_include_directories(fh2_world_oids_tests PRIVATE
+        src
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+    add_test(NAME fh2_world_oids_tests COMMAND fh2_world_oids_tests)
+
+    add_executable(fh2_car_l4_tests
+        tests/native_renderer/fh2_car_l4_test.cpp
+    )
+    target_include_directories(fh2_car_l4_tests PRIVATE
+        src
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+    add_test(NAME fh2_car_l4_tests COMMAND fh2_car_l4_tests)
+
+    add_executable(fh2_vfx_l5_tests
+        tests/native_renderer/fh2_vfx_l5_test.cpp
+    )
+    target_include_directories(fh2_vfx_l5_tests PRIVATE
+        src
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+    add_test(NAME fh2_vfx_l5_tests COMMAND fh2_vfx_l5_tests)
+
+    add_executable(fh2_hud_l6_tests
+        tests/native_renderer/fh2_hud_l6_test.cpp
+    )
+    target_include_directories(fh2_hud_l6_tests PRIVATE
+        src
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+    add_test(NAME fh2_hud_l6_tests COMMAND fh2_hud_l6_tests)
+
+    add_executable(fh2_audio_l7_tests
+        tests/native_audio/fh2_audio_l7_test.cpp
+    )
+    target_include_directories(fh2_audio_l7_tests PRIVATE
+        src
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_audio/include"
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+    add_test(NAME fh2_audio_l7_tests COMMAND fh2_audio_l7_tests)
+
+    add_executable(fh2_l8_promotion_tests
+        tests/native_renderer/fh2_l8_promotion_test.cpp
+    )
+    target_include_directories(fh2_l8_promotion_tests PRIVATE src)
+    target_compile_definitions(fh2_l8_promotion_tests PRIVATE
+        LAVENDER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME fh2_l8_promotion_tests COMMAND fh2_l8_promotion_tests)
+
+    add_custom_target(lavender_tests
+        DEPENDS
+            bridge_view_policy_tests
+            coherent_pose_tests
+            readable_page_cache_tests
+            fh2_symbols_tests
+            fh2_auth_lighting_tests
+            fh2_world_oids_tests
+            fh2_car_l4_tests
+            fh2_vfx_l5_tests
+            fh2_hud_l6_tests
+            fh2_audio_l7_tests
+            fh2_l8_promotion_tests
+    )
+endif()

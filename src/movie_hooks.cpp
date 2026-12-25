@@ -54,6 +54,7 @@ void ObserveGuestFileOpen(std::string_view guest_path) {
 }  // namespace
 
 void LavenderCompleteOpeningMovie(PPCRegister& r3) {
+  lavender_shift::native_renderer::forzatech_bridge::NoteGuestMoviePoll();
   if (lavender_shift::native_renderer::forzatech_bridge::ConsumeNativeFmvFinished()) {
     r3.u32 = kEndOfStream;
     return;

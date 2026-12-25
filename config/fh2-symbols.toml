@@ -63,23 +63,139 @@ executable = "default.xex"  # USA disc with TU v2 applied
 "game_control.singleton" = 0x83429C84     # CGameControl* ([gc + 0] == 0 in gameplay)
 "load_game.singleton" = 0x8342BA58        # LoadGame* ([loader + 0] == 24 when ready; 22 in FH1)
 "car.presentation_deferred_vtable" = 0x822503AC
+"car.baked_livery_update" = 0x82F26018        # SBakedLiveryTextures update (+928/+929/+932/+936/+985)
+"car.alt_livery_set" = 0x8245B330             # secondary CCarModel livery handles (+1001/+13272/+13276)
+"car.dynamics_ctor" = 0x82EC4468              # CCarDynamics ctor (CRigidBody + CWheel[4] stride 1040 @ +6704)
+"car.rigid_body_ctor" = 0x82E9BF10            # CRigidBody ctor (calls sub_82ED3E18 on body+16)
+"car.rigid_body_kinematics_ctor" = 0x82ED3E18 # initializes local CG offset vec4 at (body+16)+320 = body+0x150
+"tex_res.is_loaded" = 0x8244CD18              # CTextureResource::IsLoaded ([+40]==4 && [+41]==4)
 "audio.set_category_volume" = 0x82D34798  # (dynamics, category, f1=gain); 22 cats x 10 groups, stride 88
 "components.type_count" = 0x83424B54    # total registered game component type slots
-"components.activity_mgr_idx" = 0x834467B4  # CActivityManager component slot index
+"components.activity_mgr_idx" = 0x834467AC  # CActivityComponent slot index (sub_82655E88; NOT 0x834467B4!)
+"components.hud_interface_idx" = 0x834467B4 # CHudInterfaceComponent slot index (sub_825C2C10 / sub_824C1498)
 "components.satnav_idx" = 0x83446998    # CSatNav component slot index
+"race_feat.singleton" = 0x834467D8      # CRaceFeatComponent* (sub_827729D8, vt 0x8204EC6C)
+"game_state.singleton" = 0x8344DA70     # g_game_state (+436 -> +4 mode, 14=BucketList)
+"road_trip.in_progress" = 0x8344FE2D    # u8 CInRoadTripProgress active flag (sub_82A8BC70)
+"hud_status.destination_vtable" = 0x82007538
+"hud_status.destination_ctor" = 0x824B2660       # 40 B CHudStatusDestination ctor (sub_824B6AF0)
+"hud_status.destination_populate" = 0x824C1040   # Road Trip "Race To / The Destination" (+25 active, +24 done, +28 name)
+"hud_status.activation_prompt_vtable" = 0x820225C0
+"hud_status.autosave_vtable" = 0x820225E0
+"hud_status.combined_notify_vtable" = 0x82022640
+"hud_status.radio_vtable" = 0x82022680
+"hud_status.countdown_vtable" = 0x820A6260
+"hud_status.driving_feat_vtable" = 0x820A0E0C
+"hud_status.driving_feat_ctor" = 0x82A4F1F8         # 52 B CHudStatusDrivingFeat ctor (+12 finalized=0, +48 completed=0)
+"hud_status.driving_feat_complete" = 0x82A4C848     # sets +20 mult, +24 pts, +28 chain_total, +12=1, +48=1
+"hud_status.driving_feat_fail" = 0x82A4C868         # sets +44 state=3 (FAILED), +12=1
+"hud_status.driving_feat_set_name" = 0x82A53750     # sets +16 IDisplayString*, +32 fcat (2=combo 27..54), +36 tid
+"hud_status.driving_feat_anark_tick" = 0x8279FAC0   # Anark consumer (state 0->1->2->4; +48==1 ready to display)
+"hud_status.driving_feat_chain_vtable" = 0x820A0E2C
+"hud_status.driving_feat_chain_ctor" = 0x82A4F320   # 28 B CHudStatusDrivingFeatChain ctor (+16 mult, +20 pts, +24 total)
+"hud_status.speed_camera_vtable" = 0x820A0E4C
+"hud_status.satnav_commands_vtable" = 0x820B4538
+"hud_status.instruction_small_vtable" = 0x8201E7CC
+"hud_status.instruction_large_vtable" = 0x8201E7EC
+"hud_status.instruction_hint_vtable" = 0x8201E80C
+"fame_manager.vtable" = 0x820A20EC      # CFameManager (world + 224, sub_82A65FF8)
+"simulation.coherent_pose_step" = 0x823FDD80  # loc_823FDD80 in sub_823FDBF8: post-step coherent pose boundary
+"simulation.frame_counter" = 0x83424464       # atomic frame counter incremented at loc_823FDD80
+"race_line.singleton" = 0x8342BF68            # CRaceLineRenderer* (60 B, vt 0x8202DEF8)
+"race_line.presentation" = 0x8342BF6C         # CPresentationRaceLine*
+"race_stats.singleton" = 0x83446B2C           # CRaceStatistics / CScoreManager* (2096 B, vt 0x8204F6AC)
+"race_stats.vtable" = 0x8204F6AC
+"race_stats.record_vtable" = 0x8204F3A8       # CRaceStatRecord base vtable
+"render.pass9_submit" = 0x82449A58            # main-view pass-9 submit (self + 59792 -> CDrawContext)
+"render.draw_context_upload" = 0x82423C78     # CDrawContext c196..c251 uploader
+"world.pvs_manager" = 0x83598610              # g_pvs_manager global (embedded at CTrackPresentation + 55384)
+"world.track_presentation_vtable" = 0x82248904
+"world.route_tag_sentinel" = 0x833F5E6C       # route-tag OID hash table empty sentinel (9461 slots)
+"physics.root" = 0x83445714                   # phys_root global ([phys_root + 72] -> CWorldCollObjMan)
+"physics.coll_obj_man_vtable" = 0x820B4B04    # CWorldCollObjMan vtable (49936 B)
+"physics.coll_obj_vtable" = 0x820B495C        # CWorldCollObj vtable (128 B)
+"scene.manager" = 0x83422218                  # CSceneManager* (game.object - 12; +416 view_head)
+"skidmarks.singleton" = 0x8342D760            # CSkidMarks static global (sub_823FB970 / sub_82626570)
+"skidmarks.init" = 0x82626570                 # CSkidMarks::Init (9000 verts x 28 B, 16000 uint16 indices)
+"skidmarks.add_quad" = 0x82625F28             # CSkidMarks::AddQuad
+"particle_mgr.factory" = 0x82F77000           # CParticleManagerComponent factory (8848 B)
+"particle_mgr.ctor" = 0x82F76C00              # CParticleManagerComponent derived ctor (vt 0x82001C8C)
+"particle_mgr.base_ctor" = 0x82F76AD8         # CParticleManagerComponent base ctor (vt 0x82252334)
+"particle_mgr.sys_ctor" = 0x82F76958          # CParticleSystemManagerNew ctor (+8032 emitter std::map)
+"particle_mgr.update_job" = 0x82F763A0        # CParticleSystemManagerNew update job -> sub_82E96030
+"particle_mgr.update_entry" = 0x82E97368      # CParticleSystemManagerNew update entry (r4 = comp + 16)
+"particle_mgr.ctor_ready" = 0x82F76C50        # CParticleManagerComponent ctor ready (r30 = comp)
+"particle_mgr.dtor" = 0x82F768E8              # ~CParticleManagerComponent dtor (r3 = comp)
+"particle_mgr.vtable_derived" = 0x82001C8C    # CParticleManagerComponent derived vtable
+"particle_mgr.vtable_base" = 0x82252334       # CParticleManagerComponent base vtable
+"particle_mgr.init_track" = 0x82E96030        # CParticleSystemManagerNew::InitTrack (clones Backfire0..21)
+"particle_mgr.clone_emitter" = 0x82E95778     # clones 608 B CParticleEmitter, formats "%s%d" into em+180
+"particle_mgr.update" = 0x82E971B8            # CParticleSystemManagerNew::Update (ticks +8032 emitters)
+"particle_emitter.ctor" = 0x82E8C0F0          # 608 B CParticleEmitter ctor (em+536=0, em+544=Identity)
+"particle_emitter.load_xml" = 0x82E939A8      # CParticleEmitter::LoadXML (stores effect name at em+180)
+"particle_emitter.tick" = 0x823F72B8          # CParticleEmitter::Tick (age_u += dt/life, clears p[60]&1 at >=1)
+"particle_emitter.spawn" = 0x82E8ED98         # CParticleEmitter::Spawn (p[60]=3, age_u=0, +40 life, +58 ttl)
+"particle_emitter.cull_sort" = 0x82E8FD70     # CParticleEmitter::CullAndSort (tests em+544!=Id, p[60]&1, writes +104)
+"particle_renderer.render" = 0x82E922C8       # CStandardParticleRenderer::Render (36 B quadlist, tests em+544!=Id)
+"particle_renderer.set_blend" = 0x82E88C80    # alpha=premultiplied (ONE,INVSRCALPHA); additive=(ONE,ONE)
+"particle_renderer.load_xml" = 0x82E91C48     # light_influence +256, spec +272, HeadLightPower +288, max_screen_size +292, forceEdgeOnFadeOff +296
+"particle_renderer.load_material" = 0x82E8D4D8 # RGBStart/Mid/End linearized via pow(rgb, 2.0)
+"audio.manager_vtable" = 0x8200F7C4               # CAudioManager primary vtable
+"audio.manager_deferred_vtable" = 0x8200E728      # CAudioManagerDeferred vtable
+"audio.engine_vtable" = 0x82149284                # CAudioEngine vtable
+"audio.dynamics_vtable" = 0x82149674              # CAudioDynamics vtable (10 groups x 22 cats)
+"audio.dynamics_switch_snapshot" = 0x82D34400     # CAudioDynamics::SwitchSnapshot(mixer, snap_id)
+"audio.dynamics_reset" = 0x82D3BBB8               # CAudioDynamics reset loop (22 cats x 10 groups, stride 88)
+"audio.collision_vtable" = 0x8214B774             # CCollisionAudio vtable
+"audio.radio_system_vtable" = 0x8214BA94          # CRadioSystem vtable (9 stations; off_index == 3)
+"audio.radio_system_init" = 0x82D64EF8            # CRadioSystem::Init (resolves Radio4_Silent -> +168/+176)
+"activity.destination_vtable" = 0x8200742C        # ActivityDestination (Horizon Hub pin)
+"activity.destination_area_vtable" = 0x82008014   # CActivityDestinationArea (HubTriggerZone)
+"hud_radio.info_global" = 0x8344C7F8              # g_radio_hud_info (+28 seq, +32 track, +60 artist, +88 station, +92 delay_s)
+"hud_radio.last_seq_global" = 0x8344C454          # last consumed radio HUD change_seq (sub_8295C438)
+"hud_radio.delay_dispatch" = 0x8295C588           # waits delay_sec then constructs 36 B CHudStatusRadio (0x82022680)
+"hud_radio.anark_consume" = 0x827A4528            # marks CHudStatusRadio+12=1 (sub_8269B8B0), removes on hide (sub_825C02E0)
+"hud_prompt.populate" = 0x825C2C10                # populates 36 B CHudStatusActivationPrompt (+16 title, +20 sub, +24 action, +28 icon, +32 locked)
+"hud_prompt.anark_consume" = 0x826AD2A8           # marks CHudStatusActivationPrompt+34=1 and binds strings (sub_829572E0)
+"camera.get_near_plane" = 0x829BB418              # active_cam = *(controller+20); active_cam->vt[+32]()
+"camera.get_far_plane" = 0x829BB430               # active_cam = *(controller+20); active_cam->vt[+36]()
+"camera.build_projection" = 0x82B24790            # builds view+proj via sub_823FB240(cam, view, fov_deg, aspect, near, far)
+"camera.cockpit_vtable" = 0x8209B6D4              # CCamCockpit (base vt[+32] 0.30f; cockpit uses CarAttribs <CockpitNearPlane> 0.10f)
+"camera.driver_vtable" = 0x8209B7D4               # CCamDriver (vt[+32] sub_829CE520 -> *(f32*)0x83390590)
+"camera.driver_near_global" = 0x83390590          # CCamDriver live near-plane float
+"camera.hood_near_global" = 0x83390254            # CCamHood live near-plane float (sub_829CE4B0)
+"camera.bumper_near_global" = 0x8339057C          # CCamBumperHigh live near-plane float (sub_829CE5E8)
+"camera.rearview_near_global" = 0x83390588        # CCamRearView live near-plane float (sub_829CE608)
+"car.backfire_init" = 0x82F64DC0                  # binds CCarPresentation+5520 -> "Backfire%d" CParticleEmitter*
+"car.backfire_update" = 0x8247ACB0                # ticks CBackfireTimer (+5652/+5656) and emits into +5520 emitter
+"car.update_auto_headlights" = 0x824FA850         # CCar::UpdateAutoHeadlights (recomp.11.cpp:9875; tod <29400 || >67800 -> +15606)
+"car.headlights_stagger_prob" = 0x83350B8C        # per-frame random stagger threshold float used by sub_824FA850
+"car_model.get_part_count" = 0x82F1E7B0           # sums vt[+8]() across CCarModel +72/+68/+76 CModel* slots
+"car_model.get_part" = 0x824484C0                 # indexes vt[+16](i) across CCarModel +72/+68/+76 CModel* slots
+"car_model.apply_upgrades" = 0x82F3BAE8           # clears part_obj+280=0 then enables installed upgrade parts via sub_82F211F8
+"car_model.enable_part" = 0x82F211F8              # sets part_obj+280=1 for matching part_obj+4 name
+"car_part.draw_gate" = 0x82F2A350                 # CCarModel render submit gate: skips part_obj when *(u8*)(part_obj+280)==0
+"string_table.manager_global" = 0x835DB86C        # g_string_table_mgr (+96 + table_index*4 -> CStringTable*)
+"string_table.loc_string_vtable" = 0x8223EED8     # CLocString (16 B: +4 u8 table_idx, +8 u32 string_id; slot 7 = sub_82E35290)
+"string_table.user_string_vtable" = 0x82001474    # CUserString (slot 7 = sub_8289AC98 -> *(u32*)(this+4))
+"string_table.user_string_buf_vtable" = 0x82020578 # CUserStringBuffer (slot 7 = sub_8289AC98)
+"string_table.temp_buf_string_vtable" = 0x8223EF08 # CTempBufferDisplayString (slot 7 = sub_8289AC98)
+"string_table.num_unit_string_vtable" = 0x8223F044 # CNumUnitString (slot 7 = sub_82E386A8 -> embedded +40 when +38==0)
+"string_table.loc_get_wide" = 0x82E35290          # CLocString::GetWideString -> CStringTable::Lookup (sub_82E34E90)
+"string_table.lookup_cmp" = 0x82E310E8            # bsearch u16 ID comparator on 6 B packed {u16 id, u32 wchar_off} entries
 
 [offsets]
 "render.scenario_skip_shadow" = 0x194      # bool control in each scenario
 "render.scenario_set_bits" = 40            # bit 3: SkipShadowMapUnlessCockpit set
 "world.time_of_day" = 232
-"time_of_day.seconds" = 10488              # float, seconds since midnight
+"time_of_day.seconds" = 10488              # float, seconds since midnight (TimeOfDayA only at +4728)
 "launch_options.allowskipvoiceover" = 4936
 "launch_options.NoHandOfGodReset" = 4949
 "launch_options.noattractvideo" = 4222
 "launch_options.disablephotomodecollisiondetection" = 4933
 "launch_options.nohud" = 3209
 "world.session" = 124
-"session.game_mode" = 56                   # 17 = free roam
+"session.game_mode" = 56                   # TU2 session mode: 3=Race, 17=FreeRoam, 18=Event, 20=non-Stage-4 mode, 0xFFFFFFFF=frontend/none
 "car.control_mode" = 15400
 "launch_options.engageaionstart" = 3076    # parsed, no reader found
 "launch_options.enableaitoggle" = 3109     # parsed, no reader found
@@ -97,12 +213,159 @@ executable = "default.xex"  # USA disc with TU v2 applied
 "ai_config.catch_up_factor" = 444
 "car.dynamics_interface" = 0x2D90         # CCar -> ICarDynamics*
 "car.presentation_interface" = 0x2D94     # CCar -> ICarPresentation*
+"car.driver_ptr" = 11724                  # CCar -> CDriver* (vt[+32] yields driver StringHandle)
 "car.driver_type" = 11728                 # 0 = player, 4 = traffic/SLOD
-"car.car_id" = 11856                      # 0x2E50 Data_Car Id
+"car.lap_progress" = 11740                # CCar -> CLapProgress*
 "car.checkpoint_tracker" = 11744          # stride 144 (96 in FH1)
+"car.progress_obj" = 11776                # CCar -> progress object (+20 f32 progress)
+"car.car_id" = 11856                      # 0x2E50 Data_Car Id
+"car.livery_resource" = 12292             # CCar -> CCarLiveryResource* (+148 CLivery* -> +56 paint regions)
+"car.model_short_handle" = 12476          # CCar -> ModelShort StringHandle (copied to CRaceStatRecord+44)
+"car.dirt_fallback" = 15432               # f32 body dirt fallback (+160 vs FH1 15272; +15436 secondary)
+"car.dirt_secondary" = 15436              # f32 secondary dirt
+"car_presentation.chassis_matrix" = 912       # 4x4 chassis render world matrix (copied to car_model+800)
+"car_presentation.damage_voxels" = 5228   # 10x10x10 visual damage voxel grid ptr (32000 B)
+"car_presentation.damage_dirty" = 5248    # u8 damage voxel dirty flag
+"car_presentation.backfire_emitter" = 5520     # CParticleEmitter* ("Backfire%d", sub_82F64DC0)
+"car_presentation.backfire_timer_active" = 5652 # u8 CBackfireTimer active (sub_8247ACB0)
+"car_presentation.backfire_timer_rem_ms" = 5656 # f32 CBackfireTimer remaining ms (sub_8247B520 / sub_823F9410)
 "car_presentation.model" = 5676           # 0x162C -> CCarModel*
+"car_model.chassis_matrix" = 800          # 4x4 chassis world matrix copied from pres+912
+"car_model.geom_slot0" = 68               # CCarModel +68 -> CModel* slot 0 (cockpit/interior; sub_82F1E7B0)
+"car_model.geom_slot1" = 72               # CCarModel +72 -> CModel* slot 1 (exterior/primary; sub_82F1E7B0)
+"car_model.geom_slot2" = 76               # CCarModel +76 -> CModel* slot 2 (secondary; sub_82F1E7B0)
+"car_geom_model.parts_ptr" = 124          # CModel +124 -> CCarPart** array (4 B stride; sub_82F236B0)
+"car_geom_model.parts_count" = 128        # CModel +128 -> u16 part count (sub_82F236B0)
+"car_geom_part.name" = 4                  # CCarPart +4 -> MSVC std::string part name (sub_82F211F8)
+"car_geom_part.enabled" = 280             # CCarPart +280 -> u8 enabled/visible flag (sub_82F3BAE8 / sub_82F2A350)
+"car_model.has_livery_lod1" = 928         # u8 has_pristine_lod1 (sub_82F26018)
+"car_model.has_livery_lod0" = 929         # u8 has_pristine_lod0 (sub_82F26018)
+"car_model.livery_lod1" = 932             # CTextureResource* pristine_lod1
+"car_model.livery_lod0" = 936             # CTextureResource* pristine_lod0
+"car_model.baked_active" = 985            # u8 baked livery active flag
+"car_model.body_dirt" = 988               # f32 clamped body dirt
+"car_model.baked_active_alt" = 1001       # u8 secondary baked livery flag (sub_8245B330)
+"car_model.livery_alt0" = 13272           # CTextureResource* secondary livery slot 0
+"car_model.livery_alt1" = 13276           # CTextureResource* secondary livery slot 1
+"car_model.aabb_min" = 32672              # car-space damage AABB min vec3
+"car_model.aabb_max" = 32688              # car-space damage AABB max vec3
+"car_model.parts_begin" = 32844           # CCarModel part vector begin (8 B stride)
+"car_model.parts_end" = 32848             # CCarModel part vector end
+"car_model.car_id" = 32884                # u32 Data_Car Id (recomp.36.cpp:111690)
+"car_model.driver_hands_mode" = 32888     # u32 0=Race gloves, 1=FreeRoam bare, 2=Rally
+"tex_res.state0" = 40                     # u8 CTextureResource load state byte 0 (4=Loaded)
+"tex_res.state1" = 41                     # u8 CTextureResource load state byte 1 (4=Loaded)
+"tex_res.ctexture" = 168                  # CTextureResource -> CTexture*
+"ctexture.d3dtex" = 4                     # CTexture -> IDirect3DTexture9*
+"car_part.detached" = 28                  # u8 detached (verified TU2; NOT +30!)
+"car_part.detach_pending" = 29            # u8 detach_pending
+"car_part.glass_broken" = 30              # u8 glass_broken (verified TU2)
+"car_part.damage" = 256                   # f32 part raw damage
+"car_body.cg_off" = 0x150                 # local CG-to-model vec4 on body = dyn - 0xAD0 (sub_82ED3E18)
 "car_body.world_pos" = 0x4EE0             # CG world pos on body = dyn - 0xAD0 (+64 vs FH1 0x4EA0)
 "car_dyn.wheel_stride" = 1040             # 0x410 per wheel (1024 in FH1)
+"car_dyn.wheel_visual_fwd" = 320          # live visual steer forward vec3 (dyn+4256; fallback +272)
 "car_dyn.wheel_contact" = 800             # 0x320 (+4 vs FH1 796)
-"audio.radio_system" = 52                 # CAudioManager + 52 -> CRadioSystem* (+164 cur, +168 off)
+"car_dyn.wheel_radius" = 832              # f32 wheel radius
+"race_line.nodes_begin" = 36              # std::vector<SRaceLineNode> begin (80 B stride)
+"race_line.nodes_end" = 40                # std::vector<SRaceLineNode> end
+"race_line.speed_fade" = 56               # u32 speed-fade override
+"race_line.node_stride" = 80              # SRaceLineNode size (sub_8261AF70 / sub_8261D390)
+"race_line.node_half_width" = 32          # float3 half-width vector
+"race_line.node_normal" = 48              # float3 surface normal
+"race_line.node_argb" = 64                # u32 ARGB color
+"race_stats.standings_begin" = 1832       # std::vector<CRaceStatRecord*> begin (shifted vs FH1 +872)
+"race_stats.standings_end" = 1836         # std::vector<CRaceStatRecord*> end
+"race_stat_record.car" = 16               # CCar*
+"race_stat_record.driver_name" = 40       # driver display-name StringHandle
+"race_stat_record.model_short" = 44       # car ModelShort StringHandle
+"race_stat_record.race_time" = 72         # f64 race_time
+"race_stat_record.current_lap" = 104      # f64 current_lap_time
+"race_stat_record.best_lap" = 112         # f64 best_lap_time
+"race_stat_record.completed_laps" = 124   # u32 completed_laps
+"race_stat_record.place" = 140            # u8 1-based place (shifted +4 vs FH1 +136)
+"race_stat_record.total_cars" = 141       # u8 total_cars (shifted +4 vs FH1 +137)
+"race_stat_record.end_reason" = 168       # u8 end_reason (2/4 = finished/DNF)
+"render.draw_context" = 59792             # CDrawContext offset in renderer (+80 vs FH1 59712)
+"draw_context.emissive_switch_c213" = 1360  # c213 emissive_switch (+16 vs FH1 1344)
+"track_scene.inst_begin" = 2636           # ForzaTech Array<CTrackRenderModelInstance*>::data (+80 vs FH1 2556; recomp.36.cpp:108876)
+"track_scene.inst_count" = 2640           # ForzaTech Array<CTrackRenderModelInstance*>::count (u32 count, NOT end ptr; recomp.36.cpp:108872)
+"track_scene.loaded_zones_begin" = 2648   # loaded zones vector begin (16 B entries, +12=zone_id)
+"scene_mgr.view_head" = 416               # CSceneManager -> view std::list sentinel (vnode+16=scene_ctx)
+"track_scene.pgeo_tiles_begin" = 2956     # static .pgeo tile vector begin (20 B stride; +80 vs FH1 2876)
+"track_scene.pgeo_tiles_end" = 2960       # static .pgeo tile vector end (+80 vs FH1 2880; sub_82EF2168)
+"track_scene.dyn_anim_head" = 2996        # dynamic animated-object handle list sentinel (+80 vs FH1 2916)
+"skidmarks.vb_ptr" = 10264                # CSkidMarks vertex buffer ptr (9000 x 28 B; -928 vs FH1 11192)
+"skidmarks.ib_ptr" = 10284                # CSkidMarks index buffer ptr (16000 u16; -928 vs FH1 11212)
+"skidmarks.used_quads" = 74328            # CSkidMarks active quad count (-928 vs FH1 75256)
+"skidmarks.ib_read" = 86556               # CSkidMarks ring read index (-928 vs FH1 87484)
+"skidmarks.ib_write" = 86560              # CSkidMarks ring write index (-928 vs FH1 87488)
+"particle_mgr.embedded" = 16              # CParticleManagerComponent +16 -> CParticleSystemManagerNew
+"particle_mgr.emitter_map_head" = 8036    # std::map<std::string, CParticleEmitter*> head node ptr
+"particle_emitter.data_ptr" = 40          # 64-byte CParticle ring buffer base ptr (sub_82E8FD70)
+"particle_emitter.visible_count" = 104    # post-cull visible count written by sub_82E8FD70 (0 on Frame-0 spawn)
+"particle_emitter.name" = 180             # std::string effect name (Backfire0..21 set by sub_82E95778)
+"particle_emitter.local_space" = 536      # u8 flag (stays 0 on Backfire0..21; render/cull test +544 != Identity)
+"particle_emitter.world_mat" = 544        # 4x4 row-major world matrix (tested != Identity in sub_82E8FD70/sub_82E922C8)
+"particle.stride" = 64                    # 64-byte CParticle slot stride
+"particle.size_xy" = 32                   # fp16x2 half-extent radius in meters (already grow/shrink evaluated)
+"particle.age_u" = 36                     # fp16 normalized life [0.0, 1.0) (age_u += dt/life in sub_823F72B8)
+"particle.lifetime_sec" = 40              # fp16 particle lifetime in seconds
+"particle.rotation_rad" = 54              # fp16 particle rotation in radians
+"particle.flags" = 60                     # u8 live bitmask (spawn=3, expired clears bit 0 -> 2; test bit 0)
+"track_scene.route_tag_filter" = 3088     # route-tag filter in CTrackPresentation (+80 vs FH1 3008)
+"track_scene.route_tag_oid_slots" = 9461  # OID hash table slot count (FH1 was 10240)
+"track_scene.route_tag_oid_count" = 37880 # offset in route-tag filter: active OID count
+"track_scene.pvs_back_ptr" = 44124        # scene + 3088 + 41036 == g_pvs_manager self-check
+"track_scene.pvs_manager" = 55384         # CPVSManager embedded in CTrackPresentation (+80 vs FH1 55304)
+"pvs_manager.oid_records" = 52            # 28 B OID records (+0 bit 0=hidden, +18 s16 zone_refcount)
+"pvs_manager.oid_record_stride" = 28
+"pvs_manager.visible_oids" = 84           # visible OID array (scene + 55468)
+"pvs_manager.visible_count" = 88          # u16 visible OID count (scene + 55472)
+"render_inst.flags" = 8                   # [CTrackRenderModelInstance + 8] bit 0 = hidden
+"physics.coll_obj_man" = 72               # [phys_root + 72] -> CWorldCollObjMan*
+"coll_obj_man.slots" = 32                 # 384 x 128 B CWorldCollObj slots
+"coll_obj_man.active_mask" = 49184        # u32[12] active bitmask
+"coll_obj_man.active_count" = 49232       # u32 active count
+"coll_obj_man.defs_ptr" = 49304           # CPhysicsDefinitionList*
+"coll_obj.stride" = 128
+"coll_obj.render_inst" = 4
+"coll_obj.pos" = 80
+"coll_obj.self_world_oid" = 104
+"coll_obj.parent_world_oid" = 108
+"coll_obj.flags" = 120                    # bit 1 (0x02) = PENDING_DESTROY
+"coll_obj.render_slot_index" = 121
+"coll_obj.def_id" = 122                   # u16 global_index, u16 child_index
+"loading_screen.deadline" = 2088          # f64 minimum-time deadline (-1.0 = 0xBFF0000000000000)
+"audio.radio_system" = 52                 # CAudioManager + 52 -> CRadioSystem* (+164 cur, +168 off, +176 first_3d_pa)
+"audio.radio_cur_station" = 164           # CRadioSystem + 164 -> active station index (0..8)
+"audio.radio_off_station" = 168           # CRadioSystem + 168 -> Radio4_Silent index (3)
+"audio.radio_first_3d_pa" = 176           # CRadioSystem + 176 -> first 3D PA station index (off_index + 1 == 4)
+"audio.radio_off_index" = 3               # Radio4_Silent (isOffStation=true; stations 4..8 are 3D PA)
+"audio.radio_3d_pa_first" = 4             # Radio5_3d_PreRace..Radio9_3d_Streetrace (indices 4..8)
 "audio.group_stride" = 88                 # CAudioDynamics + 8 + group*88 + cat*4 (22 cats x 10 groups)
+"audio.dynamics_matrix" = 8               # CAudioDynamics + 8 -> float[10][22] gain matrix
+"audio.dynamics_table" = 1548             # CAudioDynamics + 1548 -> first snapshot destvolume (44 x 0x214)
+"audio.dynamics_snapshot_stride" = 0x214  # AudioMixerSnapshots.xml parsed snapshot stride (22 x 24 B + header)
+"audio.dynamics_current_by_group" = 24968 # CAudioDynamics + 24968 -> int32_t[10] active group snapshot IDs
+"world.fame_manager" = 224                # CWorld + 224 -> CFameManager* (1044 B, sub_824A3DD0)
+"car.wrong_way_timer" = 15524             # 0x3CA4 f32 wrong-way timer (+160 vs FH1 0x3C04; sub_82506B78)
+"car.correct_way_timer" = 15528           # 0x3CA8 f32 correct-way timer (+160 vs FH1 0x3C08; sub_82506B78)
+"car.auto_headlights_enabled" = 15604     # 0x3CF4 u8 auto-headlights enabled (sub_824FA850)
+"car.headlights_suppressed" = 15605       # 0x3CF5 u8 headlights suppressed (recomp.16.cpp:10360)
+"car.headlights_on" = 15606               # 0x3CF6 u8 authoritative headlights_on bool (sub_824FA850 / recomp.16.cpp:10355)
+"activity_mgr.begin" = 36                 # CActivityComponent + 36 -> CActivity* vector begin (sub_82A2F840)
+"activity_mgr.end" = 40                   # CActivityComponent + 40 -> CActivity* vector end (sub_824ED670)
+"race_feat.chain_mult" = 1364             # 0x554 f32 CRaceFeatComponent chain multiplier (sub_82773FB0)
+"race_feat.chain_pts" = 1372              # 0x55C u32 CRaceFeatComponent chain points (sub_827729D8)
+"hud_driving_feat.finalized" = 12         # u8 set to 1 by sub_82A4C848 (Complete) / sub_82A4C868 (Fail)
+"hud_driving_feat.name_handle" = 16       # RefPtr<IDisplayString> feat name (sub_82A53750 -> feat_def+40)
+"hud_driving_feat.mult" = 20              # f32 skill multiplier
+"hud_driving_feat.pts" = 24               # u32 skill points (e.g. 100 for Near Miss)
+"hud_driving_feat.chain_total" = 28       # u32 chain total points
+"hud_driving_feat.category" = 32          # u32 0=normal, 1=ignored, 2=combo (27<=tid<55)
+"hud_driving_feat.age_s" = 40             # f32 Anark display age seconds (sub_82A4C8A0)
+"hud_driving_feat.state" = 44             # u32 0=pending, 1=showing, 2=holding, 3=failed, 4=done
+"hud_driving_feat.completed" = 48         # u8 1=completed/ready to display (NOT chain-banked!)
+"string_table_mgr.tables" = 96            # CStringTableManager + 96 + table_idx*4 -> CStringTable*
+"string_table.entry_stride" = 6           # 6 B packed {u16 id_be, u32 wchar_off_be} bsearch entry

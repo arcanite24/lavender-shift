@@ -1,0 +1,34 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Round 7 Mode Coverage & Showroom Suite 06:
+# Pause / World Map -> Freeroam round-trip + Sisteron Hub Showroom entry on read-only fh2-freeroam seed.
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 12
+capture 900 01_freeroam_pre
+# 1. Pause Menu (Start = 0010) -> return to Freeroam (B = 2000)
+input 960 0010 0 0 0 0 0 0
+input 968 0000 0 0 0 0 0 0
+capture 1060 02_pause_menu
+input 1100 2000 0 0 0 0 0 0
+input 1108 0000 0 0 0 0 0 0
+capture 1200 03_freeroam_post_pause
+# 2. World Map (Back = 0020) -> return to Freeroam (B = 2000)
+input 1240 0020 0 0 0 0 0 0
+input 1248 0000 0 0 0 0 0 0
+capture 1360 04_world_map
+input 1400 2000 0 0 0 0 0 0
+input 1408 0000 0 0 0 0 0 0
+capture 1500 05_freeroam_post_map
+# 3. Drive into Sisteron Hub trigger (+40 frames RT vs R5+6 so car reaches x ~ -4273) and press X (4000) to enter Hub Showroom
+input 1560 0000 0 255 0 0 0 0
+input 1930 0000 255 0 0 0 0 0
+input 2020 0000 0 0 0 0 0 0
+input 2050 4000 0 0 0 0 0 0
+input 2060 0000 0 0 0 0 0 0
+capture 2560 06_hub_showroom
+stop 2640

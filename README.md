@@ -43,6 +43,13 @@
    it carries on where it left off.
 6. **Press Play.** Press **F6** in game for the settings.
 
+Lavender Shift runs on the promoted **Native ForzaTech Vulkan 1.3** renderer
+and FMOD audio backend (`Stage 4`, Retail Pure defaults + automatic
+`HardwareProfile` GPU tier detection, unified F6 > **GRAPHICS** upscaler/frame
+generation controls, warm `VkPipelineCache`, and native WMV9 FMV). Pass
+`--lavender_native_renderer=xenos` to bisect against the Xenos fallback or
+`--lavender_native_renderer_compare=1..5` (F12) for lockstep dual capture.
+
 From then on, opening `LavenderShiftLauncher.exe` starts the game straight
 away. Hold **Shift** while opening it to get the launcher instead (for save
 sync, Android or other game files). The game itself,

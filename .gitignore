@@ -9,3 +9,5 @@ out/
 launcher/**/bin/
 launcher/**/obj/
 __pycache__/
+# Prebuilt native Android shared libraries staged during APK builds.
+android/libs/

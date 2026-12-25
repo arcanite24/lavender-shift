@@ -86,13 +86,27 @@ std::string Upper(std::string text) {
 }
 
 bool IsTemporalEffect(std::string_view effect) {
-  return SameValue(effect, "fsr2") || SameValue(effect, "fsr3") || SameValue(effect, "dlss");
+  return SameValue(effect, "fsr2") || SameValue(effect, "fsr3") || SameValue(effect, "fsr4") ||
+         SameValue(effect, "dlss") || SameValue(effect, "xess") || SameValue(effect, "taa") ||
+         SameValue(effect, "sgsr2");
 }
 
 std::string TemporalUpscalerLabel(std::string_view id) {
-  return SameValue(id, "fsr2")   ? "FSR 2"
-         : SameValue(id, "fsr3") ? "FSR 3"
+  return SameValue(id, "fsr2")    ? "FSR 2"
+         : SameValue(id, "fsr3")  ? "FSR 3"
+         : SameValue(id, "fsr4")  ? "FSR 4"
+         : SameValue(id, "dlss")  ? "DLSS"
+         : SameValue(id, "xess")  ? "XESS"
+         : SameValue(id, "taa")   ? "NATIVE TAA"
+         : SameValue(id, "sgsr2") ? "QUALCOMM SGSR 2"
+                                  : Upper(std::string(id));
+}
+
+std::string FrameGeneratorLabel(std::string_view id) {
+  return SameValue(id, "fsr3")   ? "FSR 3"
          : SameValue(id, "dlss") ? "DLSS"
+         : SameValue(id, "mvfg") ? "MVFG (GPU)"
+         : SameValue(id, "lsfg") ? "LOSSLESS SCALING (LSFG)"
                                  : Upper(std::string(id));
 }
 
@@ -150,6 +164,13 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   }
   MenuRow Page(std::string label, std::unique_ptr<MenuScreen> (SettingsPages::*page)());
   std::string ResolutionLine() const;
+  bool FrameGeneratorAvailable(std::string_view id) const {
+    if (!services_.frame_generators) return false;
+    for (const rex::ui::UpscalerInfo& info : services_.frame_generators()) {
+      if (SameValue(info.id, id)) return info.available;
+    }
+    return false;
+  }
   bool TemporalUpscalerAvailable(std::string_view id) const {
     if (!services_.upscalers) return false;
     for (const rex::ui::UpscalerInfo& info : services_.upscalers()) {
@@ -388,18 +409,19 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
     rates.push_back({"UNLOCKED", {{"lavender_frame_rate", "\"unlocked\""}}});
     rows.push_back(Setting("FRAME RATE", std::move(rates)));
   }
-  // Pinyon's UP-8.2: a generated frame after each real one. While it is on
-  // ShiftGlue holds the render rate at half the refresh, under FRAME RATE,
-  // so a 120 Hz display shows 60 real frames and 60 generated ones. Windows
-  // only, where FSR 3, DLSS and LSFG have run.
-#if defined(_WIN32)
-  if (services_.frame_generators) {
+  // Under Native ForzaTech, F6 > GRAPHICS is the single unified home for
+  // UPSCALER, QUALITY, SHARPENING, and FRAME GENERATION (zero duplicate rows!).
+  const bool native_active = SameValue(Unquote(Saved("lavender_native_renderer")), "native");
+#if defined(_WIN32) || defined(__linux__) || defined(__ANDROID__)
+  if (!native_active && services_.frame_generators) {
     std::vector<Choice> generators = {{"OFF", {{"present_frame_generation", "\"off\""}}}};
     const std::string saved = Unquote(Live("present_frame_generation"));
     for (const rex::ui::UpscalerInfo& info : services_.frame_generators()) {
       if (info.available || SameValue(saved, info.id)) {
-        generators.push_back({SameValue(info.id, "fsr3") ? std::string("FSR 3") : Upper(info.id),
-                              {{"present_frame_generation", "\"" + info.id + "\""}}});
+        std::string label = FrameGeneratorLabel(info.id);
+        if (!info.available) label += " (UNAVAILABLE)";
+        generators.push_back(
+            {std::move(label), {{"present_frame_generation", "\"" + info.id + "\""}}});
       }
     }
     if (generators.size() > 1) {
@@ -407,7 +429,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
     }
   }
 #endif
-  {
+  if (!native_active) {
     std::vector<Choice> scaling = {{"BILINEAR", {{"present_effect", "\"bilinear\""}}},
                                    {"CAS", {{"present_effect", "\"cas\""}}},
                                    {"FSR 1", {{"present_effect", "\"fsr\""}}}};
@@ -415,8 +437,6 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
         services_.upscalers ? services_.upscalers() : std::vector<rex::ui::UpscalerInfo>{};
     std::stable_sort(upscalers.begin(), upscalers.end(),
                      [](const auto& a, const auto& b) { return a.id < b.id; });
-    // Snapdragon GSR 1, spatial like FSR 1, in the presenters that have it
-    // (Vulkan).
     for (const rex::ui::UpscalerInfo& info : upscalers) {
       if (info.id == "gsr" && info.available) {
         scaling.push_back({"GSR", {{"present_effect", "\"gsr\""}}});
@@ -429,12 +449,6 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
       }
     }
     rows.push_back(Setting("OUTPUT SCALING", std::move(scaling)));
-  }
-  // RCAS's sharpness (FSR 1 and the temporal upscalers) or, under CAS, CAS's
-  // own: each effect keeps its level. CAS always sharpens: 0, its default,
-  // is its usual amount and 1 its most. GSR has no RCAS pass; its edge
-  // sharpening is fixed.
-  {
     MenuRow rcas = Setting("SHARPENING", {{"OFF", {{"present_fsr_sharpness_reduction", "2.0"}}},
                                           {"LOW", {{"present_fsr_sharpness_reduction", "1.0"}}},
                                           {"MEDIUM", {{"present_fsr_sharpness_reduction", "0.5"}}},
@@ -459,12 +473,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
       }
     };
     rows.push_back(std::move(sharpening));
+    rows.push_back(Toggle("DITHERING", "present_dither"));
+    rows.push_back(Page("UPSCALING AND FRAME GENERATION", &SettingsPages::Upscaling));
   }
-  // Against banding: the presenter's last pass dithers the game's 10-bit
-  // frame down to the window's format when that pass is bilinear, CAS or
-  // FSR 1's RCAS; GSR's pass does not dither.
-  rows.push_back(Toggle("DITHERING", "present_dither"));
-  rows.push_back(Page("UPSCALING AND FRAME GENERATION", &SettingsPages::Upscaling));
 #if defined(_WIN32)
   // Windows HDR on for the game's display while it runs and back off when it
   // closes; ON also turns the game's HDR output on (a display already in HDR
@@ -954,70 +965,301 @@ std::unique_ptr<MenuScreen> SettingsPages::Cheats() {
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::NativeGraphics() {
-  std::vector<MenuRow> rows;
-  rows.push_back(Setting("3D RENDERER",
-                         {{"XENOS (RETAIL)", {{"lavender_native_renderer", "\"xenos\""}}},
-                          {"NATIVE FORZATECH (VULKAN)", {{"lavender_native_renderer", "\"native\""}}}}));
-  rows.push_back(Setting(
-      "TARGET RESOLUTION",
-      {{"MONITOR NATIVE", {{"lavender_native_target_width", "0"}, {"lavender_native_target_height", "0"}}},
-       {"1280 X 720 (720P)", {{"lavender_native_target_width", "1280"}, {"lavender_native_target_height", "720"}}},
-       {"1920 X 1080 (1080P)", {{"lavender_native_target_width", "1920"}, {"lavender_native_target_height", "1080"}}},
-       {"2560 X 1440 (1440P)", {{"lavender_native_target_width", "2560"}, {"lavender_native_target_height", "1440"}}},
-       {"3840 X 2160 (4K)", {{"lavender_native_target_width", "3840"}, {"lavender_native_target_height", "2160"}}}}));
-  rows.push_back(Setting("ASPECT RATIO",
-                         {{"AUTO", {{"lavender_native_aspect", "\"auto\""}}},
-                          {"16:9", {{"lavender_native_aspect", "\"16:9\""}}},
-                          {"16:10", {{"lavender_native_aspect", "\"16:10\""}}},
-                          {"21:9", {{"lavender_native_aspect", "\"21:9\""}}},
-                          {"32:9", {{"lavender_native_aspect", "\"32:9\""}}}}));
-  rows.push_back(Setting("RENDER SCALE",
-                         {{"50%", {{"lavender_native_render_scale_pct", "50"}}},
-                          {"67%", {{"lavender_native_render_scale_pct", "67"}}},
-                          {"75%", {{"lavender_native_render_scale_pct", "75"}}},
-                          {"100%", {{"lavender_native_render_scale_pct", "100"}}},
-                          {"125%", {{"lavender_native_render_scale_pct", "125"}}},
-                          {"150%", {{"lavender_native_render_scale_pct", "150"}}}}));
-  rows.push_back(Setting("QUALITY PRESET",
-                         {{"RETAIL PURE", {{"lavender_native_renderer_quality", "4"}}},
-                          {"LOW", {{"lavender_native_renderer_quality", "0"}}},
-                          {"MEDIUM", {{"lavender_native_renderer_quality", "1"}}},
-                          {"HIGH", {{"lavender_native_renderer_quality", "2"}}},
-                          {"ULTRA", {{"lavender_native_renderer_quality", "3"}}},
-                          {"CUSTOM", {{"lavender_native_renderer_quality", "5"}}}}));
-  rows.push_back(Setting("NATIVE MSAA",
-                         {{"OFF (1X)", {{"lavender_native_renderer_msaa", "1"}}},
-                          {"2X", {{"lavender_native_renderer_msaa", "2"}}},
-                          {"4X", {{"lavender_native_renderer_msaa", "4"}}}}));
-  rows.push_back(Setting("SHADOW RESOLUTION",
-                         {{"OFF", {{"lavender_native_renderer_shadow_size", "0"}}},
-                          {"1024", {{"lavender_native_renderer_shadow_size", "1024"}}},
-                          {"2048", {{"lavender_native_renderer_shadow_size", "2048"}}},
-                          {"4096", {{"lavender_native_renderer_shadow_size", "4096"}}}}));
-  rows.push_back(Setting("SHADOW CASCADES",
-                         {{"2", {{"lavender_native_renderer_shadow_cascades", "2"}}},
-                          {"3", {{"lavender_native_renderer_shadow_cascades", "3"}}}}));
-  rows.push_back(Setting("RAY TRACING",
-                         {{"OFF", {{"lavender_native_renderer_rt", "0"}}},
-                          {"HYBRID", {{"lavender_native_renderer_rt", "1"}}},
-                          {"PATH TRACE", {{"lavender_native_renderer_rt", "2"}}}}));
-  rows.push_back(Setting("BYPASS STAGE",
-                         {{"STAGE 1 (GPU SKIP)", {{"lavender_native_renderer_bypass_stage", "1"}}},
-                          {"STAGE 2 (+CMDBUF)", {{"lavender_native_renderer_bypass_stage", "2"}}},
-                          {"STAGE 3 (+DIRECT DRAW, RETAIL HUD)", {{"lavender_native_renderer_bypass_stage", "3"}}},
-                          {"STAGE 4 (NATIVE HUD)", {{"lavender_native_renderer_bypass_stage", "4"}}}}));
-  rows.push_back(Setting("COMPARE MODE",
-                         {{"OFF", {{"lavender_native_renderer_compare", "0"}}},
-                          {"SPLIT (XENOS | NATIVE)", {{"lavender_native_renderer_compare", "1"}}},
-                          {"DIFF HEATMAP", {{"lavender_native_renderer_compare", "2"}}},
-                          {"SIDE BY SIDE", {{"lavender_native_renderer_compare", "3"}}}}));
-  rows.push_back(Toggle("NATIVE WMV9 FMV", "lavender_native_fmv"));
-  return std::make_unique<MenuScreen>("NATIVE RENDERER", std::move(rows));
+  return Graphics();
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
   std::vector<MenuRow> rows;
-  rows.push_back(Page("NATIVE RENDERER (SHIFT ENGINE)", &SettingsPages::NativeGraphics));
+  const bool native_active = SameValue(Unquote(Saved("lavender_native_renderer")), "native");
+  {
+    const size_t r_idx = rows.size();
+    MenuRow r_row = Setting(
+        "3D RENDERER",
+        {{"NATIVE FORZATECH (VULKAN)", {{"lavender_native_renderer", "\"native\""}}},
+         {"XENOS (RETAIL)", {{"lavender_native_renderer", "\"xenos\""}}}});
+    auto base_adjust = std::move(r_row.adjust);
+    r_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), r_idx](int dir) {
+      base(dir);
+      auto next = self->Graphics();
+      next->SetFocus(r_idx);
+      self->host_ui_.ReplaceTop(std::move(next));
+    };
+    rows.push_back(std::move(r_row));
+  }
+  if (native_active) {
+    // 1. Recommended HardwareProfile one-click reset.
+    if (services_.recommended_preset) {
+      const auto rec = services_.recommended_preset();
+      const size_t rec_idx = rows.size();
+      MenuRow rec_row;
+      rec_row.label = "RECOMMENDED PRESET";
+      rec_row.value = [label = std::string(rec.tier_label)] { return "APPLY " + label; };
+      rec_row.activate = [self = shared_from_this(), rec, rec_idx] {
+        lavender_shift::platform::ApplyHardwarePresetNow(rec, self->config_);
+        auto next = self->Graphics();
+        next->SetFocus(rec_idx);
+        self->host_ui_.ReplaceTop(std::move(next));
+      };
+      rows.push_back(std::move(rec_row));
+    }
+
+    // 2. Target Resolution & Aspect Ratio.
+    rows.push_back(Setting(
+        "TARGET RESOLUTION",
+        {{"MONITOR NATIVE",
+          {{"lavender_native_target_width", "0"}, {"lavender_native_target_height", "0"}}},
+         {"1280 X 720 (720P)",
+          {{"lavender_native_target_width", "1280"}, {"lavender_native_target_height", "720"}}},
+         {"1920 X 1080 (1080P)",
+          {{"lavender_native_target_width", "1920"}, {"lavender_native_target_height", "1080"}}},
+         {"2560 X 1440 (1440P)",
+          {{"lavender_native_target_width", "2560"}, {"lavender_native_target_height", "1440"}}},
+         {"3840 X 2160 (4K)",
+          {{"lavender_native_target_width", "3840"}, {"lavender_native_target_height", "2160"}}}}));
+    rows.push_back(Setting("ASPECT RATIO",
+                           {{"AUTO", {{"lavender_native_aspect", "\"auto\""}}},
+                            {"16:9", {{"lavender_native_aspect", "\"16:9\""}}},
+                            {"16:10", {{"lavender_native_aspect", "\"16:10\""}}},
+                            {"21:9", {{"lavender_native_aspect", "\"21:9\""}}},
+                            {"32:9", {{"lavender_native_aspect", "\"32:9\""}}}}));
+
+    // 3. Unified Runtime-Detected Upscaler + Quality + Render Scale + Sharpening.
+    const std::string saved_eff = Unquote(Saved("present_effect"));
+    const bool temporal_aa_active =
+        IsTemporalEffect(saved_eff) && TemporalUpscalerAvailable(saved_eff);
+    const std::string managed_label =
+        temporal_aa_active ? ("MANAGED BY " + TemporalUpscalerLabel(saved_eff)) : std::string();
+    {
+      std::vector<Choice> upscaler_choices = {{"OFF (BILINEAR)", {{"present_effect", "\"bilinear\""}}},
+                                              {"CAS", {{"present_effect", "\"cas\""}}},
+                                              {"FSR 1", {{"present_effect", "\"fsr\""}}}};
+      std::vector<rex::ui::UpscalerInfo> upscalers =
+          services_.upscalers ? services_.upscalers() : std::vector<rex::ui::UpscalerInfo>{};
+      std::stable_sort(upscalers.begin(), upscalers.end(),
+                       [](const auto& a, const auto& b) { return a.id < b.id; });
+      for (const auto& info : upscalers) {
+        if (info.kind != rex::ui::UpscalerKind::kTemporal ||
+            (!info.available && !SameValue(saved_eff, info.id))) {
+          continue;
+        }
+        std::string label = TemporalUpscalerLabel(info.id);
+        if (!info.available) label += " (UNAVAILABLE)";
+        upscaler_choices.push_back({label, {{"present_effect", "\"" + info.id + "\""}}});
+      }
+      const size_t up_idx = rows.size();
+      MenuRow up_row = Setting("UPSCALER", std::move(upscaler_choices));
+      auto base_adjust = std::move(up_row.adjust);
+      up_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), up_idx](int dir) {
+        base(dir);
+        auto next = self->Graphics();
+        next->SetFocus(up_idx);
+        self->host_ui_.ReplaceTop(std::move(next));
+      };
+      rows.push_back(std::move(up_row));
+    }
+    if (temporal_aa_active) {
+      const size_t qm_idx = rows.size();
+      MenuRow qm_row =
+          Setting("UPSCALER QUALITY",
+                  {{"NATIVE AA (100%)", {{"present_fsr_quality_mode", "\"nativeaa\""}}},
+                   {"QUALITY (67%)", {{"present_fsr_quality_mode", "\"quality\""}}},
+                   {"BALANCED (59%)", {{"present_fsr_quality_mode", "\"balanced\""}}},
+                   {"PERFORMANCE (50%)", {{"present_fsr_quality_mode", "\"performance\""}}},
+                   {"ULTRA PERF (33%)", {{"present_fsr_quality_mode", "\"ultra_performance\""}}},
+                   {"CUSTOM %", {{"present_fsr_quality_mode", "\"auto\""}}}});
+      auto base_adjust = std::move(qm_row.adjust);
+      qm_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), qm_idx](int dir) {
+        base(dir);
+        auto next = self->Graphics();
+        next->SetFocus(qm_idx);
+        self->host_ui_.ReplaceTop(std::move(next));
+      };
+      rows.push_back(std::move(qm_row));
+    }
+    if (!temporal_aa_active || SameValue(Unquote(Saved("present_fsr_quality_mode")), "auto")) {
+      std::vector<Choice> pcts;
+      for (int p : {50, 67, 75, 85, 100, 125, 150}) {
+        pcts.push_back(
+            {std::to_string(p) + "%", {{"lavender_native_render_scale_pct", std::to_string(p)}}});
+      }
+      rows.push_back(Setting("RENDER SCALE", std::move(pcts)));
+    }
+    if (SameValue(saved_eff, "dlss") && TemporalUpscalerAvailable("dlss")) {
+      rows.push_back(Setting("DLSS PRESET",
+                             {{"AUTO (DLSS 4.5)", {{"present_dlss_preset", "\"auto\""}}},
+                              {"K (GEN-1 FAST)", {{"present_dlss_preset", "\"k\""}}},
+                              {"M (GEN-2 PERF)", {{"present_dlss_preset", "\"m\""}}},
+                              {"L (GEN-2 ULTRA)", {{"present_dlss_preset", "\"l\""}}},
+                              {"J", {{"present_dlss_preset", "\"j\""}}},
+                              {"DRIVER DEFAULT", {{"present_dlss_preset", "\"default\""}}}}));
+    }
+    if (!saved_eff.empty() && !SameValue(saved_eff, "bilinear")) {
+      rows.push_back(Setting("SHARPENING",
+                             {{"OFF", {{"present_fsr_sharpness_reduction", "2.0"}}},
+                              {"LOW", {{"present_fsr_sharpness_reduction", "1.0"}}},
+                              {"MEDIUM", {{"present_fsr_sharpness_reduction", "0.5"}}},
+                              {"HIGH", {{"present_fsr_sharpness_reduction", "0.2"}}},
+                              {"MAX", {{"present_fsr_sharpness_reduction", "0.0"}}}}));
+    }
+
+    // 4. Runtime-Detected Frame Generation (FSR3 / DLSS / MVFG / LSFG).
+#if defined(_WIN32) || defined(__linux__) || defined(__ANDROID__)
+    if (services_.frame_generators) {
+      std::vector<Choice> generators = {{"OFF", {{"present_frame_generation", "\"off\""}}}};
+      const std::string saved_fg = Unquote(Saved("present_frame_generation"));
+      for (const rex::ui::UpscalerInfo& info : services_.frame_generators()) {
+        if (info.available || SameValue(saved_fg, info.id)) {
+          std::string label = FrameGeneratorLabel(info.id);
+          if (!info.available) label += " (UNAVAILABLE)";
+          generators.push_back(
+              {std::move(label), {{"present_frame_generation", "\"" + info.id + "\""}}});
+        }
+      }
+      if (generators.size() > 1) {
+        const size_t fg_idx = rows.size();
+        MenuRow fg_row = Setting("FRAME GENERATION", std::move(generators));
+        auto base_adjust = std::move(fg_row.adjust);
+        fg_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), fg_idx](int dir) {
+          base(dir);
+          auto next = self->Graphics();
+          next->SetFocus(fg_idx);
+          self->host_ui_.ReplaceTop(std::move(next));
+        };
+        rows.push_back(std::move(fg_row));
+      }
+      if (SameValue(saved_fg, "lsfg") && FrameGeneratorAvailable("lsfg")) {
+        rows.push_back(Setting("LSFG MODE",
+                               {{"QUALITY", {{"present_lsfg_performance", "false"}}},
+                                {"PERFORMANCE", {{"present_lsfg_performance", "true"}}}}));
+        rows.push_back(Setting("LSFG FLOW SCALE",
+                               {{"50% (FAST)", {{"present_lsfg_flow_scale", "0.5"}}},
+                                {"75% (BALANCED)", {{"present_lsfg_flow_scale", "0.75"}}},
+                                {"100% (NATIVE)", {{"present_lsfg_flow_scale", "1.0"}}}}));
+      }
+    }
+#endif
+
+    // 5. Quality Preset (300 ms debounced in forzatech_bridge.cpp).
+    {
+      const size_t q_idx = rows.size();
+      MenuRow q_row = Setting("QUALITY PRESET",
+                              {{"RETAIL PURE", {{"lavender_native_renderer_quality", "4"}}},
+                               {"LOW", {{"lavender_native_renderer_quality", "0"}}},
+                               {"MEDIUM", {{"lavender_native_renderer_quality", "1"}}},
+                               {"HIGH", {{"lavender_native_renderer_quality", "2"}}},
+                               {"ULTRA", {{"lavender_native_renderer_quality", "3"}}},
+                               {"CUSTOM", {{"lavender_native_renderer_quality", "5"}}}});
+      auto base_adjust = std::move(q_row.adjust);
+      q_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), q_idx](int dir) {
+        base(dir);
+        auto next = self->Graphics();
+        next->SetFocus(q_idx);
+        self->host_ui_.ReplaceTop(std::move(next));
+      };
+      rows.push_back(std::move(q_row));
+    }
+
+    // 6. Smart AA Coupling (lock MSAA + Post-Process AA while temporal upscaler owns AA).
+    if (temporal_aa_active) {
+      MenuRow msaa_locked;
+      msaa_locked.label = "MSAA";
+      msaa_locked.value = [managed_label] { return managed_label; };
+      msaa_locked.enabled = [] { return false; };
+      rows.push_back(std::move(msaa_locked));
+
+      MenuRow ppaa_locked;
+      ppaa_locked.label = "POST-PROCESS AA";
+      ppaa_locked.value = [managed_label] { return managed_label; };
+      ppaa_locked.enabled = [] { return false; };
+      rows.push_back(std::move(ppaa_locked));
+    } else {
+      rows.push_back(Setting("MSAA",
+                             {{"OFF (1X)", {{"lavender_native_renderer_msaa", "1"}}},
+                              {"2X", {{"lavender_native_renderer_msaa", "2"}}},
+                              {"4X", {{"lavender_native_renderer_msaa", "4"}}}}));
+      rows.push_back(Setting("POST-PROCESS AA",
+                             {{"OFF", {{"swap_post_effect", "\"none\""}}},
+                              {"FXAA", {{"swap_post_effect", "\"fxaa\""}}},
+                              {"FXAA EXTREME", {{"swap_post_effect", "\"fxaa_extreme\""}}},
+                              {"SMAA 1X", {{"swap_post_effect", "\"smaa\""}}}}));
+    }
+
+    rows.push_back(Setting("ANISOTROPIC FILTERING",
+                           {{"1X", {{"lavender_native_anisotropy", "1"}}},
+                            {"2X", {{"lavender_native_anisotropy", "2"}}},
+                            {"4X", {{"lavender_native_anisotropy", "4"}}},
+                            {"8X", {{"lavender_native_anisotropy", "8"}}},
+                            {"16X", {{"lavender_native_anisotropy", "16"}}}}));
+    rows.push_back(Setting("SHADOW RESOLUTION",
+                           {{"OFF", {{"lavender_native_renderer_shadow_size", "0"}}},
+                            {"1024", {{"lavender_native_renderer_shadow_size", "1024"}}},
+                            {"2048", {{"lavender_native_renderer_shadow_size", "2048"}}},
+                            {"4096", {{"lavender_native_renderer_shadow_size", "4096"}}}}));
+    rows.push_back(Setting("SHADOW CASCADES",
+                           {{"2", {{"lavender_native_renderer_shadow_cascades", "2"}}},
+                            {"3", {{"lavender_native_renderer_shadow_cascades", "3"}}}}));
+    rows.push_back(Toggle("BLOOM", "lavender_native_bloom"));
+    rows.push_back(Toggle("DEPTH OF FIELD", "lavender_native_dof"));
+#if !defined(__ANDROID__)
+    rows.push_back(Setting("RAY TRACING",
+                           {{"OFF", {{"lavender_native_renderer_rt", "0"}}},
+                            {"HYBRID", {{"lavender_native_renderer_rt", "1"}}},
+                            {"PATH TRACE", {{"lavender_native_renderer_rt", "2"}}}}));
+#endif
+    if (SameValue(Unquote(Saved("lavender_native_renderer_quality")), "5")) {
+      auto add_custom = [&](const char* label, std::vector<Choice> choices) {
+        for (auto& c : choices) {
+          c.values.push_back({"lavender_native_renderer_quality", "5"});
+        }
+        rows.push_back(Setting(label, std::move(choices)));
+      };
+      add_custom("GTAO / SSAO",
+                 {{"OFF", {{"lavender_native_ssao", "0"}}},
+                  {"LOW", {{"lavender_native_ssao", "1"}}},
+                  {"MEDIUM", {{"lavender_native_ssao", "2"}}},
+                  {"HIGH", {{"lavender_native_ssao", "3"}}}});
+      add_custom("CONTACT SHADOWS",
+                 {{"OFF", {{"lavender_native_contact_shadows", "false"}}},
+                  {"ON", {{"lavender_native_contact_shadows", "true"}}}});
+      add_custom("SCREEN-SPACE REFLECTIONS",
+                 {{"OFF", {{"lavender_native_ssr", "0"}}},
+                  {"LOW", {{"lavender_native_ssr", "1"}}},
+                  {"HIGH", {{"lavender_native_ssr", "2"}}}});
+      add_custom("VOLUMETRIC FOG",
+                 {{"OFF", {{"lavender_native_volumetric_fog", "0"}}},
+                  {"LOW", {{"lavender_native_volumetric_fog", "1"}}},
+                  {"HIGH", {{"lavender_native_volumetric_fog", "2"}}}});
+      add_custom("VELOCITY MOTION BLUR",
+                 {{"OFF", {{"lavender_native_velocity_blur", "0"}}},
+                  {"LOW", {{"lavender_native_velocity_blur", "1"}}},
+                  {"HIGH", {{"lavender_native_velocity_blur", "2"}}}});
+      add_custom("VARIABLE RATE SHADING",
+                 {{"OFF", {{"lavender_native_vrs", "false"}}},
+                  {"ON (2X2 PERIPHERAL)", {{"lavender_native_vrs", "true"}}}});
+      add_custom("TONEMAPPER",
+                 {{"HABLE (RETAIL)", {{"lavender_native_tonemapper", "0"}}},
+                  {"ACES", {{"lavender_native_tonemapper", "1"}}},
+                  {"AGX", {{"lavender_native_tonemapper", "2"}}},
+                  {"REINHARD", {{"lavender_native_tonemapper", "3"}}}});
+    }
+    rows.push_back(Setting("BYPASS STAGE",
+                           {{"STAGE 1 (GPU SKIP)", {{"lavender_native_renderer_bypass_stage", "1"}}},
+                            {"STAGE 2 (+CMDBUF)", {{"lavender_native_renderer_bypass_stage", "2"}}},
+                            {"STAGE 3 (+DIRECT DRAW, RETAIL HUD)",
+                             {{"lavender_native_renderer_bypass_stage", "3"}}},
+                            {"STAGE 4 (NATIVE HUD)",
+                             {{"lavender_native_renderer_bypass_stage", "4"}}}}));
+    rows.push_back(Setting("COMPARE MODE",
+                           {{"OFF", {{"lavender_native_renderer_compare", "0"}}},
+                            {"SPLIT (XENOS | NATIVE)", {{"lavender_native_renderer_compare", "1"}}},
+                            {"DIFF HEATMAP", {{"lavender_native_renderer_compare", "2"}}},
+                            {"SIDE BY SIDE", {{"lavender_native_renderer_compare", "3"}}},
+                            {"HUD LOCKSTEP DIFF", {{"lavender_native_renderer_compare", "4"}}},
+                            {"HUD SIDE BY SIDE", {{"lavender_native_renderer_compare", "5"}}}}));
+    rows.push_back(Toggle("NATIVE WMV9 FMV", "lavender_native_fmv"));
+    return std::make_unique<MenuScreen>("GRAPHICS", std::move(rows));
+  }
+  // Legacy Xenos graphics controls (shown when 3D RENDERER == XENOS).
   // Presets leave the frame rate alone (DISPLAY > FRAME RATE), but for
   // CONSOLE, which also runs the console's 30.
   const auto preset = [](const char* scale, const char* effect, const char* msaa_off,

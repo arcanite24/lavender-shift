@@ -29,12 +29,15 @@
 
 #include "config/default_keys.h"
 #include "platform/display_hdr.h"
+#include "platform/graphics_probe.h"
+#include "platform/hardware_profile.h"
 #include "platform/host_platform.h"
 #include "graphics_hooks.h"
 #include "movie_hooks.h"
 #include "native_audio/forzatech_audio_bridge.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "native_renderer/guest_output_renderer.h"
+#include "native_renderer/shader_capture.h"
 #include "fh2_render_test.h"
 #include "oracle_trace.h"
 #include "wide_view.h"
@@ -194,6 +197,7 @@ void LavenderShiftApp::OnPreSetup(rex::RuntimeConfig& config) {
   for (const auto& [name, value] :
        {std::pair{"pinyon_shift_fh1_source_presentation", "true"},
         std::pair{"host_present_fps_limit", "0"}, std::pair{"clear_memory_page_state", "false"},
+        std::pair{"fh1_readback_enclosing_sizes", "2048x2048,1024x1024"},
         std::pair{"gpu_pixel_constant_fixups", "ADD2563BA387C2BF:253.w:3F008100=3F000000"}}) {
     if (rex::cvar::GetFlagSource(name) == rex::cvar::Source::kDefault) {
       rex::cvar::SetFlagByName(name, value);
@@ -418,12 +422,13 @@ void LavenderShiftApp::OnPostSetup() {
     });
   }
 #endif
-  if (config_created_) ApplyFirstRunDefaults();
+  ApplyFirstRunDefaults();
   MountMods();
   {
     lavender_shift::native_renderer::forzatech_bridge::MountConfig render_mount{};
     render_mount.game_root = game_data_root();
     render_mount.tu_path = update_data_root();
+    render_mount.cache_dir = photos_dir_.parent_path() / "cache" / "forzatech_render";
     render_mount.mod_roots = mod_game_roots_;
     lavender_shift::native_renderer::forzatech_bridge::Install(
         runtime() ? runtime()->graphics_system() : nullptr, render_mount);
@@ -438,6 +443,8 @@ void LavenderShiftApp::OnPostSetup() {
     lavender_shift::native_audio::forzatech_audio_bridge::Install(audio_mount);
   }
   lavender_shift::native_renderer::InstallGuestOutputRenderer(
+      runtime() ? runtime()->graphics_system() : nullptr);
+  lavender_shift::native_renderer::InstallShaderCapture(
       runtime() ? runtime()->graphics_system() : nullptr);
   lavender_shift::fh2_render_test::Start(
       runtime() ? runtime()->graphics_system() : nullptr, &app_context(), window(), {});
@@ -676,6 +683,8 @@ void LavenderShiftApp::OnShutdown() {
   lavender_shift::ui::UninstallDebugHudPanel();
   lavender_shift::ui::WaitForBugReportCapture();
   lavender_shift::fh2_render_test::Stop();
+  lavender_shift::native_renderer::UninstallShaderCapture(
+      runtime() ? runtime()->graphics_system() : nullptr);
   lavender_shift::native_renderer::UninstallGuestOutputRenderer(
       runtime() ? runtime()->graphics_system() : nullptr);
   lavender_shift::native_audio::forzatech_audio_bridge::Uninstall();
@@ -737,7 +746,7 @@ void LavenderShiftApp::ToggleNativeRenderer() {
   const char* next = to_native ? "native" : "xenos";
   rex::cvar::SetFlagByName("lavender_native_renderer", next);
   PostToast("3D RENDERER", to_native ? "SHIFT ENGINE NATIVE (VULKAN 1.3)" : "XENOS PM4 EXECUTOR",
-            to_native ? "Native ForzaTech 3D + Retail HUD (Stage 3)" : "Retail Xbox 360 Xenos");
+            to_native ? "Native ForzaTech 3D + Native HUD (Stage 4)" : "Retail Xbox 360 Xenos");
 }
 
 void LavenderShiftApp::CaptureDualBugReport() {
@@ -834,6 +843,12 @@ void LavenderShiftApp::ToggleSettingsMenu() {
     auto* presenter = graphics ? graphics->presenter() : nullptr;
     return presenter ? presenter->GetFrameGenerators() : std::vector<rex::ui::UpscalerInfo>{};
   };
+  services.recommended_preset = [this]() -> lavender_shift::platform::HardwarePreset {
+    auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+    auto* provider = graphics ? graphics->provider() : nullptr;
+    return lavender_shift::platform::RecommendHardwarePreset(
+        lavender_shift::platform::ProbeActiveGpu(provider));
+  };
   host_ui_->Open(lavender_shift::ui::CreateSettingsMenu(*host_ui_, *host_config_, services));
 }
 
@@ -874,85 +889,18 @@ void LavenderShiftApp::ApplyNarrowView(bool narrow) {
   UpdateHorPlus();
 }
 
-// A new settings file starts at PERFORMANCE 60 (the SDK's defaults) on a
-// discrete GPU with 4 GB or more of its own memory and 6 or more logical
-// cores, and at LOW-SPEC 60 otherwise: the cheapest look at the full rate.
-// Only on the launch that created the file, so a player's own choices are
-// never changed. Pinyon Shift's LS-1.5 rule, with FH2's top rate of 60;
-// the thresholds are not yet measured on FH2's low end.
+// Probes the active Vulkan GPU and applies recommended Native ForzaTech Stage 4
+// defaults (desktop Ultra/High/Handheld or Android 8 Elite/High/Balanced 1080p SGSR2 60fps)
+// for any setting not already set on the command line or saved in lavender_shift.toml.
 void LavenderShiftApp::ApplyFirstRunDefaults() {
-#if defined(__ANDROID__)
-  // Phones and handhelds: 1x with 2x MSAA, reflections updated every
-  // fourth frame and no sun shadows, which holds 60 fps on a Snapdragon
-  // 8 Gen 2 with the GPU about 76 % busy (docs/ANDROID.md, Results).
-  static constexpr std::pair<const char*, const char*> kAndroid[] = {
-      {"draw_resolution_scale_x", "1"},     {"draw_resolution_scale_y", "1"},
-      {"present_effect", "\"bilinear\""},   {"fh1_msaa_single_sample", "false"},
-      {"fh1_msaa_2x", "true"},              {"lavender_env_map_rate", "0.25"},
-      {"lavender_shadows", "false"},        {"lavender_frame_rate", "\"60\""}};
-  if (!host_config_ || !host_config_->Load()) return;
-  for (const auto& [name, literal] : kAndroid) {
-    host_config_->Set(name, literal);
-    std::string value = literal;
-    std::erase(value, '"');
-    rex::cvar::SetFlagByName(name, value);
-  }
-  if (!host_config_->Save()) {
-    REXLOG_ERROR("Settings: could not write {}", host_config_->path().string());
-  }
-  REXLOG_INFO("First run on Android: 1x, 2x MSAA, quarter reflections, no shadows, 60 fps");
-  return;
-#endif
+  if (!host_config_) return;
   auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
-  auto* provider = graphics ? dynamic_cast<rex::ui::vulkan::VulkanProvider*>(graphics->provider())
-                            : nullptr;
-  auto* device = provider ? provider->vulkan_device() : nullptr;
-  if (!device || !host_config_) return;
-  const auto& functions = device->vulkan_instance()->functions();
-  VkPhysicalDeviceProperties properties = {};
-  functions.vkGetPhysicalDeviceProperties(device->physical_device(), &properties);
-  VkPhysicalDeviceMemoryProperties memory = {};
-  functions.vkGetPhysicalDeviceMemoryProperties(device->physical_device(), &memory);
-  uint64_t device_local = 0;
-  for (uint32_t i = 0; i < memory.memoryHeapCount; ++i) {
-    if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-      device_local = std::max(device_local, uint64_t(memory.memoryHeaps[i].size));
-    }
-  }
-  const bool discrete = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-  const uint32_t cores = rex::thread::logical_processor_count();
-  const bool capable = discrete && device_local >= (uint64_t(4) << 30) && cores >= 6;
-  REXLOG_INFO("First run on {} ({} MB, {} cores): {}", properties.deviceName, device_local >> 20,
-              cores, capable ? "PERFORMANCE" : "LOW-SPEC, 60 fps");
-  if (capable) {
-#if defined(_WIN32)
-    // PERFORMANCE's shader translation, from the next start: the translator
-    // has read the new file's LOW-SPEC values by now.
-    if (host_config_->Load()) {
-      for (const char* name :
-           {"spirv_specialize_texture_signs", "spirv_fast_pixel_math", "spirv_implicit_lod_2d"}) {
-        host_config_->Set(name, "false");
-      }
-      if (!host_config_->Save()) {
-        REXLOG_ERROR("Settings: could not write {}", host_config_->path().string());
-      }
-    }
-#endif
-    return;
-  }
-  // The GRAPHICS PRESET row's LOW-SPEC (src/ui/settings_menu.cpp), at 60 fps.
-  static constexpr std::pair<const char*, const char*> kLowSpec[] = {
-      {"present_effect", "\"bilinear\""}, {"fh1_msaa_single_sample", "true"},
-      {"anisotropic_override", "-1"},     {"swap_post_effect", "\"none\""},
-      {"lavender_frame_rate", "\"60\""}};
-  if (!host_config_->Load()) return;
-  for (const auto& [name, literal] : kLowSpec) {
-    host_config_->Set(name, literal);
-    std::string value = literal;
-    std::erase(value, '"');
-    rex::cvar::SetFlagByName(name, value);
-  }
-  if (!host_config_->Save()) {
-    REXLOG_ERROR("Settings: could not write {}", host_config_->path().string());
-  }
+  auto* provider = graphics ? graphics->provider() : nullptr;
+  const auto gpu = lavender_shift::platform::ProbeActiveGpu(provider);
+  const auto preset = lavender_shift::platform::RecommendHardwarePreset(gpu);
+  REXLOG_INFO("HardwareProfile: probed GPU '{}' (discrete={}, android={}, vram={} MB) -> tier '{}'",
+              gpu.device_name.empty() ? "unknown" : gpu.device_name, gpu.is_discrete,
+              gpu.is_android, gpu.vram_bytes >> 20, preset.tier_id);
+  (void)lavender_shift::platform::ApplyRecommendedDefaultsIfUnset(preset, *host_config_,
+                                                                  config_created_);
 }

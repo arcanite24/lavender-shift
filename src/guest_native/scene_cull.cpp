@@ -69,6 +69,7 @@
 
 #include "guest_native/guest_native.h"
 #include "diagnostics.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
 // Off by default: Pinyon measured it only on the Steam Deck (#1071).
 REXCVAR_DEFINE_BOOL(lavender_native_scene_cull, false,
@@ -1465,3 +1466,17 @@ LAVENDER_GUEST_NATIVE(8244F030, ::lavender_shift::guest_native::model_cull_repla
 LAVENDER_GUEST_NATIVE(824516C0, ::lavender_shift::guest_native::model_push_recorder)
 LAVENDER_GUEST_NATIVE(8244EFF0, ::lavender_shift::guest_native::mark_recorder)
 LAVENDER_GUEST_NATIVE(824517C8, ::lavender_shift::guest_native::probe_recorder)
+
+// FH2 TU2 render-pass submit entry (0x82449A58): snapshot live main-view CDrawContext
+// (self + 59792, shifted +80 B vs FH1 59712) immediately on pass_id == 9 && sub_pass == 0
+// after sub_82423C78 populates it and before later cubemap/shadow/mirror passes reuse it.
+extern "C" REX_FUNC(__imp__sub_82449A58);
+extern "C" REX_FUNC(sub_82449A58) {
+  const uint32_t self = ctx.r3.u32;
+  const uint32_t pass_id = ctx.r5.u32;
+  const uint32_t sub_pass = ctx.r6.u32;
+  __imp__sub_82449A58(ctx, base);
+  if (pass_id == 9u && sub_pass == 0u && self >= 0x10000u) {
+    lavender_shift::native_renderer::forzatech_bridge::ObserveWorldDrawContext(self + 59792u);
+  }
+}

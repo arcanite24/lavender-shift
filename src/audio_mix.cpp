@@ -25,6 +25,7 @@
 
 #include "ai_driver.h"
 #include "guest_memory.h"
+#include "native_audio/fh2_audio_l7.h"
 
 REXCVAR_DEFINE_INT32(lavender_mix_engine, 100, "Lavender Shift",
                      "Your car's engine level in percent (0-200)")
@@ -79,7 +80,7 @@ const std::array<Setting, 6> kSettings = {{
 }};
 
 uint32_t table = 0;
-bool searched = false;
+uint32_t search_attempts = 0;
 std::array<float, kSnapshots * kCategories> original{};
 std::array<int32_t, kSettings.size()> applied{};
 
@@ -148,18 +149,23 @@ namespace lavender_shift::audio_mix {
 
 void Update() {
   if (!table) {
-    // The table is parsed at start; look once the world has loaded.
-    if (searched || ai_driver::GameMode() != 17) return;
-    searched = true;
+    // The table is parsed at start; scan once any active gameplay/showroom mode is running.
+    // Retry a small bounded number of times if CAudioDynamics is still initializing.
+    const uint32_t gm = ai_driver::GameMode();
+    const bool ready_mode = (gm == 3u || gm == 17u || gm == 18u || gm == 20u);
+    if (!ready_mode || search_attempts >= 8u) return;
+    ++search_attempts;
     table = Find();
-    REXLOG_INFO("Audio mix: mixer table at {:08X}", table);
+    if (!table) return;
+    REXLOG_INFO("Audio mix: mixer table at {:08X} (mode={}, attempt={})", table, gm,
+                search_attempts);
     // The layout check: FreeRoam belongs to the Gameplay group.
-    if (table && LoadU32(table + kGroupInSnapshot) != kGameplayGroup) {
+    if (LoadU32(table + kGroupInSnapshot) != kGameplayGroup) {
       REXLOG_WARN("Audio mix: unexpected group {} at {:08X}", LoadU32(table + kGroupInSnapshot),
                   table);
       table = 0;
+      return;
     }
-    if (!table) return;
     for (uint32_t s = 0; s < kSnapshots; ++s) {
       for (uint32_t c = 0; c < kCategories; ++c) {
         original[s * kCategories + c] = LoadF32(Record(s, c));
@@ -204,6 +210,24 @@ bool CurrentSnapshots(std::array<int32_t, 9>& out) {
     out[g] = int32_t(LoadU32(mixer + kCurrentByGroup + 4 * g));
   }
   return true;
+}
+
+bool CurrentAuthMix(std::array<float, 22>& out_gains, std::array<int32_t, 10>& out_snaps) {
+  if (!table || table <= kTableInMixer) return false;
+  const uint32_t mixer = table - kTableInMixer;
+  // FH2 TU2 CAudioDynamics: 10 groups x 22 categories at mixer + 8 + g * 88 + c * 4,
+  // and 10 active group snapshot IDs at mixer + 24968 + 4 * g.
+  if (!Readable(mixer + 8u, 10u * 88u) || !Readable(mixer + kCurrentByGroup, 40u)) return false;
+  for (uint32_t g = 0u; g < 10u; ++g) {
+    out_snaps[g] = int32_t(LoadU32(mixer + kCurrentByGroup + 4u * g));
+  }
+  float matrix[220]{};
+  for (uint32_t g = 0u; g < 10u; ++g) {
+    for (uint32_t c = 0u; c < 22u; ++c) {
+      matrix[g * 22u + c] = LoadF32(mixer + 8u + g * 88u + c * 4u);
+    }
+  }
+  return lavender_shift::native_audio::ComputeFh2AuthCategoryGains(matrix, out_gains.data());
 }
 
 uint32_t MixerAddress() {

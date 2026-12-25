@@ -1,11 +1,17 @@
 package studio.deimos.lavendershift;
 
 import android.content.Intent;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Toast;
 
@@ -23,6 +29,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLControllerManager;
 
 /**
  * SDL's activity with the game's folders and arguments (docs/ANDROID.md),
@@ -91,6 +98,16 @@ public class LavenderShiftActivity extends SDLActivity {
             }
         }
         super.onCreate(savedInstanceState);
+        // Override SDLActivity.onCreate()'s setWindowStyle(false) so Android
+        // never lays opaque status/navigation bar scrims over the 16:9 game.
+        SDLActivity.setWindowStyle(true);
+        applyImmersiveFullscreen();
+        getWindow().getDecorView().post(new Runnable() {
+            @Override
+            public void run() {
+                applyImmersiveFullscreen();
+            }
+        });
         // A race played on a controller touches nothing, and a screen that
         // times out sends the game to the background. Only while this window
         // shows.
@@ -133,6 +150,67 @@ public class LavenderShiftActivity extends SDLActivity {
             return null;
         }
         return sync;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        SDLActivity.setWindowStyle(true);
+        applyImmersiveFullscreen();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersiveFullscreen();
+            if (mSurface != null) {
+                mSurface.requestFocus();
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyImmersiveFullscreen() {
+        if (getWindow() == null) return;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            getWindow().setAttributes(lp);
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+    }
+
+    // Clamp joystick motion events directly through SDLControllerManager so Android
+    // handhelds never double-deliver or clip analog stick axes.
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if ((event.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) != 0
+                && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+            if (SDLControllerManager.handleJoystickMotionEvent(event)) {
+                return true;
+            }
+        }
+        return super.dispatchGenericMotionEvent(event);
     }
 
     // The C++ runtime first, then the ReXGlue runtime, which holds SDL and

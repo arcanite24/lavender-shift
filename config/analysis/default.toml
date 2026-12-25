@@ -36,7 +36,8 @@ host_overridden_functions = [0x82B72EA8, 0x82448D90, 0x831DDA78,
     0x8261C510, 0x82D404E8, 0x824F81E0, 0x824F8310, 0x824F8488,
     0x83000358, 0x829435A0, 0x82450288, 0x82446498, 0x82451660, 0x8244F030,
     0x824516C0, 0x8244EFF0, 0x824517C8, 0x82F6A310,
-    0x824268E8, 0x82426268, 0x82425E50, 0x8241DB40, 0x82418A70, 0x82464680]
+    0x824268E8, 0x82426268, 0x82425E50, 0x8241DB40, 0x82418A70, 0x82464680,
+    0x82449A58]
 fold_rodata_loads = true
 host_local_register_saves = true
 host_local_lr = true
@@ -1285,3 +1286,28 @@ registers = []
 address = 0x8265F950
 name = "LavenderPauseMenuUnbind"
 registers = []
+
+# Post-step coherent sim-pose snapshot boundary (loc_823FDD80 inside sub_823FDBF8,
+# exact TU2 equivalent of FH1 loc_8241DAD0) so Native ForzaTech reads a single
+# coherent camera + vehicle + wheel-hub simulation step without driving frame tear.
+[[midasm_hook]]
+address = 0x823FDD80
+name = "LavenderCoherentSimStep"
+registers = []
+
+# Live TU2 CParticleSystemManagerNew observation (sub_82E97368 update job r4 = comp + 16,
+# sub_82F76C00 ctor ready r30 = comp, sub_82F768E8 ~CParticleManagerComponent dtor r3 = comp).
+[[midasm_hook]]
+address = 0x82E97368
+name = "LavenderObserveParticleMgr"
+registers = ["r4"]
+
+[[midasm_hook]]
+address = 0x82F76C50
+name = "LavenderObserveParticleMgrComp"
+registers = ["r30"]
+
+[[midasm_hook]]
+address = 0x82F768E8
+name = "LavenderClearParticleMgrComp"
+registers = ["r3"]

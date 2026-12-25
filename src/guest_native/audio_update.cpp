@@ -45,6 +45,7 @@
 
 #include "audio_mix.h"
 #include "diagnostics.h"
+#include "native_audio/fh2_audio_l7.h"
 #include "guest_native/guest_native.h"
 
 extern "C" REX_FUNC(__imp__sub_824F81E0);
@@ -116,7 +117,7 @@ struct State {
 };
 State state;
 std::atomic<int32_t> g_guest_radio_station{-1};
-std::atomic<int32_t> g_guest_radio_off_index{7};
+std::atomic<int32_t> g_guest_radio_off_index{3};
 std::atomic<bool> g_guest_vo_passthrough{false};
 bool g_last_native_audio_on_thread = false;
 
@@ -131,13 +132,16 @@ void ApplyGuestCategoryIsolation(const PPCContext& ctx, uint8_t* base, bool mute
   if (!GuestAddrValid(dynamics)) return;
   // Categories 0..16 (vehicle/tyre/wind/ambience/music) and 20 (DJModifier) are owned by
   // shift_forzatech_audio.dll; 17=GameUI, 18=VO, 19=SatNav, 21=RallyCoDriver stay retail.
-  for (uint32_t cat = 0u; cat < 22u; ++cat) {
-    if (cat == 17u || cat == 18u || cat == 19u || cat == 21u) continue;
+  for (uint32_t cat = 0u; cat < lavender_shift::native_audio::Fh2AudioL7Layout::kCategoryCount;
+       ++cat) {
+    if (!lavender_shift::native_audio::ShouldIsolateGuestAudioCategory(cat)) continue;
     float gain = 0.0f;
     if (!mute_driving) {
       gain = 1.0f;
-      for (uint32_t g = 0u; g < 10u; ++g) {
-        gain *= LoadF32(base, dynamics + 8u + g * 88u + cat * 4u);
+      for (uint32_t g = 0u; g < lavender_shift::native_audio::Fh2AudioL7Layout::kGroupCount; ++g) {
+        gain *= LoadF32(base, dynamics + lavender_shift::native_audio::Fh2AudioL7Layout::kMatrixBaseOfs +
+                                  g * lavender_shift::native_audio::Fh2AudioL7Layout::kGroupStride +
+                                  cat * 4u);
       }
       if (!(gain >= 0.0f)) gain = 0.0f;
       if (gain > 1.0f) gain = 1.0f;
@@ -243,11 +247,15 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
   if (table == 0 || Load32(base, table + c.slot_offset) != c.target) return false;
   if constexpr (kIndex == 1) {
     if (GuestAddrValid(object)) {
-      const uint32_t radio_sys = Load32(base, object + 52u);
+      using Layout = lavender_shift::native_audio::Fh2AudioL7Layout;
+      const uint32_t radio_sys = Load32(base, object + Layout::kRadioSystemInAudioMgrOfs);
       if (GuestAddrValid(radio_sys)) {
-        const int32_t cur = static_cast<int32_t>(Load32(base, radio_sys + 164u));
-        const int32_t off = static_cast<int32_t>(Load32(base, radio_sys + 168u));
-        if (cur >= 0 && cur <= 12 && off >= 0 && off <= 12) {
+        const int32_t cur = static_cast<int32_t>(Load32(base, radio_sys + Layout::kRadioCurStationOfs));
+        const int32_t off = static_cast<int32_t>(Load32(base, radio_sys + Layout::kRadioOffIndexOfs));
+        const int32_t first_3d =
+            static_cast<int32_t>(Load32(base, radio_sys + Layout::kRadioFirst3dPaOfs));
+        if (cur >= 0 && cur < Layout::kRadioStationCount && off == Layout::kRadioOffIndex &&
+            (first_3d == Layout::kRadio3dPaFirst || first_3d == 0)) {
           g_guest_radio_off_index.store(off, std::memory_order_relaxed);
           g_guest_radio_station.store(cur, std::memory_order_release);
         }

@@ -21,6 +21,7 @@
 #include "dev_options.h"
 #include "graphics_hooks.h"
 #include "guest_memory.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "oracle_trace.h"
 #include "render_settings.h"
 #include "simulation_hooks.h"
@@ -55,6 +56,26 @@ void LogSimulationRate(double seconds) {
   start = now;
 }
 }  // namespace
+
+void LavenderCoherentSimStep() {
+  lavender_shift::native_renderer::forzatech_bridge::PublishCoherentSimPoseSnapshot();
+}
+
+void LavenderObserveParticleMgr(PPCRegister& r4) {
+  lavender_shift::native_renderer::forzatech_bridge::ObserveParticleSystemManager(r4.u32);
+}
+
+void LavenderObserveParticleMgrComp(PPCRegister& r30) {
+  if (r30.u32 >= 0x10000u) {
+    lavender_shift::native_renderer::forzatech_bridge::ObserveParticleSystemManager(r30.u32 + 16u);
+  }
+}
+
+void LavenderClearParticleMgrComp(PPCRegister& r3) {
+  if (r3.u32 >= 0x10000u) {
+    lavender_shift::native_renderer::forzatech_bridge::ClearParticleSystemManager(r3.u32 + 16u);
+  }
+}
 
 void LavenderObserveSimulationDelta(PPCRegister& f31) {
   const double seconds = f31.f64;

@@ -34,6 +34,9 @@ struct WheelInput {
 
 struct OtherCarInput {
   uint32_t car_id = 0;
+  char media_name[64]{};
+  float idle_rpm = 850.0f;
+  float redline_rpm = 7000.0f;
   float position[3]{};
   float velocity[3]{};
   float rpm = 1000.0f;
@@ -49,6 +52,7 @@ struct DrivingAudioInput {
   bool valid_driving = false;
   bool pure_driving = false;
   bool is_paused = false;
+  bool is_rewinding = false;
   bool in_race = false;
   bool pre_event = false;
   bool vo_ducking = false;
@@ -61,6 +65,10 @@ struct DrivingAudioInput {
   float velocity[3]{};
   float right[3]{1.0f, 0.0f, 0.0f};
   float forward[3]{0.0f, 0.0f, 1.0f};
+  bool has_camera_pose = false;
+  float camera_position[3]{};
+  float camera_right[3]{1.0f, 0.0f, 0.0f};
+  float camera_forward[3]{0.0f, 0.0f, 1.0f};
   double rpm = 850.0;
   double idle_rpm = 850.0;
   double redline_rpm = 7000.0;
@@ -83,7 +91,9 @@ struct DrivingAudioInput {
   float drivetrain_damage = 0.0f;
   float active_aero_deploy = 0.0f;
   bool has_dyn_snapshots = false;
-  int32_t dyn_snapshots[9]{-1, -1, -1, -1, -1, -1, -1, -1, -1};
+  bool has_auth_mix = false;
+  float auth_category_gains[22]{};
+  int32_t dyn_snapshots[10]{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
   float dt_sec = 1.0f / 60.0f;
   WheelInput wheels[4]{};
   std::vector<OtherCarInput> other_cars;

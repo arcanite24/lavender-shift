@@ -29,7 +29,8 @@
 #include "guest_memory.h"
 
 REXCVAR_DEFINE_BOOL(lavender_ai_drives_player, false, "Lavender Shift",
-                    "Diagnostic: let the game's AI drive the player's car (test routes)");
+                    "Diagnostic: let the game's AI drive the player's car (test routes)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace {
 
@@ -37,8 +38,10 @@ constexpr uint32_t kGame = 0x83422224u;
 constexpr uint32_t kWorldOf = 0x8248F578u;
 constexpr uint32_t kPlayerSlot = 0x8249BE10u;
 constexpr uint32_t kSetControl = 0x824FAA98u;
+constexpr uint32_t kGameControlGlobal = 0x83429C84u;  // [gc + 0] == 0 in active gameplay
+constexpr uint32_t kLoadGameGlobal = 0x8342BA58u;     // [loader + 0] == 24 when save load finished
+constexpr uint32_t kLoadGameReadyState = 24u;
 constexpr uint32_t kControlMode = 15400;
-constexpr uint32_t kFreeRoam = 17;
 
 uint32_t ai_car = 0;
 uint32_t last_mode = 0xFFFFFFFFu;
@@ -85,30 +88,47 @@ void Update() {
   }
   const uint32_t slot = Call(kPlayerSlot, world, 0);
   const uint32_t car = slot ? Pointer(slot, kControlMode + 4) : 0;
-  if (!wanted) {
-    if (car == ai_car) Call(kSetControl, car, 0);
+  const uint32_t gc = Pointer(kGameControlGlobal, 8);
+  const uint32_t loader = Pointer(kLoadGameGlobal, 4);
+  const bool gameplay_ready =
+      (gc != 0u && guest::LoadU32(gc) == 0u) &&
+      (loader != 0u && guest::LoadU32(loader) == kLoadGameReadyState);
+  const uint32_t control = car ? guest::LoadU32(car + kControlMode) : 0xFFFFFFFFu;
+  const AiDriverAction action =
+      EvaluateAiDriverStep(wanted, car, ai_car, control, mode, gameplay_ready);
+  if (action == AiDriverAction::kRelease) {
+    // Verified TU2 sub_824FAA98(car, bool player_control):
+    //   r4 == 1 -> sets car+15400 = 0 (Player control), driver->vt[+20](0)
+    //   r4 == 0 -> sets car+15400 = 1 (AI control), driver->vt[+20](1)
+    if (car == ai_car) Call(kSetControl, car, 1);
     REXLOG_INFO("AI driver: car {:08X} back to the player", ai_car);
     ai_car = 0;
     return;
   }
-  if (!car || car == ai_car) {
-    static uint32_t misses = 0;
-    if (!car && misses++ % 20 == 0) REXLOG_INFO("AI driver: no car (slot {:08X})", slot);
+  if (action == AiDriverAction::kNone) {
+    if (wanted && !car) {
+      static uint32_t misses = 0;
+      if (misses++ % 20 == 0) REXLOG_INFO("AI driver: no car (slot {:08X})", slot);
+    } else if (wanted && car != 0u && !gameplay_ready) {
+      static uint32_t load_waits = 0;
+      if (load_waits++ % 20 == 0) {
+        REXLOG_INFO("AI driver: waiting for gameplay ready (car {:08X}, mode {}, control {})",
+                    car, int32_t(mode), control);
+      }
+    } else if (wanted && car != 0u && car != ai_car && control != 0u) {
+      static uint32_t waits = 0;
+      if (waits++ % 20 == 0) REXLOG_INFO("AI driver: car {:08X} control {}", car, control);
+    }
     return;
   }
-  // In a race, only take a car the title has handed to the player (control
-  // mode 0), so the AI never competes with a scripted intro.
-  const uint32_t control = guest::LoadU32(car + kControlMode);
-  if (control != 0 && mode != kFreeRoam) {
-    static uint32_t waits = 0;
-    if (waits++ % 20 == 0) REXLOG_INFO("AI driver: car {:08X} control {}", car, control);
-    return;
+  // Verified TU2 sub_824FAA98(car, bool player_control): r4 == 0 enables AI (car+15400 = 1).
+  if (control != 1u) {
+    Call(kSetControl, car, 0);
   }
-  Call(kSetControl, car, 0);
-  Call(kSetControl, car, 1);
-  ai_car = car;
+  const uint32_t now_control = guest::LoadU32(car + kControlMode);
+  ai_car = (now_control == 1u) ? car : 0u;
   REXLOG_INFO("AI driver: car {:08X} handed to the AI (game mode {}, control was {}, now {})",
-              car, int32_t(mode), control, guest::LoadU32(car + kControlMode));
+              car, int32_t(mode), control, now_control);
 }
 
 }  // namespace lavender_shift::ai_driver

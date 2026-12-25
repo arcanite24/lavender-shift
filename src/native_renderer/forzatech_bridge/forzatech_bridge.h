@@ -16,6 +16,7 @@ struct MountConfig {
   std::filesystem::path game_root;
   std::filesystem::path tu_path;
   std::filesystem::path dlc_dir;
+  std::filesystem::path cache_dir;
   std::vector<std::filesystem::path> mod_roots;
 };
 
@@ -35,6 +36,7 @@ void SetMapViewActive(bool active);
 void SetPauseMenuOpen(bool open);
 
 void ObserveMovieOpened(std::string_view guest_path, bool skip_requested);
+void NoteGuestMoviePoll();
 bool IsNativeFmvActive();
 bool ConsumeNativeFmvFinished();
 void CloseNativeFmv();
@@ -49,6 +51,10 @@ bool ShouldHoldLoadingScreenForPriming();
 void RegisterLoadingScreenDeadline(uint32_t renderer_guest_addr);
 void TriggerCollisionVfx(const double pos[3], const float normal[3], const float vel[3],
                          float rel_speed_mps, bool should_spark, bool glass_shatter);
+void TriggerCollisionVfxEx(const double pos[3], const float normal[3], const float vel[3],
+                           float rel_speed_mps, int32_t surface_index, bool is_scrape,
+                           bool glass_shatter);
+void TriggerWorldVfx(uint32_t kind, const double pos[3], const float dir[3], float intensity);
 
 struct GuestRaceStatsSnapshot {
   double race_time_s = 0.0;
@@ -150,5 +156,23 @@ struct NativeRenderUiSnapshot {
 };
 void GetNativeRenderUiSnapshot(NativeRenderUiSnapshot& out);
 void NotifyDebugOverlayVisible(bool visible);
+
+// FH2 TU2 main/sim-thread post-step coherent pose snapshot (loc_823FDD80 inside
+// sub_823FDBF8). Captures camera view matrix, FOV, and all active vehicles'
+// CG/basis/wheel hubs together into a wait-free 4-slot seqlock ring before the
+// next simulation step begins.
+void PublishCoherentSimPoseSnapshot();
+
+// Requests a named Paired Parity Bundle dump when lavender_parity_bundle_dir is set.
+void RequestParityBundle(std::string_view name);
+
+// Live FH2 TU2 main-view CDrawContext (self + 59792) observed from sub_82449A58
+// (pass_id == 9, sub_pass == 0) right after sub_82423C78 populates c196..c251.
+void ObserveWorldDrawContext(uint32_t draw_ctx_guest_addr);
+
+// Live FH2 TU2 CParticleSystemManagerNew* (comp + 16) observed from sub_82E97368
+// and sub_82F76C00, cleared on sub_82F768E8 (~CParticleManagerComponent).
+void ObserveParticleSystemManager(uint32_t pmgr_guest_addr);
+void ClearParticleSystemManager(uint32_t pmgr_guest_addr);
 
 }  // namespace lavender_shift::native_renderer::forzatech_bridge

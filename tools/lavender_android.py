@@ -82,6 +82,12 @@ NATIVE_LIBRARIES = (
     "liblavender_shift_XMediaFacade_default.so",
     "libmain.so",
 )
+# Shift Engine native ForzaTech renderer & audio libraries, loaded via dlopen
+# from the APK's native library folder when packaged.
+FORZATECH_LIBRARIES = (
+    "libshift_forzatech_render.so",
+    "libshift_forzatech_audio.so",
+)
 # libadrenotools' hooks: nothing links them; the driver loader opens them
 # from the native library folder for a custom GPU driver.
 ADRENOTOOLS_HOOKS = (
@@ -653,6 +659,19 @@ def package(args: argparse.Namespace, tools: Tools | None = None) -> int:
         if not found:
             raise AndroidError(f"{name} is not built in {directory}")
         libraries.append(max(found, key=lambda path: path.stat().st_mtime))
+    ft_places = [
+        ROOT / "android" / "libs" / CONFIG["abi"],
+        directory,
+        ROOT.parent / "shift-engine" / "build-android-arm64" / "libs",
+    ]
+    for name in FORZATECH_LIBRARIES:
+        for place in ft_places:
+            if not place.is_dir():
+                continue
+            found = [path for path in place.glob(f"**/{name}") if "CMakeFiles" not in path.parts]
+            if found:
+                libraries.append(max(found, key=lambda path: path.stat().st_mtime))
+                break
     libraries.append(tools.libcxx)
 
     staging = WORK / "package"

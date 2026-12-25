@@ -2,6 +2,7 @@
 
 #include "diagnostics.h"
 #include "guest_native/guest_native.h"
+#include "native_audio/fh2_audio_l7.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
 #include <algorithm>
@@ -79,6 +80,7 @@ struct AudioApi {
   decltype(&shift_audio_create) create = nullptr;
   decltype(&shift_audio_destroy) destroy = nullptr;
   decltype(&shift_audio_mount_and_open) mount_and_open = nullptr;
+  decltype(&shift_audio_set_world) set_world = nullptr;
   decltype(&shift_audio_swap_car) swap_car = nullptr;
   decltype(&shift_audio_push_vehicle_frame) push_vehicle_frame = nullptr;
   decltype(&shift_audio_push_other_cars) push_other_cars = nullptr;
@@ -101,6 +103,7 @@ struct AudioApi {
   decltype(&shift_audio_trigger_collision) trigger_collision = nullptr;
   decltype(&shift_audio_trigger_landing) trigger_landing = nullptr;
   decltype(&shift_audio_sync_dynamics_snapshots) sync_dynamics_snapshots = nullptr;
+  decltype(&shift_audio_sync_auth_mix) sync_auth_mix = nullptr;
   decltype(&shift_audio_set_dialog_ducking) set_dialog_ducking = nullptr;
   decltype(&shift_audio_set_ambience_state) set_ambience_state = nullptr;
   decltype(&shift_audio_push_showcase) push_showcase = nullptr;
@@ -143,6 +146,11 @@ struct AudioApi {
           REXLOG_INFO("ForzaTech native audio loaded: {}", path.string());
           break;
         }
+#if !defined(_WIN32)
+        if (const char* err = dlerror()) {
+          REXLOG_WARN("ForzaTech native audio dlopen({}) failed: {}", path.string(), err);
+        }
+#endif
       }
     }
     if (!handle) return false;
@@ -156,6 +164,7 @@ struct AudioApi {
     create = reinterpret_cast<decltype(create)>(sym("shift_audio_create"));
     destroy = reinterpret_cast<decltype(destroy)>(sym("shift_audio_destroy"));
     mount_and_open = reinterpret_cast<decltype(mount_and_open)>(sym("shift_audio_mount_and_open"));
+    set_world = reinterpret_cast<decltype(set_world)>(sym("shift_audio_set_world"));
     swap_car = reinterpret_cast<decltype(swap_car)>(sym("shift_audio_swap_car"));
     push_vehicle_frame =
         reinterpret_cast<decltype(push_vehicle_frame)>(sym("shift_audio_push_vehicle_frame"));
@@ -192,6 +201,8 @@ struct AudioApi {
         reinterpret_cast<decltype(trigger_landing)>(sym("shift_audio_trigger_landing"));
     sync_dynamics_snapshots = reinterpret_cast<decltype(sync_dynamics_snapshots)>(
         sym("shift_audio_sync_dynamics_snapshots"));
+    sync_auth_mix =
+        reinterpret_cast<decltype(sync_auth_mix)>(sym("shift_audio_sync_auth_mix"));
     set_dialog_ducking =
         reinterpret_cast<decltype(set_dialog_ducking)>(sym("shift_audio_set_dialog_ducking"));
     set_ambience_state =
@@ -221,6 +232,7 @@ struct AudioApi {
     create = nullptr;
     destroy = nullptr;
     mount_and_open = nullptr;
+    set_world = nullptr;
     swap_car = nullptr;
     push_vehicle_frame = nullptr;
     push_other_cars = nullptr;
@@ -243,6 +255,7 @@ struct AudioApi {
     trigger_collision = nullptr;
     trigger_landing = nullptr;
     sync_dynamics_snapshots = nullptr;
+    sync_auth_mix = nullptr;
     set_dialog_ducking = nullptr;
     set_ambience_state = nullptr;
     push_showcase = nullptr;
@@ -286,6 +299,7 @@ class AudioBridgeState {
                                 ? 1
                                 : ((in.track_id == 301u) ? 2 : ((in.track_id == 304u) ? 3 : 0));
       if (g_ready.load(std::memory_order_acquire) && ctx_) {
+        SyncAudioWorldLocked(in.track_id, in.position);
         if (api_.set_homespace_mode && hmode != last_homespace_mode_) {
           api_.set_homespace_mode(ctx_, hmode);
           last_homespace_mode_ = hmode;
@@ -296,7 +310,9 @@ class AudioBridgeState {
             api_.set_snapshot_mode(ctx_, SHIFT_AUDIO_SNAP_UI_INTERIOR);
             last_snap_ = SHIFT_AUDIO_SNAP_UI_INTERIOR;
           }
-          if (api_.sync_dynamics_snapshots && in.has_dyn_snapshots) {
+          if (in.has_auth_mix && api_.sync_auth_mix) {
+            PushAuthMixLocked(in);
+          } else if (api_.sync_dynamics_snapshots && in.has_dyn_snapshots) {
             api_.sync_dynamics_snapshots(ctx_, in.dyn_snapshots);
           }
           SetOwned(true);
@@ -321,6 +337,7 @@ class AudioBridgeState {
       StartAsyncCarSwap(in.car_media, in.idle_rpm, in.redline_rpm, in.has_turbo,
                         in.has_supercharger);
     }
+    SyncAudioWorldLocked(in.track_id, in.position);
 
     ShiftAudioVehicleFrame vf{};
     for (int i = 0; i < 3; ++i) {
@@ -355,6 +372,14 @@ class AudioBridgeState {
     vf.engine_damage = in.engine_damage;
     vf.drivetrain_damage = in.drivetrain_damage;
     vf.active_aero_deploy = in.active_aero_deploy;
+    vf.has_camera_pose = in.has_camera_pose ? 1u : 0u;
+    if (in.has_camera_pose) {
+      for (int i = 0; i < 3; ++i) {
+        vf.camera_position[i] = in.camera_position[i];
+        vf.camera_right[i] = in.camera_right[i];
+        vf.camera_forward[i] = in.camera_forward[i];
+      }
+    }
     for (int w = 0; w < 4; ++w) {
       vf.wheels[w].slip_ratio = in.wheels[w].slip_ratio;
       vf.wheels[w].slip_angle = in.wheels[w].slip_angle;
@@ -377,6 +402,11 @@ class AudioBridgeState {
           auto& d = other_scratch_[i];
           d = {};
           d.car_id = s.car_id;
+          if (s.media_name[0] != '\0') {
+            std::snprintf(d.media_name, sizeof(d.media_name), "%s", s.media_name);
+          }
+          d.idle_rpm = s.idle_rpm;
+          d.redline_rpm = s.redline_rpm;
           for (int k = 0; k < 3; ++k) {
             d.position[k] = s.position[k];
             d.velocity[k] = s.velocity[k];
@@ -391,44 +421,60 @@ class AudioBridgeState {
         }
         api_.push_other_cars(ctx_, other_scratch_.data(), uint32_t(n));
       }
-      if (api_.set_snapshot_mode) {
-        const uint32_t snap = in.is_paused ? SHIFT_AUDIO_SNAP_PAUSED
-                                           : (in.in_race ? SHIFT_AUDIO_SNAP_RACE
-                                                         : SHIFT_AUDIO_SNAP_FREEROAM);
-        if (snap != last_snap_) {
-          api_.set_snapshot_mode(ctx_, snap);
-          last_snap_ = snap;
-        }
-      }
-      if (api_.set_race_audio_state && in.in_race) {
-        const int32_t rmode = in.pre_event ? 1 : 3;
-        if (rmode != last_race_mode_) {
-          api_.set_race_audio_state(ctx_, rmode, 0, 0, -1.0);
-          last_race_mode_ = rmode;
-        }
-      } else {
-        last_race_mode_ = -1;
-      }
-      if (api_.sync_dynamics_snapshots && in.has_dyn_snapshots) {
-        api_.sync_dynamics_snapshots(ctx_, in.dyn_snapshots);
+      // Single Authority Rule: when live TU2 CAudioDynamics 10x22 category gains are present,
+      // shift_audio_sync_auth_mix owns all 22 category gains, 10 snapshot groups, and car-bus DSP
+      // mode exclusively — never run competing set_snapshot_mode / set_race_audio_state /
+      // set_dialog_ducking overrides on top.
+      if (in.has_auth_mix && api_.sync_auth_mix) {
+        PushAuthMixLocked(in);
         if (api_.set_master_gain && std::fabs(last_applied_duck_ - 1.0f) > 0.01f) {
           api_.set_master_gain(ctx_, 1.0f);
           last_applied_duck_ = 1.0f;
           duck_gain_ = 1.0f;
         }
         if (api_.set_dialog_ducking) api_.set_dialog_ducking(ctx_, 0u);
-        if (REXCVAR_GET(lavender_audio_audit)) {
-          for (int g = 0; g < 9; ++g) {
-            if (in.dyn_snapshots[g] != last_audit_snaps_[g]) {
-              last_audit_snaps_[g] = in.dyn_snapshots[g];
-              diagnostics::RecordEvent("audio.dynamics_snapshot",
-                                       {{"group", std::to_string(g)},
-                                        {"snapshot_id", std::to_string(in.dyn_snapshots[g])}});
-            }
+        last_snap_ = UINT32_MAX;
+        last_race_mode_ = -1;
+      } else {
+        if (api_.set_snapshot_mode) {
+          const uint32_t snap = in.is_paused ? SHIFT_AUDIO_SNAP_PAUSED
+                                             : (in.in_race ? SHIFT_AUDIO_SNAP_RACE
+                                                           : SHIFT_AUDIO_SNAP_FREEROAM);
+          if (snap != last_snap_) {
+            api_.set_snapshot_mode(ctx_, snap);
+            last_snap_ = snap;
           }
         }
-      } else if (api_.set_dialog_ducking) {
-        api_.set_dialog_ducking(ctx_, in.vo_ducking ? 1u : 0u);
+        if (api_.set_race_audio_state && in.in_race) {
+          const int32_t rmode = in.pre_event ? 1 : 3;
+          if (rmode != last_race_mode_) {
+            api_.set_race_audio_state(ctx_, rmode, 0, 0, -1.0);
+            last_race_mode_ = rmode;
+          }
+        } else {
+          last_race_mode_ = -1;
+        }
+        if (api_.sync_dynamics_snapshots && in.has_dyn_snapshots) {
+          api_.sync_dynamics_snapshots(ctx_, in.dyn_snapshots);
+          if (api_.set_master_gain && std::fabs(last_applied_duck_ - 1.0f) > 0.01f) {
+            api_.set_master_gain(ctx_, 1.0f);
+            last_applied_duck_ = 1.0f;
+            duck_gain_ = 1.0f;
+          }
+          if (api_.set_dialog_ducking) api_.set_dialog_ducking(ctx_, 0u);
+          if (REXCVAR_GET(lavender_audio_audit)) {
+            for (int g = 0; g < 9; ++g) {
+              if (in.dyn_snapshots[g] != last_audit_snaps_[g]) {
+                last_audit_snaps_[g] = in.dyn_snapshots[g];
+                diagnostics::RecordEvent("audio.dynamics_snapshot",
+                                         {{"group", std::to_string(g)},
+                                          {"snapshot_id", std::to_string(in.dyn_snapshots[g])}});
+              }
+            }
+          }
+        } else if (api_.set_dialog_ducking) {
+          api_.set_dialog_ducking(ctx_, in.vo_ducking ? 1u : 0u);
+        }
       }
       if (api_.set_ambience_state) {
         const float cam_t = in.is_cockpit ? 1.0f : 0.0f;
@@ -479,6 +525,7 @@ class AudioBridgeState {
   void TriggerCollision(float rel_speed_mps, const float pos[3], bool is_car_on_car, bool is_break,
                         int16_t surface_type_index, const char* prop_stem) {
     if (!g_ready.load(std::memory_order_acquire) || !ctx_ || !api_.trigger_collision) return;
+    collision_cooldown_s_ = std::max(collision_cooldown_s_, 0.14f);
     api_.trigger_collision(ctx_, rel_speed_mps, pos, is_car_on_car ? 1u : 0u, is_break ? 1u : 0u,
                            surface_type_index, prop_stem);
   }
@@ -614,11 +661,14 @@ class AudioBridgeState {
       mount_copy = mount_;
     }
     const std::string car = in.car_media.empty() ? std::string("LAM_Huracan_15") : in.car_media;
-    const std::string world = "anthem";
+    const std::string_view resolved_world = ResolveFh2AudioWorldName(in.track_id);
+    const std::string world = resolved_world.empty() ? std::string("anthem")
+                                                     : std::string(resolved_world);
     const double idle = in.idle_rpm;
     const double red = in.redline_rpm;
     const float sx = in.position[0], sy = in.position[1], sz = in.position[2];
     last_car_media_ = car;
+    last_world_name_ = world;
     init_thread_ = std::thread([this, mount_copy, car, world, idle, red, sx, sy, sz]() {
       if (shutting_down_.load(std::memory_order_acquire)) return;
       if (!api_.Load()) {
@@ -660,6 +710,8 @@ class AudioBridgeState {
       md.mod_root_count = uint32_t(mod_ptrs.size());
       for (size_t i = 0; i < mod_ptrs.size(); ++i) md.mod_roots[i] = mod_ptrs[i];
       md.game_id = "fh2";
+      md.title_id = 2u;  // SHIFT_TITLE_FH2 (Xbox 360 FH2 TU2)
+      md.disc2_path = nullptr;
 
       if (api_.mount_and_open(c, &md, err, sizeof(err)) != 0) {
         REXLOG_WARN("ForzaTech shift_audio_mount_and_open failed: {}", err);
@@ -720,20 +772,27 @@ class AudioBridgeState {
       if (!custom_music) last_guest_station_ = -2;
     }
     if (!custom_music) {
-      int32_t off_idx = 7;
+      int32_t off_idx = Fh2AudioL7Layout::kRadioOffIndex;
       const int32_t guest_st = lavender_shift::guest_native::GetGuestRadioStation(&off_idx);
-      if (guest_st >= 0) {
+      uint8_t hud_st = 7u;
+      bool is_off = true;
+      bool is_3d_pa = false;
+      if (guest_st >= 0 &&
+          ResolveFh2RadioStationPolicy(guest_st, off_idx, hud_st, is_off, is_3d_pa)) {
         if (guest_st != last_guest_station_) {
-          const bool user_change = (last_guest_station_ >= 0);
+          const bool user_change = (last_guest_station_ >= 0) && !is_3d_pa;
           last_guest_station_ = guest_st;
           if (api_.radio_select) {
             api_.radio_select(ctx_, guest_st, user_change ? 1u : 0u);
           } else if (api_.set_radio_off) {
-            api_.set_radio_off(ctx_, guest_st == off_idx ? 1u : 0u);
+            // Verified TU2 RadioSystem: stations 4..8 are active 3D PA feeds, NEVER silent.
+            api_.set_radio_off(ctx_, is_off ? 1u : 0u);
           }
-          diagnostics::RecordEvent(
-              "audio.forzatech_radio_sync",
-              {{"station", std::to_string(guest_st)}, {"off_index", std::to_string(off_idx)}});
+          diagnostics::RecordEvent("audio.forzatech_radio_sync",
+                                   {{"station", std::to_string(guest_st)},
+                                    {"off_index", std::to_string(off_idx)},
+                                    {"is_off", is_off ? "1" : "0"},
+                                    {"is_3d_pa", is_3d_pa ? "1" : "0"}});
         }
       } else if (api_.radio_press && mount_.input_system && in.pure_driving && !in.is_paused) {
         rex::input::X_INPUT_STATE st{};
@@ -746,6 +805,39 @@ class AudioBridgeState {
           } else if (rising & rex::input::X_INPUT_GAMEPAD_DPAD_LEFT) {
             api_.radio_press(ctx_, -1);
           }
+        }
+      }
+    }
+  }
+
+  void SyncAudioWorldLocked(uint32_t track_id, const float pos[3]) {
+    if (!ctx_ || !api_.set_world) return;
+    const std::string_view world = ResolveFh2AudioWorldName(track_id);
+    if (world.empty() || world == last_world_name_) return;
+    const std::string world_s(world);
+    if (api_.set_world(ctx_, world_s.c_str(), "Ribbon_00", pos) == 0) {
+      last_world_name_ = world_s;
+      diagnostics::RecordEvent("audio.forzatech_world_sync",
+                               {{"world", world_s}, {"track_id", std::to_string(track_id)}});
+    }
+  }
+
+  void PushAuthMixLocked(const DrivingAudioInput& in) {
+    if (!ctx_ || !api_.sync_auth_mix) return;
+    const uint32_t car_dsp_mode =
+        in.is_rewinding ? 1u : ((in.pre_event && in.in_race) ? 2u : (in.is_cockpit ? 3u : 0u));
+    ShiftAudioAuthMixDesc desc{};
+    if (!BuildFh2AuthMixDesc(in.auth_category_gains, in.dyn_snapshots, car_dsp_mode, desc)) {
+      return;
+    }
+    api_.sync_auth_mix(ctx_, &desc);
+    if (REXCVAR_GET(lavender_audio_audit)) {
+      for (int g = 0; g < 10; ++g) {
+        if (in.dyn_snapshots[g] != last_audit_snaps_[g]) {
+          last_audit_snaps_[g] = in.dyn_snapshots[g];
+          diagnostics::RecordEvent("audio.dynamics_snapshot",
+                                   {{"group", std::to_string(g)},
+                                    {"snapshot_id", std::to_string(in.dyn_snapshots[g])}});
         }
       }
     }
@@ -824,10 +916,11 @@ class AudioBridgeState {
   std::atomic<bool> swap_busy_{false};
   std::atomic<bool> shutting_down_{false};
   std::string last_car_media_;
+  std::string last_world_name_;
   uint32_t last_snap_ = UINT32_MAX;
   int32_t last_race_mode_ = -1;
   int32_t last_homespace_mode_ = -1;
-  int32_t last_audit_snaps_[9]{-1, -1, -1, -1, -1, -1, -1, -1, -1};
+  int32_t last_audit_snaps_[10]{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
   float duck_gain_ = 1.0f;
   float last_applied_duck_ = 1.0f;
   bool have_prev_vel_ = false;

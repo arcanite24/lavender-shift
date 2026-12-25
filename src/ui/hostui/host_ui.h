@@ -59,6 +59,7 @@ class HostUi final : public rex::ui::UIDrawer, public rex::ui::WindowInputListen
   // assets cannot be loaded.
   bool Open(std::unique_ptr<MenuScreen> screen);
   void Push(std::unique_ptr<MenuScreen> screen);
+  void ReplaceTop(std::unique_ptr<MenuScreen> screen);
   // Shows a XAM system dialog: on top of an open menu, or on its own. On its
   // own it captures input like a menu but does not signal system UI itself;
   // the XAM dispatcher already does.
@@ -249,6 +250,7 @@ class HostUi final : public rex::ui::UIDrawer, public rex::ui::WindowInputListen
   bool applying_ = false;
   bool close_pending_ = false;
   const MenuScreen* finish_pending_ = nullptr;
+  std::unique_ptr<MenuScreen> replace_top_pending_;
   bool guest_ui_active_ = false;
   // Opened by OpenDialog: capture input without signalling system UI.
   bool dialog_mode_ = false;
