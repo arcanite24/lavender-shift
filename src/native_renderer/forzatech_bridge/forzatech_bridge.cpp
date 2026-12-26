@@ -49,6 +49,8 @@ bool xeXamIsUIActive();
 
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
 #include <shift/forzatech_render_api.h>
+static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 26u,
+              "lavender-shift native render bridge requires ForzaTech Render ABI v26+");
 #include "native_audio/fh2_audio_l7.h"
 #include "native_renderer/forzatech_bridge/fh2_auth_lighting.h"
 #include "native_renderer/forzatech_bridge/fh2_car_l4.h"
@@ -3484,6 +3486,8 @@ class BridgeState {
 
       ShiftCarState& cs = out.cars[out.car_count];
       cs = {};
+      cs.bone_offset = 0u;
+      cs.bone_count = 0u;
       cs.stable_id = car;
       cs.car_id = ReadBeU32(mem, car + 11856u);
       ReadGuestMsvcString(mem, car + 12388u, cs.media_name, sizeof(cs.media_name));
@@ -4845,6 +4849,7 @@ class BridgeState {
       mdesc.ribbon_name = nullptr;
       mdesc.world_name = local_api.prime_spawn ? nullptr : "anthem";
       mdesc.stream_radius_m = 0.0f;
+      mdesc.tod_index = 0u;
       if (local_api.mount_content(local_ctx, &mdesc, err, sizeof(err)) != 0) {
         REXLOG_WARN("ForzaTech content mount warning ({}): {}", game_u8, err);
       } else {
@@ -4963,6 +4968,7 @@ class BridgeState {
       mdesc.ribbon_name = nullptr;
       mdesc.world_name = "anthem";
       mdesc.stream_radius_m = 0.0f;
+      mdesc.tod_index = 0u;
       if (api_.mount_content(ctx_, &mdesc, err, sizeof(err)) != 0) {
         REXLOG_WARN("ForzaTech content mount warning ({}): {}", game_u8, err);
       } else {
@@ -5208,6 +5214,7 @@ class BridgeState {
     }
     last_host_anim_tp_ = anim_now;
     fd.time_of_day_sec = p.snap.time_of_day_sec;
+    fd.tod_index = 0u;
     fd.real_time_sec = host_anim_time_s_;
     fd.dt_sec = smooth_dt;
     fd.is_paused = p.snap.is_paused ? 1u : 0u;
@@ -5849,6 +5856,7 @@ class BridgeState {
           dual_cap_meta_.world_tex_count = last_debug_stats_.world_tex_count;
           dual_cap_meta_.upload_queue = last_debug_stats_.upload_queue;
           dual_cap_meta_.loaded_cars = last_debug_stats_.loaded_cars;
+          dual_cap_meta_.car_procedural_fallbacks = last_debug_stats_.car_procedural_fallbacks;
           dual_cap_meta_.msaa = last_debug_stats_.msaa;
           dual_cap_meta_.vram_used_bytes = last_debug_stats_.vram_used_bytes;
           dual_cap_meta_.vram_budget_bytes = last_debug_stats_.vram_budget_bytes;
@@ -6073,6 +6081,7 @@ class BridgeState {
       out.world_tex_count = last_debug_stats_.world_tex_count;
       out.upload_queue = last_debug_stats_.upload_queue;
       out.loaded_cars = last_debug_stats_.loaded_cars;
+      out.car_procedural_fallbacks = last_debug_stats_.car_procedural_fallbacks;
       out.live_particles = last_debug_stats_.live_particles;
       out.skid_segments = last_debug_stats_.skid_segments;
       out.crowd_spectators = last_debug_stats_.crowd_spectators;
@@ -6159,9 +6168,9 @@ class BridgeState {
     }
     ImGui::Text("  Draws %u / %u (Cull %u HiZ %u) Shdw %u", ds.draws_drawn, ds.resident_draws,
                 ds.draws_culled, ds.hiz_culled, ds.shadow_draws);
-    ImGui::Text("  Tris %.1fK  Chunks %u  Cars %u  Cap %.2fms",
+    ImGui::Text("  Tris %.1fK  Chunks %u  Cars %u (Fb %u)  Cap %.2fms",
                 double(ds.world_triangles) * 0.001, ds.world_chunks, ds.loaded_cars,
-                last_capture_ms_.load(std::memory_order_relaxed));
+                ds.car_procedural_fallbacks, last_capture_ms_.load(std::memory_order_relaxed));
     ImGui::Text("  VFX:%u Skids:%u Crowds:%u Debris:%u Smashed:%u", ds.live_particles,
                 ds.skid_segments, ds.crowd_spectators, ds.active_debris, ds.broken_props);
     ImGui::Text("  ToD %02d:%02d%s%s  Lum %.3f  XYZ %.0f, %.0f, %.0f", tod_h, tod_m,
