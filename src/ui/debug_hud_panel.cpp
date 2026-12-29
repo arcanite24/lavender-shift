@@ -1,9 +1,11 @@
 #include "ui/debug_hud_panel.h"
 
+#include "diagnostics/cpu_profiler.h"
 #include "diagnostics/frame_profiler.h"
 #include "diagnostics/session_recorder.h"
 #include "native_audio/forzatech_audio_bridge.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
+#include "ui/cpu_profiler_overlay.h"
 
 #include <algorithm>
 #include <array>
@@ -358,6 +360,11 @@ class DebugHudState {
     ImGui::SameLine();
     ImGui::TextColored(prof.total_hitches > 0 ? ColorVec4(250, 120, 96) : ColorVec4(150, 162, 180),
                        "H:%llu", static_cast<unsigned long long>(prof.total_hitches));
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Gameplay hitches: %llu\nBoot/loading hitches: %llu",
+                        static_cast<unsigned long long>(prof.total_hitches),
+                        static_cast<unsigned long long>(prof.boot_loading_hitches));
+    }
     ImGui::SameLine();
     const float btn_w = 62.0f;
     const float avail = ImGui::GetContentRegionAvail().x;
@@ -389,6 +396,14 @@ class DebugHudState {
     if (ImGui::BeginTabItem("GPU/CPU###t_gc")) {
       ImGui::BeginChild("##gc_scroll", ImVec2(0.0f, std::min(tab_max_h, 360.0f)), false);
       DrawGpuCpuTab(prof, inner_w - 8.0f);
+      ImGui::EndChild();
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("CPU Prof###t_cp")) {
+      ImGui::BeginChild("##cp_scroll", ImVec2(0.0f, std::min(tab_max_h, 380.0f)), false);
+      diagnostics::CpuProfilerSummary cp{};
+      diagnostics::GetCpuProfilerSummary(cp);
+      DrawCpuProfilerPanelContents(cp, /*show_toggle_button=*/true);
       ImGui::EndChild();
       ImGui::EndTabItem();
     }
@@ -546,7 +561,9 @@ class DebugHudState {
       diagnostics::RequestManualTraceDump("manual");
     }
     ImGui::SameLine();
-    ImGui::Text("Total: %llu", static_cast<unsigned long long>(prof.total_hitches));
+    ImGui::Text("Gameplay: %llu  Boot/Load: %llu",
+                static_cast<unsigned long long>(prof.total_hitches),
+                static_cast<unsigned long long>(prof.boot_loading_hitches));
     if (!prof.last_dump_path.empty()) {
       const auto fname = std::filesystem::path(prof.last_dump_path).filename().string();
       ImGui::TextColored(ColorVec4(145, 224, 175), "Last trace: %s", fname.c_str());
@@ -675,6 +692,17 @@ class DebugHudState {
     if (ImGui::Button("Capture Pair (F12)###ctl_cp") && cbs.capture_dual_pair) {
       cbs.capture_dual_pair();
     }
+    const bool cp_on = diagnostics::IsCpuProfilerEnabled();
+    if (cp_on) ImGui::PushStyleColor(ImGuiCol_Button, ColorVec4(42, 146, 92));
+    if (ImGui::SmallButton(cp_on ? "CPU Profiler: ON (Shift+F3)###ctl_cp_on"
+                                 : "CPU Profiler: OFF (Shift+F3)###ctl_cp_on")) {
+      diagnostics::ToggleCpuProfiler();
+    }
+    if (cp_on) ImGui::PopStyleColor();
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Dump CPU Report###ctl_cp_dmp")) {
+      diagnostics::RequestCpuProfilerDump("manual");
+    }
 
     ImGui::Separator();
     {
@@ -741,9 +769,10 @@ class DebugHudState {
     ImGui::Separator();
     ImGui::TextColored(ColorVec4(152, 166, 188), "Native Quality Preset:");
     const std::string cur_q = rex::cvar::GetFlagByName("lavender_native_renderer_quality");
-    static constexpr const char* kQLabels[] = {"Retail", "Low", "Med", "High", "Ultra"};
-    static constexpr const char* kQVals[] = {"4", "0", "1", "2", "3"};
-    for (int i = 0; i < 5; ++i) {
+    static constexpr const char* kQLabels[] = {"Retail", "Low", "Med", "High", "Ultra", "Next-Gen",
+                                               "Custom"};
+    static constexpr const char* kQVals[] = {"4", "0", "1", "2", "3", "6", "5"};
+    for (int i = 0; i < 7; ++i) {
       if (i > 0) ImGui::SameLine();
       const bool active = (cur_q == kQVals[i]);
       if (active) ImGui::PushStyleColor(ImGuiCol_Button, ColorVec4(42, 146, 92));
@@ -753,6 +782,45 @@ class DebugHudState {
         rex::cvar::SetFlagByName("lavender_native_renderer_quality", kQVals[i]);
       }
       if (active) ImGui::PopStyleColor();
+    }
+
+    if (cur_q == "6" || cur_q == "5") {
+      ImGui::TextColored(ColorVec4(152, 166, 188), "Weather Preset:");
+      const std::string cur_wp = rex::cvar::GetFlagByName("lavender_native_weather_preset");
+      static constexpr const char* kWpLabels[] = {"Dry", "Dyn", "Ovrcst", "Rain", "Storm"};
+      static constexpr const char* kWpVals[] = {"0", "1", "2", "3", "4"};
+      for (int i = 0; i < 5; ++i) {
+        ImGui::SameLine();
+        const bool active = (cur_wp == kWpVals[i]) || (i == 1 && cur_wp.empty());
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ColorVec4(42, 146, 92));
+        char label[32];
+        std::snprintf(label, sizeof(label), "%s###nwp_%d", kWpLabels[i], i);
+        if (ImGui::SmallButton(label)) {
+          rex::cvar::SetFlagByName("lavender_native_weather_preset", kWpVals[i]);
+        }
+        if (active) ImGui::PopStyleColor();
+      }
+      float wet_ov = -1.0f;
+      const std::string ws = rex::cvar::GetFlagByName("lavender_native_wetness_override");
+      if (!ws.empty()) {
+        try {
+          wet_ov = std::clamp(std::stof(ws), -1.0f, 1.0f);
+        } catch (...) {
+        }
+      }
+      const bool auto_wet = (wet_ov < 0.0f);
+      if (ImGui::SmallButton(auto_wet ? "Wet:Auto###nwet_auto" : "Reset Auto###nwet_auto")) {
+        rex::cvar::SetFlagByName("lavender_native_wetness_override", "-1.0");
+      }
+      ImGui::SameLine();
+      float wet_ui = auto_wet ? 0.0f : wet_ov;
+      ImGui::SetNextItemWidth(170.0f);
+      if (ImGui::SliderFloat("Wetness###nwet_sl", &wet_ui, 0.0f, 1.0f,
+                             auto_wet ? "Auto" : "%.0f%%")) {
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%.2f", wet_ui);
+        rex::cvar::SetFlagByName("lavender_native_wetness_override", buf);
+      }
     }
 
     ImGui::TextColored(ColorVec4(152, 166, 188), "Native MSAA:");

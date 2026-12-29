@@ -854,6 +854,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Debug() {
   overlay.label = "PERFORMANCE OVERLAY (F3)";
   overlay.activate = [] { rex::ui::TriggerBind("bind_debug_overlay"); };
   rows.push_back(std::move(overlay));
+  rows.push_back(Toggle("CPU PROFILER (SHIFT+F3)", "lavender_cpu_profiler"));
   // Shown in place of the picture while a temporal upscaler (OUTPUT
   // SCALING DLSS, FSR 2 or FSR 3) runs.
   rows.push_back(Setting("UPSCALER INPUT VIEW",
@@ -1140,7 +1141,53 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
 #endif
 
     // 5. Quality Preset (300 ms debounced in forzatech_bridge.cpp).
+    const std::string saved_q = Unquote(Saved("lavender_native_renderer_quality"));
     {
+      auto seed_custom_from = [this](const std::string& prev_q) {
+#if defined(__ANDROID__)
+        constexpr bool kMobile = true;
+#else
+        constexpr bool kMobile = false;
+#endif
+        auto set_both = [this](const char* key, const char* literal) {
+          config_.Set(key, literal);
+          rex::cvar::SetFlagByName(key, Unquote(literal));
+        };
+        const bool is_ultra = (prev_q == "3" || prev_q == "6");
+        const bool is_high = (prev_q == "2");
+        const bool is_med = (prev_q == "1");
+        const bool is_retail = (prev_q == "4");
+        set_both("lavender_native_ssao",
+                 is_ultra ? "3" : is_high ? (kMobile ? "1" : "3") : (is_med && !kMobile) ? "1" : "0");
+        set_both("lavender_native_contact_shadows",
+                 (is_ultra || (is_high && !kMobile) || (is_med && !kMobile)) ? "true" : "false");
+        set_both("lavender_native_ssr", kMobile ? "0" : is_ultra ? "2" : is_high ? "1" : "0");
+        set_both("lavender_native_volumetric_fog",
+                 kMobile ? (is_ultra ? "1" : "0") : is_ultra ? "2" : is_high ? "1" : "0");
+        set_both("lavender_native_shadow_pcss",
+                 (is_ultra || is_high || (is_med && !kMobile)) ? "true" : "false");
+        set_both("lavender_native_shadow_distance", is_ultra ? "2" : is_high ? "1" : "0");
+        set_both("lavender_native_vrs", (is_retail || is_ultra) ? "false" : "true");
+        set_both("lavender_native_tonemapper", "0");
+        set_both("lavender_native_hex_tiling", (!kMobile && (is_ultra || is_high)) ? "true" : "false");
+        set_both("lavender_native_model_lod",
+                 (is_ultra || (is_retail && !kMobile)) ? "3" : is_high ? "2" : (is_med || is_retail) ? "1" : "0");
+        set_both("lavender_native_draw_distance",
+                 (is_ultra || (is_retail && !kMobile)) ? "3" : is_high ? "2" : (is_med || is_retail) ? "1" : "0");
+        set_both("lavender_native_car_detail",
+                 (is_ultra || (is_retail && !kMobile) || (is_high && !kMobile)) ? "true" : "false");
+        set_both("lavender_native_max_lod", is_ultra ? "true" : "false");
+        const bool is_nextgen = (prev_q == "6");
+        set_both("lavender_native_weather", is_nextgen ? (kMobile ? "2" : "3") : "0");
+        set_both("lavender_native_atmosphere", is_nextgen ? "2" : "0");
+        set_both("lavender_native_cloud_shadows", is_nextgen ? (kMobile ? "1" : "2") : "0");
+        set_both("lavender_native_pbr_ibl", is_nextgen ? "2" : "0");
+        set_both("lavender_native_foliage", is_nextgen ? "2" : "0");
+        set_both("lavender_native_hdr_aa", is_nextgen ? "1" : "0");
+        set_both("lavender_native_bloom_grading", is_nextgen ? "2" : "0");
+        set_both("lavender_native_headlight_shadows", is_nextgen ? (kMobile ? "1" : "2") : "0");
+        set_both("lavender_native_water", is_nextgen ? "1" : "0");
+      };
       const size_t q_idx = rows.size();
       MenuRow q_row = Setting("QUALITY PRESET",
                               {{"RETAIL PURE", {{"lavender_native_renderer_quality", "4"}}},
@@ -1148,15 +1195,39 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
                                {"MEDIUM", {{"lavender_native_renderer_quality", "1"}}},
                                {"HIGH", {{"lavender_native_renderer_quality", "2"}}},
                                {"ULTRA", {{"lavender_native_renderer_quality", "3"}}},
+                               {"NEXT-GEN", {{"lavender_native_renderer_quality", "6"}}},
                                {"CUSTOM", {{"lavender_native_renderer_quality", "5"}}}});
       auto base_adjust = std::move(q_row.adjust);
-      q_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), q_idx](int dir) {
+      q_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), seed_custom_from,
+                      q_idx](int dir) {
+        const std::string prev_q = Unquote(self->Saved("lavender_native_renderer_quality"));
         base(dir);
+        const std::string new_q = Unquote(self->Saved("lavender_native_renderer_quality"));
+        if (new_q == "5" && prev_q != "5") {
+          seed_custom_from(prev_q);
+          self->Save();
+        }
         auto next = self->Graphics();
         next->SetFocus(q_idx);
         self->host_ui_.ReplaceTop(std::move(next));
       };
       rows.push_back(std::move(q_row));
+    }
+    // Live Weather Preset & Surface Wetness controls directly on NEXT-GEN (hidden on Retail Pure..Ultra).
+    if (SameValue(saved_q, "6")) {
+      rows.push_back(Setting("WEATHER PRESET",
+                             {{"DRY", {{"lavender_native_weather_preset", "0"}}},
+                              {"DYNAMIC", {{"lavender_native_weather_preset", "1"}}},
+                              {"OVERCAST", {{"lavender_native_weather_preset", "2"}}},
+                              {"RAIN", {{"lavender_native_weather_preset", "3"}}},
+                              {"STORM", {{"lavender_native_weather_preset", "4"}}}}));
+      rows.push_back(Setting("SURFACE WETNESS",
+                             {{"AUTO (WEATHER)", {{"lavender_native_wetness_override", "-1.0"}}},
+                              {"0% DRY", {{"lavender_native_wetness_override", "0.0"}}},
+                              {"25% DAMP", {{"lavender_native_wetness_override", "0.25"}}},
+                              {"50% WET", {{"lavender_native_wetness_override", "0.5"}}},
+                              {"75% PUDDLES", {{"lavender_native_wetness_override", "0.75"}}},
+                              {"100% SOAKED", {{"lavender_native_wetness_override", "1.0"}}}}));
     }
 
     // 6. Smart AA Coupling (lock MSAA + Post-Process AA while temporal upscaler owns AA).
@@ -1241,6 +1312,87 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
                   {"ACES", {{"lavender_native_tonemapper", "1"}}},
                   {"AGX", {{"lavender_native_tonemapper", "2"}}},
                   {"REINHARD", {{"lavender_native_tonemapper", "3"}}}});
+      add_custom("SOFT SHADOWS (PCSS)",
+                 {{"OFF", {{"lavender_native_shadow_pcss", "false"}}},
+                  {"ON", {{"lavender_native_shadow_pcss", "true"}}}});
+      add_custom("SHADOW DISTANCE",
+                 {{"DEFAULT", {{"lavender_native_shadow_distance", "0"}}},
+                  {"FAR", {{"lavender_native_shadow_distance", "1"}}},
+                  {"ULTRA", {{"lavender_native_shadow_distance", "2"}}}});
+      add_custom("MODEL LOD",
+                 {{"LOW", {{"lavender_native_model_lod", "0"}}},
+                  {"MEDIUM", {{"lavender_native_model_lod", "1"}}},
+                  {"HIGH", {{"lavender_native_model_lod", "2"}}},
+                  {"ULTRA", {{"lavender_native_model_lod", "3"}}}});
+      add_custom("DRAW DISTANCE",
+                 {{"LOW", {{"lavender_native_draw_distance", "0"}}},
+                  {"MEDIUM", {{"lavender_native_draw_distance", "1"}}},
+                  {"HIGH", {{"lavender_native_draw_distance", "2"}}},
+                  {"ULTRA", {{"lavender_native_draw_distance", "3"}}}});
+      add_custom("TEXTURE RESOLUTION CAP",
+                 {{"FULL", {{"lavender_native_texture_cap", "0"}}},
+                  {"2048", {{"lavender_native_texture_cap", "1"}}},
+                  {"1024", {{"lavender_native_texture_cap", "2"}}},
+                  {"512", {{"lavender_native_texture_cap", "3"}}}});
+      add_custom("CAR DETAIL",
+                 {{"DEFAULT", {{"lavender_native_car_detail", "false"}}},
+                  {"ULTRA", {{"lavender_native_car_detail", "true"}}}});
+      add_custom("MAX LOD",
+                 {{"OFF", {{"lavender_native_max_lod", "false"}}},
+                  {"ON", {{"lavender_native_max_lod", "true"}}}});
+      add_custom("HEX TILING",
+                 {{"OFF", {{"lavender_native_hex_tiling", "false"}}},
+                  {"ON", {{"lavender_native_hex_tiling", "true"}}}});
+      add_custom("DYNAMIC WEATHER",
+                 {{"OFF (RETAIL)", {{"lavender_native_weather", "0"}}},
+                  {"WETNESS ONLY", {{"lavender_native_weather", "1"}}},
+                  {"PUDDLES + SSR", {{"lavender_native_weather", "2"}}},
+                  {"FULL (RAIN/BEADS)", {{"lavender_native_weather", "3"}}}});
+      add_custom("WEATHER PRESET",
+                 {{"DRY", {{"lavender_native_weather_preset", "0"}}},
+                  {"DYNAMIC", {{"lavender_native_weather_preset", "1"}}},
+                  {"OVERCAST", {{"lavender_native_weather_preset", "2"}}},
+                  {"RAIN", {{"lavender_native_weather_preset", "3"}}},
+                  {"STORM", {{"lavender_native_weather_preset", "4"}}}});
+      add_custom("SURFACE WETNESS",
+                 {{"AUTO (WEATHER)", {{"lavender_native_wetness_override", "-1.0"}}},
+                  {"0% DRY", {{"lavender_native_wetness_override", "0.0"}}},
+                  {"25% DAMP", {{"lavender_native_wetness_override", "0.25"}}},
+                  {"50% WET", {{"lavender_native_wetness_override", "0.5"}}},
+                  {"75% PUDDLES", {{"lavender_native_wetness_override", "0.75"}}},
+                  {"100% SOAKED", {{"lavender_native_wetness_override", "1.0"}}}});
+      add_custom("ATMOSPHERE SKY",
+                 {{"RETAIL", {{"lavender_native_atmosphere", "0"}}},
+                  {"RAYLEIGH + MIE", {{"lavender_native_atmosphere", "1"}}},
+                  {"FULL (+AIRGLOW/BOW)", {{"lavender_native_atmosphere", "2"}}}});
+      add_custom("CLOUD SHADOWS",
+                 {{"OFF", {{"lavender_native_cloud_shadows", "0"}}},
+                  {"SINGLE LAYER", {{"lavender_native_cloud_shadows", "1"}}},
+                  {"DUAL LAYER", {{"lavender_native_cloud_shadows", "2"}}}});
+      add_custom("PBR / IBL UPGRADE",
+                 {{"RETAIL", {{"lavender_native_pbr_ibl", "0"}}},
+                  {"SHADOW CLAMP + FRESNEL", {{"lavender_native_pbr_ibl", "1"}}},
+                  {"FULL (DUAL CLEARCOAT)", {{"lavender_native_pbr_ibl", "2"}}}});
+      add_custom("FOLIAGE SSS & WIND",
+                 {{"RETAIL", {{"lavender_native_foliage", "0"}}},
+                  {"BACKLIT SSS", {{"lavender_native_foliage", "1"}}},
+                  {"SSS + 4-HARMONIC WIND", {{"lavender_native_foliage", "2"}}}});
+      add_custom("HDR AA RESOLVE",
+                 {{"LINEAR MSAA", {{"lavender_native_hdr_aa", "0"}}},
+                  {"TONEMAP MSAA (XB1)", {{"lavender_native_hdr_aa", "1"}}},
+                  {"TAA NATIVE", {{"lavender_native_hdr_aa", "2"}}},
+                  {"UPSCALER NATIVE AA", {{"lavender_native_hdr_aa", "3"}}}});
+      add_custom("BLOOM & GRADING",
+                 {{"RETAIL", {{"lavender_native_bloom_grading", "0"}}},
+                  {"DUAL-BAND HUE CAP", {{"lavender_native_bloom_grading", "1"}}},
+                  {"FULL (+WET/COCKPIT)", {{"lavender_native_bloom_grading", "2"}}}});
+      add_custom("HEADLIGHT SHADOWS",
+                 {{"OFF", {{"lavender_native_headlight_shadows", "0"}}},
+                  {"PLAYER ONLY (2)", {{"lavender_native_headlight_shadows", "1"}}},
+                  {"PLAYER + NEAREST (4)", {{"lavender_native_headlight_shadows", "2"}}}});
+      add_custom("WATER SHADING",
+                 {{"RETAIL", {{"lavender_native_water", "0"}}},
+                  {"ENHANCED (4-OCTAVE)", {{"lavender_native_water", "1"}}}});
     }
     rows.push_back(Setting("BYPASS STAGE",
                            {{"STAGE 1 (GPU SKIP)", {{"lavender_native_renderer_bypass_stage", "1"}}},

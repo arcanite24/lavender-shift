@@ -31,6 +31,7 @@ bool ShouldSkipDirect3dDraw(uint32_t device, const uint8_t* base);
 
 void SetViewportAspectScale(float scale);
 void SetNarrowView(bool narrow);
+bool IsNarrowView();
 void SetGameViewActive(bool active);
 void SetMapViewActive(bool active);
 void SetPauseMenuOpen(bool open);
@@ -44,6 +45,9 @@ void CloseNativeFmv();
 bool IsDllLoaded();
 bool IsNativeActive();
 bool IsNativeFullBypassActive();
+bool IsNativePureDrivingActive();
+bool IsNativeUi4ExecutorReady();
+uint32_t GetRenderAbiVersion();
 
 void NotifySaveDecrypted();
 void PrewarmPlayerCar(int32_t car_id, const char* media_name, uint64_t stable_id);
@@ -180,6 +184,12 @@ void ClearParticleSystemManager(uint32_t pmgr_guest_addr);
 // Opt-in Wave P2-5: forwards a packed ShiftUi4FixedFuncCommandStream to
 // shift_render_submit_ui4_stream when lavender_ui4_passive_capture is enabled.
 void SubmitUi4CommandStream(const void* stream_ptr);
+
+// When HostUi displays a full-screen native retail UI4 menu (e.g., Settings),
+// suppress guest UI4 stream playback (and legacy HUD overlay) so the guest
+// pause menu does not bleed underneath; restore immediately on close.
+void SetHostUiSuppressingGuestUi4(bool suppress) noexcept;
+bool IsHostUiSuppressingGuestUi4() noexcept;
 
 // Wave 2 Desktop Playtest Session Recorder (Render ABI v28+).
 struct MissingEventRecord {
