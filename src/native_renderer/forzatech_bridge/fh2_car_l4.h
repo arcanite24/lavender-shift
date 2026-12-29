@@ -28,6 +28,17 @@ struct Fh2CarL4Layout {
   static constexpr uint32_t kCarHeadlightsOnOfs = 15606u;           // u8 authoritative headlights_on bool
   static constexpr uint32_t kCarUpdateAutoHeadlightsAddr = 0x824FA850u;
   static constexpr uint32_t kCarHeadlightsStaggerProbGlobal = 0x83350B8Cu;
+  // Verified TU2 CCar authoritative damped steering wheel state (sub_82531280 / sub_825365B8 ->
+  // CCarPresentation::vt[+184] 0x82F62D98 -> sub_82F60DA0 -> pres+5212).
+  static constexpr uint32_t kCarSteerWheelRadOfs = 15728u;        // 0x3D70 f32 damped angle (rad)
+  static constexpr uint32_t kCarSteerWheelVelOfs = 15732u;        // 0x3D74 f32 Kinect spring vel
+  static constexpr uint32_t kCarSteerWheelOffsetOfs = 15736u;     // 0x3D78 f32 wheel angle offset (rad)
+  static constexpr uint32_t kCarUpdateSteerWheelAddr = 0x82531280u;
+  static constexpr uint32_t kSteerWheelMaxRadGlobal = 0x8334ECA4u;    // pi/2 = 1.57079637f
+  static constexpr uint32_t kSteerWheelPadDegGlobal = 0x83351D24u;    // 230.0f deg
+  static constexpr uint32_t kSteerWheelWheelDegGlobal = 0x83351D20u;  // 900.0f deg
+  static constexpr float kMaxSteerWheelRad = 6.2831853f;
+  static constexpr float kMaxSteerWheelOffsetRad = 3.1415927f;
 
   // CRigidBody / ICarDynamics offsets (body = dyn - 0xAD0; sub_82EC4468 / sub_82E9BF10 / sub_82ED3E18)
   static constexpr uint32_t kBodyFromDynDelta = 0xAD0u;
@@ -55,6 +66,9 @@ struct Fh2CarL4Layout {
 
   // CCarPresentation offsets (recomp.18.cpp:2574, recomp.32/43, sub_82F64DC0, sub_8247ACB0)
   static constexpr uint32_t kPresChassisMatrixOfs = 912u;         // 4x4 chassis world matrix -> car_model+800
+  static constexpr uint32_t kPresSteerWheelRadOfs = 5212u;        // 0x145C f32 <- car+15728 + car+15736
+  static constexpr uint32_t kPresSetSteerWheelVt184Addr = 0x82F62D98u;
+  static constexpr uint32_t kPresSetSteerWheelImplAddr = 0x82F60DA0u;
   static constexpr uint32_t kPresDamageVoxelsOfs = 5228u;         // float[8000] 10x10x10 voxel grid
   static constexpr uint32_t kPresDamageDirtyOfs = 5248u;          // u8 voxel dirty flag
   static constexpr uint32_t kPresBackfireEmitterOfs = 5520u;      // CParticleEmitter* ("Backfire%d", sub_82F64DC0)
@@ -121,6 +135,35 @@ struct Fh2CarL4Layout {
   static constexpr uint32_t kModelPartsEndOfs = 32848u;     // std::vector<CCarSubModel*> end
   static constexpr uint32_t kModelCarIdOfs = 32884u;        // u32 Data_Car Id
   static constexpr uint32_t kModelDriverHandsModeOfs = 32888u;  // u32 (0=Race, 1=FreeRoam, 2=Rally)
+
+  // CCar active-aero animation block (sub_82522980 -> sub_8251CFB0):
+  //   +0..+4  : vector<96B> discrete CarAnimationEvents parts (sub_8251CE00 / sub_82525F58 /
+  //             sub_825414C0 / sub_82534E08 / sub_82512888)
+  //   +16..+20: vector<44B> continuous controllers -> +28..+32 vector<84B> sub-clips (sub_8251CEC0)
+  static constexpr uint32_t kCarAnimBaseOfs = 11676u;        // 0x2D9C (right after ICarAudio* +11672)
+  static constexpr uint32_t kAnimDiscBeginOfs = 0u;          // vector<CPartAnimState> begin
+  static constexpr uint32_t kAnimDiscEndOfs = 4u;            // vector<CPartAnimState> end
+  static constexpr uint32_t kAnimDiscStride = 96u;           // li r28, 96 in sub_8251CFB0
+  static constexpr uint32_t kAnimDiscPartNameOfs = 0u;       // 28B MSVC BE std::string (<Part Name>)
+  static constexpr uint32_t kAnimDiscDefaultStateOfs = 28u;  // 28B MSVC BE std::string (<DefaultState>)
+  static constexpr uint32_t kAnimDiscStatesBeginOfs = 56u;   // vector<48B State> begin (sub_82512888)
+  static constexpr uint32_t kAnimDiscCurStatePtrOfs = 72u;   // State* current state (+0 Name)
+  static constexpr uint32_t kAnimDiscCurTrigPtrOfs = 76u;    // Trigger* active transition
+  static constexpr uint32_t kAnimDiscCurTimeOfs = 80u;       // f64 elapsed clip time (seconds)
+  static constexpr uint32_t kAnimDiscHoldFlagOfs = 88u;      // u8 copied from trigger+121
+  static constexpr uint32_t kAnimDiscPlayingOfs = 89u;       // u8 1 while transitioning
+  static constexpr uint32_t kAnimTrigTargetOfs = 0u;         // 28B MSVC BE std::string (<Target>)
+  static constexpr uint32_t kAnimTrigAnimNameOfs = 28u;      // 28B MSVC BE std::string (<AnimationName>)
+  static constexpr uint32_t kAnimTrigDurationOfs = 100u;     // f32 duration (seconds)
+  static constexpr uint32_t kAnimCtrlsBeginOfs = 16u;        // vector<CAnimController> begin
+  static constexpr uint32_t kAnimCtrlsEndOfs = 20u;          // vector<CAnimController> end
+  static constexpr uint32_t kAnimCtrlStride = 44u;           // li r27, 44 in sub_8251CFB0
+  static constexpr uint32_t kAnimClipsBeginOfs = 28u;        // vector<CAnimClip> begin
+  static constexpr uint32_t kAnimClipsEndOfs = 32u;          // vector<CAnimClip> end
+  static constexpr uint32_t kAnimClipStride = 84u;           // li r26, 84 in sub_8251CEC0
+  static constexpr uint32_t kAnimClipMinOfs = 0u;            // f32 min value
+  static constexpr uint32_t kAnimClipMaxOfs = 4u;            // f32 max value
+  static constexpr uint32_t kAnimClipCurOfs = 12u;           // f32 current value
 
   // CCarSubModel offsets (sub_82F23820 / sub_82F23878)
   static constexpr uint32_t kPartDetachedOfs = 28u;         // u8 detached (NOT +30!)
@@ -606,6 +649,299 @@ inline bool DecodeFh2CarUpgradePartFlag(std::string_view part_name_lower, uint8_
     out_flags = Fh2CarL4Layout::kUpgradeFlagRollCage;
   }
   return true;
+}
+
+struct Fh2ActiveAeroDiag {
+  uint32_t ctrl_count = 0u;
+  uint32_t clip_count = 0u;
+  float min_val = 0.0f;
+  float max_val = 0.0f;
+  float cur_val = 0.0f;
+  float max_deploy = 0.0f;
+  uint32_t disc_count = 0u;
+  uint8_t disc_wing_found = 0u;
+  uint8_t disc_playing = 0u;
+  char part_name[24]{};
+  char state_name[24]{};
+  char trig_target[24]{};
+};
+
+inline bool Fh2AsciiEqNoCase(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0u; i < a.size(); ++i) {
+    unsigned char ca = static_cast<unsigned char>(a[i]);
+    unsigned char cb = static_cast<unsigned char>(b[i]);
+    if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca + 32u);
+    if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb + 32u);
+    if (ca != cb) return false;
+  }
+  return true;
+}
+
+// Strict allowlist from exhaustive scan of all FH2 disc caranimationevents.xml files:
+//   parts = {RearWing, RearLowerWing, EngineVent, headlight}. Only RearWing/RearLowerWing
+//   drive active rear aero (never EngineVent or pop-up headlights).
+inline bool IsFh2ActiveAeroPartName(std::string_view part_name) {
+  return Fh2AsciiEqNoCase(part_name, "RearWing") ||
+         Fh2AsciiEqNoCase(part_name, "RearLowerWing");
+}
+
+// Map verified FH2 RearWing/RearLowerWing state names to [0, 1] deployment.
+inline bool DecodeFh2WingStateDeploy(std::string_view state_name, float& out_deploy) {
+  out_deploy = 0.0f;
+  if (Fh2AsciiEqNoCase(state_name, "Off")) {
+    out_deploy = 0.0f;
+    return true;
+  }
+  if (Fh2AsciiEqNoCase(state_name, "DownforceOne") ||
+      Fh2AsciiEqNoCase(state_name, "DownforceTwo") ||
+      Fh2AsciiEqNoCase(state_name, "DownforceThree") ||
+      Fh2AsciiEqNoCase(state_name, "Air-Brake") ||
+      Fh2AsciiEqNoCase(state_name, "Brake")) {
+    out_deploy = 1.0f;
+    return true;
+  }
+  return false;
+}
+
+inline void CopyFh2DiagStr(char* dst, size_t dst_size, std::string_view src) {
+  if (!dst || dst_size == 0u) return;
+  const size_t n = std::min(src.size(), dst_size - 1u);
+  if (n > 0u) std::memcpy(dst, src.data(), n);
+  dst[n] = '\0';
+}
+
+template <typename AddrValidFn, typename ReadU32Fn, typename ReadBytesFn>
+inline bool ReadFh2CarMsvcBeString(AddrValidFn&& addr_valid, ReadU32Fn&& read_u32,
+                                    ReadBytesFn&& read_bytes, uint32_t addr, char* out,
+                                    size_t out_size, size_t& out_len) {
+  out_len = 0u;
+  if (!out || out_size == 0u) return false;
+  out[0] = '\0';
+  if (!addr_valid(addr, 24u)) return false;
+  const uint32_t len = read_u32(addr + 16u);
+  const uint32_t cap = read_u32(addr + 20u);
+  if (len == 0u || len > cap || len >= out_size || cap > 4096u) return false;
+  const uint32_t data_addr = (cap < 16u) ? addr : read_u32(addr);
+  if (data_addr == 0u || !addr_valid(data_addr, len)) return false;
+  if (!read_bytes(data_addr, out, len)) return false;
+  out[len] = '\0';
+  out_len = len;
+  return true;
+}
+
+// Read verified TU2 CCar discrete active-aero state machine (car+11676 +0..+4, 96B entries;
+// sub_8251CFB0 / sub_82525F58 / sub_8251CE00 / sub_825414C0 / sub_82534E08).
+// Filters strictly to RearWing / RearLowerWing so headlight and EngineVent clips never deploy wing.
+template <typename AddrValidFn, typename ReadU32Fn, typename ReadU8Fn, typename ReadF32Fn,
+          typename ReadBytesFn>
+inline bool ReadFh2DiscreteWingDeploy(AddrValidFn&& addr_valid, ReadU32Fn&& read_u32,
+                                      ReadU8Fn&& read_u8, ReadF32Fn&& read_f32,
+                                      ReadBytesFn&& read_bytes, uint32_t car, float& out_deploy,
+                                      Fh2ActiveAeroDiag* out_diag = nullptr) {
+  out_deploy = 0.0f;
+  if (car == 0u) return false;
+  const uint32_t anim_base = car + Fh2CarL4Layout::kCarAnimBaseOfs;
+  if (!addr_valid(anim_base + Fh2CarL4Layout::kAnimDiscBeginOfs, 8u)) return false;
+  const uint32_t dbeg = read_u32(anim_base + Fh2CarL4Layout::kAnimDiscBeginOfs);
+  const uint32_t dend = read_u32(anim_base + Fh2CarL4Layout::kAnimDiscEndOfs);
+  if (dbeg == 0u || dend <= dbeg) return false;
+  const uint32_t dspan = dend - dbeg;
+  if ((dspan % Fh2CarL4Layout::kAnimDiscStride) != 0u ||
+      dspan > 16u * Fh2CarL4Layout::kAnimDiscStride || !addr_valid(dbeg, dspan)) {
+    return false;
+  }
+  const uint32_t count = dspan / Fh2CarL4Layout::kAnimDiscStride;
+  if (out_diag) out_diag->disc_count = count;
+  bool found = false;
+  float max_deploy = 0.0f;
+  for (uint32_t i = 0u; i < count; ++i) {
+    const uint32_t ent = dbeg + i * Fh2CarL4Layout::kAnimDiscStride;
+    char part_buf[32]{};
+    size_t part_len = 0u;
+    if (!ReadFh2CarMsvcBeString(addr_valid, read_u32, read_bytes,
+                                ent + Fh2CarL4Layout::kAnimDiscPartNameOfs, part_buf,
+                                sizeof(part_buf), part_len)) {
+      continue;
+    }
+    const std::string_view part_sv(part_buf, part_len);
+    if (!IsFh2ActiveAeroPartName(part_sv)) continue;
+
+    const uint8_t playing = read_u8(ent + Fh2CarL4Layout::kAnimDiscPlayingOfs);
+    if (playing > 1u) continue;
+
+    char state_buf[32]{};
+    size_t state_len = 0u;
+    float cur_deploy = 0.0f;
+    bool have_state = false;
+    const uint32_t cur_state_ptr = read_u32(ent + Fh2CarL4Layout::kAnimDiscCurStatePtrOfs);
+    if (cur_state_ptr != 0u &&
+        ReadFh2CarMsvcBeString(addr_valid, read_u32, read_bytes, cur_state_ptr, state_buf,
+                               sizeof(state_buf), state_len)) {
+      have_state = DecodeFh2WingStateDeploy(std::string_view(state_buf, state_len), cur_deploy);
+    }
+    if (!have_state &&
+        ReadFh2CarMsvcBeString(addr_valid, read_u32, read_bytes,
+                               ent + Fh2CarL4Layout::kAnimDiscDefaultStateOfs, state_buf,
+                               sizeof(state_buf), state_len)) {
+      have_state = DecodeFh2WingStateDeploy(std::string_view(state_buf, state_len), cur_deploy);
+    }
+
+    char trig_buf[32]{};
+    size_t trig_len = 0u;
+    float part_deploy = cur_deploy;
+    bool have_part = have_state;
+    const uint32_t trig_ptr = read_u32(ent + Fh2CarL4Layout::kAnimDiscCurTrigPtrOfs);
+    if (playing != 0u && trig_ptr != 0u &&
+        addr_valid(trig_ptr, Fh2CarL4Layout::kAnimTrigDurationOfs + 4u) &&
+        ReadFh2CarMsvcBeString(addr_valid, read_u32, read_bytes,
+                               trig_ptr + Fh2CarL4Layout::kAnimTrigTargetOfs, trig_buf,
+                               sizeof(trig_buf), trig_len)) {
+      float target_deploy = 0.0f;
+      if (DecodeFh2WingStateDeploy(std::string_view(trig_buf, trig_len), target_deploy)) {
+        const float dur = read_f32(trig_ptr + Fh2CarL4Layout::kAnimTrigDurationOfs);
+        const uint64_t tbits =
+            (uint64_t(read_u32(ent + Fh2CarL4Layout::kAnimDiscCurTimeOfs)) << 32) |
+            uint64_t(read_u32(ent + Fh2CarL4Layout::kAnimDiscCurTimeOfs + 4u));
+        double cur_t = 0.0;
+        std::memcpy(&cur_t, &tbits, sizeof(cur_t));
+        if (std::isfinite(dur) && dur > 1e-3f && std::isfinite(cur_t)) {
+          const double alpha = std::clamp(cur_t / double(dur), 0.0, 1.0);
+          const float from_deploy = have_state ? cur_deploy : 0.0f;
+          part_deploy =
+              std::clamp(from_deploy + (target_deploy - from_deploy) * float(alpha), 0.0f, 1.0f);
+          have_part = true;
+        }
+      }
+    }
+
+    if (!have_part) continue;
+    if (out_diag && (!found || part_deploy >= max_deploy)) {
+      out_diag->disc_wing_found = 1u;
+      out_diag->disc_playing = playing;
+      CopyFh2DiagStr(out_diag->part_name, sizeof(out_diag->part_name), part_sv);
+      CopyFh2DiagStr(out_diag->state_name, sizeof(out_diag->state_name),
+                     std::string_view(state_buf, state_len));
+      CopyFh2DiagStr(out_diag->trig_target, sizeof(out_diag->trig_target),
+                     std::string_view(trig_buf, trig_len));
+    }
+    found = true;
+    max_deploy = std::max(max_deploy, part_deploy);
+  }
+  if (!found) return false;
+  out_deploy = max_deploy;
+  return true;
+}
+
+// Read verified TU2 CCar continuous active-aero deployment (sub_82522980 -> sub_8251CFB0 ->
+// sub_8251CEC0): anim_base = car+11676, +16..+20 vector of 44B controllers, each +28..+32 vector
+// of 84B clips (+0 min, +4 max, +12 cur), normalized as clamp((cur - min) / (max - min), 0, 1).
+// Returns false (and out_deploy=0) when absent, corrupt stride/count, or no valid clips exist.
+template <typename AddrValidFn, typename ReadU32Fn, typename ReadF32Fn>
+inline bool ReadFh2ActiveAeroDeploy(AddrValidFn&& addr_valid, ReadU32Fn&& read_u32,
+                                    ReadF32Fn&& read_f32, uint32_t car, float& out_deploy,
+                                    Fh2ActiveAeroDiag* out_diag = nullptr) {
+  out_deploy = 0.0f;
+  if (out_diag) *out_diag = {};
+  if (car == 0u) return false;
+  const uint32_t anim_base = car + Fh2CarL4Layout::kCarAnimBaseOfs;
+  if (!addr_valid(anim_base + Fh2CarL4Layout::kAnimCtrlsBeginOfs, 8u)) return false;
+  const uint32_t cbeg = read_u32(anim_base + Fh2CarL4Layout::kAnimCtrlsBeginOfs);
+  const uint32_t cend = read_u32(anim_base + Fh2CarL4Layout::kAnimCtrlsEndOfs);
+  if (cbeg == 0u || cend <= cbeg) return false;
+  const uint32_t cspan = cend - cbeg;
+  if ((cspan % Fh2CarL4Layout::kAnimCtrlStride) != 0u ||
+      cspan > 16u * Fh2CarL4Layout::kAnimCtrlStride || !addr_valid(cbeg, cspan)) {
+    return false;
+  }
+  const uint32_t ctrl_count = cspan / Fh2CarL4Layout::kAnimCtrlStride;
+  if (out_diag) out_diag->ctrl_count = ctrl_count;
+  float max_deploy = 0.0f;
+  bool any_clip = false;
+  for (uint32_t i = 0u; i < ctrl_count; ++i) {
+    const uint32_t ctrl = cbeg + i * Fh2CarL4Layout::kAnimCtrlStride;
+    const uint32_t sbeg = read_u32(ctrl + Fh2CarL4Layout::kAnimClipsBeginOfs);
+    const uint32_t send = read_u32(ctrl + Fh2CarL4Layout::kAnimClipsEndOfs);
+    if (sbeg == 0u || send <= sbeg) continue;
+    const uint32_t sspan = send - sbeg;
+    if ((sspan % Fh2CarL4Layout::kAnimClipStride) != 0u ||
+        sspan > 16u * Fh2CarL4Layout::kAnimClipStride || !addr_valid(sbeg, sspan)) {
+      continue;
+    }
+    const uint32_t clip_count = sspan / Fh2CarL4Layout::kAnimClipStride;
+    for (uint32_t s = 0u; s < clip_count; ++s) {
+      const uint32_t clip = sbeg + s * Fh2CarL4Layout::kAnimClipStride;
+      const float mn = read_f32(clip + Fh2CarL4Layout::kAnimClipMinOfs);
+      const float mx = read_f32(clip + Fh2CarL4Layout::kAnimClipMaxOfs);
+      const float cur = read_f32(clip + Fh2CarL4Layout::kAnimClipCurOfs);
+      if (std::isfinite(mn) && std::isfinite(mx) && std::isfinite(cur) && (mx - mn) > 1e-3f) {
+        const float dep = std::clamp((cur - mn) / (mx - mn), 0.0f, 1.0f);
+        if (out_diag) {
+          ++out_diag->clip_count;
+          if (!any_clip || dep >= max_deploy) {
+            out_diag->min_val = mn;
+            out_diag->max_val = mx;
+            out_diag->cur_val = cur;
+          }
+        }
+        any_clip = true;
+        max_deploy = std::max(max_deploy, dep);
+      }
+    }
+  }
+  if (!any_clip) return false;
+  if (out_diag) out_diag->max_deploy = max_deploy;
+  out_deploy = max_deploy;
+  return true;
+}
+
+enum class Fh2RaceSteerWheelSource : uint8_t {
+  kZero = 0,
+  kCarField = 1,
+  kPresentationField = 2,
+  kControlFallback = 3,
+};
+
+// Read verified TU2 authoritative damped steering wheel angle in radians:
+//   1. car+15728 + car+15736 (updated by sub_82531280; offset added only when readable & bounded)
+//   2. pres+5212 (written by sub_825365B8 -> CCarPresentation::vt[+184] 0x82F62D98 -> sub_82F60DA0)
+//   3. clamp(steer_in_fallback, -1, 1) * (pi/2) (0x8334ECA4)
+//   4. 0.0f when all sources are missing or non-finite.
+template <typename AddrValidFn, typename ReadF32Fn>
+inline float ReadFh2RaceSteerWheelRad(uint32_t car, uint32_t pres, float steer_in_fallback,
+                                      AddrValidFn&& addr_valid, ReadF32Fn&& read_f32,
+                                      Fh2RaceSteerWheelSource* out_source = nullptr) {
+  if (car != 0u && addr_valid(car + Fh2CarL4Layout::kCarSteerWheelRadOfs, 4u)) {
+    const float ang = read_f32(car + Fh2CarL4Layout::kCarSteerWheelRadOfs);
+    if (std::isfinite(ang) && std::fabs(ang) <= Fh2CarL4Layout::kMaxSteerWheelRad) {
+      float off = 0.0f;
+      if (addr_valid(car + Fh2CarL4Layout::kCarSteerWheelOffsetOfs, 4u)) {
+        const float raw_off = read_f32(car + Fh2CarL4Layout::kCarSteerWheelOffsetOfs);
+        if (std::isfinite(raw_off) &&
+            std::fabs(raw_off) <= Fh2CarL4Layout::kMaxSteerWheelOffsetRad) {
+          off = raw_off;
+        }
+      }
+      const float sum = ang + off;
+      if (std::isfinite(sum) && std::fabs(sum) <= Fh2CarL4Layout::kMaxSteerWheelRad) {
+        if (out_source) *out_source = Fh2RaceSteerWheelSource::kCarField;
+        return sum;
+      }
+    }
+  }
+  if (pres != 0u && addr_valid(pres + Fh2CarL4Layout::kPresSteerWheelRadOfs, 4u)) {
+    const float pv = read_f32(pres + Fh2CarL4Layout::kPresSteerWheelRadOfs);
+    if (std::isfinite(pv) && std::fabs(pv) <= Fh2CarL4Layout::kMaxSteerWheelRad) {
+      if (out_source) *out_source = Fh2RaceSteerWheelSource::kPresentationField;
+      return pv;
+    }
+  }
+  if (std::isfinite(steer_in_fallback)) {
+    if (out_source) *out_source = Fh2RaceSteerWheelSource::kControlFallback;
+    return std::clamp(steer_in_fallback, -1.0f, 1.0f) * 1.57079637f;
+  }
+  if (out_source) *out_source = Fh2RaceSteerWheelSource::kZero;
+  return 0.0f;
 }
 
 }  // namespace lavender_shift::native_renderer::forzatech_bridge

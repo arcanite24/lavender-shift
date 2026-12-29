@@ -29,13 +29,21 @@ struct CoherentCarPose {
   uint8_t exact_chassis_transform = 0u;
   uint8_t valid_vis_hubs = 0u;
   uint8_t has_front_steer = 0u;
-  uint8_t pad = 0u;
+  uint8_t has_telemetry = 0u;
   double position[3]{};
   float rx[3]{1.0f, 0.0f, 0.0f};
   float ry[3]{0.0f, 1.0f, 0.0f};
   float rz[3]{0.0f, 0.0f, 1.0f};
   float velocity[3]{};
   float front_steer_rad = 0.0f;
+  // Coherent sim-step HUD/tachometer telemetry captured at loc_823FDD80 to eliminate
+  // 1-frame speed/RPM/gear lag between chassis motion, Xenos HUD, and Native HUD.
+  float speed_mps = 0.0f;
+  float rpm_rads = 0.0f;
+  float red_rads = 0.0f;
+  float max_rads = 0.0f;
+  uint8_t raw_gear = 0u;
+  uint8_t telemetry_pad[3]{};
   CoherentWheelPose wheels[4]{};
 };
 

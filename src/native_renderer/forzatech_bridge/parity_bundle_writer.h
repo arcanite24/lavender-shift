@@ -5,6 +5,7 @@
 #include <string>
 
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+#include "native_renderer/forzatech_bridge/fh2_world_markers.h"
 #include <shift/forzatech_render_api.h>
 #endif
 
@@ -47,7 +48,9 @@ struct GuestParityBundleInput {
   uint32_t skid_quad_count = 0u;
   uint64_t skid_layout_hash = 0u;
   uint32_t particle_emitter_count = 0u;
+  const ShiftParticleEmitterState* particle_emitters = nullptr;
   uint32_t particle_count = 0u;
+  const ShiftParticleState* particles = nullptr;
   uint64_t particle_layout_hash = 0u;
   uint32_t smashable_body_count = 0u;
   uint32_t hidden_world_object_count = 0u;
@@ -69,7 +72,10 @@ struct GuestParityBundleInput {
   ShiftDrivingHudState hud{};
   ShiftHorizonHudExt horizon_hud_ext{};
   uint32_t hud_blip_count = 0u;
+  const ShiftMinimapBlip* hud_blips = nullptr;
   uint32_t hud_gps_route_count = 0u;
+  uint32_t world_marker_count = 0u;
+  const Fh2WorldMarker* world_markers = nullptr;
   uint8_t wristband_tier = 0u;
 };
 

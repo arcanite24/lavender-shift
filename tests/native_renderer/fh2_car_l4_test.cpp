@@ -418,6 +418,288 @@ void TestAsyncLiveryWorkerNonBlockingAndCancellation() {
   assert(!worker.Enqueue(0x3003u, DummyDesc{1u, 2u}, DummyKey{1u, 2u}));
 }
 
+void TestActiveAeroDeployAndNegativeControls() {
+  constexpr uint32_t kBase = 0x300000u;
+  constexpr uint32_t kSize = 0x4000u;
+  uint8_t mem[kSize]{};
+  auto valid = [&](uint32_t a, size_t n) {
+    return a >= kBase && n > 0u && a + n <= kBase + kSize;
+  };
+  auto wr32 = [&](uint32_t a, uint32_t v) {
+    const uint32_t o = a - kBase;
+    mem[o + 0] = uint8_t(v >> 24);
+    mem[o + 1] = uint8_t(v >> 16);
+    mem[o + 2] = uint8_t(v >> 8);
+    mem[o + 3] = uint8_t(v);
+  };
+  auto wrf32 = [&](uint32_t a, float v) {
+    uint32_t bits = 0u;
+    std::memcpy(&bits, &v, sizeof(bits));
+    wr32(a, bits);
+  };
+  auto rd32 = [&](uint32_t a) {
+    const uint32_t o = a - kBase;
+    return (uint32_t(mem[o + 0]) << 24) | (uint32_t(mem[o + 1]) << 16) |
+           (uint32_t(mem[o + 2]) << 8) | uint32_t(mem[o + 3]);
+  };
+  auto rdf32 = [&](uint32_t a) {
+    const uint32_t bits = rd32(a);
+    float v = 0.0f;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
+  };
+
+  constexpr uint32_t kAnimBase = kBase + 0x3000u;
+  constexpr uint32_t kFakeCar = kAnimBase - Fh2CarL4Layout::kCarAnimBaseOfs;
+  constexpr uint32_t kCtrls = kBase + 0x3100u;
+  constexpr uint32_t kClips = kBase + 0x3200u;
+  auto valid_car = [&](uint32_t a, size_t n) { return valid(a, n); };
+
+  // Positive: 2 controllers, 2nd has 2 clips (0.25 and 0.75) -> max_deploy = 0.75.
+  wr32(kAnimBase + Fh2CarL4Layout::kAnimCtrlsBeginOfs, kCtrls);
+  wr32(kAnimBase + Fh2CarL4Layout::kAnimCtrlsEndOfs,
+       kCtrls + 2u * Fh2CarL4Layout::kAnimCtrlStride);
+  wr32(kCtrls + Fh2CarL4Layout::kAnimCtrlStride + Fh2CarL4Layout::kAnimClipsBeginOfs, kClips);
+  wr32(kCtrls + Fh2CarL4Layout::kAnimCtrlStride + Fh2CarL4Layout::kAnimClipsEndOfs,
+       kClips + 2u * Fh2CarL4Layout::kAnimClipStride);
+  // Clip 0: min=10, max=50, cur=20 -> 0.25
+  wrf32(kClips + 0u, 10.0f);
+  wrf32(kClips + 4u, 50.0f);
+  wrf32(kClips + 12u, 20.0f);
+  // Clip 1: min=0, max=2, cur=1.5 -> 0.75
+  wrf32(kClips + Fh2CarL4Layout::kAnimClipStride + 0u, 0.0f);
+  wrf32(kClips + Fh2CarL4Layout::kAnimClipStride + 4u, 2.0f);
+  wrf32(kClips + Fh2CarL4Layout::kAnimClipStride + 12u, 1.5f);
+
+  float dep = -1.0f;
+  Fh2ActiveAeroDiag diag{};
+  assert(ReadFh2ActiveAeroDeploy(valid_car, rd32, rdf32, kFakeCar, dep, &diag) &&
+         Near(dep, 0.75));
+  assert(diag.ctrl_count == 2u && diag.clip_count == 2u);
+  assert(Near(diag.min_val, 0.0) && Near(diag.max_val, 2.0) && Near(diag.cur_val, 1.5) &&
+         Near(diag.max_deploy, 0.75));
+
+  // Positive: clamps overshoot above max to 1.0 and undershoot below min to 0.0.
+  wrf32(kClips + Fh2CarL4Layout::kAnimClipStride + 12u, 5.0f);
+  assert(ReadFh2ActiveAeroDeploy(valid_car, rd32, rdf32, kFakeCar, dep, &diag) &&
+         Near(dep, 1.0));
+  assert(Near(diag.max_deploy, 1.0) && Near(diag.cur_val, 5.0));
+
+  // NC-AERO-1: NaN clip value ignored; corrupt clip stride fails loudly with out=0.
+  wrf32(kClips + 12u, std::numeric_limits<float>::quiet_NaN());
+  wrf32(kClips + Fh2CarL4Layout::kAnimClipStride + 4u, 0.0f);  // mx <= mn
+  assert(!ReadFh2ActiveAeroDeploy(valid_car, rd32, rdf32, kFakeCar, dep, &diag) && dep == 0.0f);
+  assert(diag.ctrl_count == 0u && diag.clip_count == 0u && diag.max_deploy == 0.0f);
+
+  // NC-AERO-2: corrupt controller stride (% 44 != 0) MUST fail loudly.
+  wr32(kAnimBase + Fh2CarL4Layout::kAnimCtrlsEndOfs, kCtrls + 45u);
+  assert(!ReadFh2ActiveAeroDeploy(valid_car, rd32, rdf32, kFakeCar, dep, &diag) && dep == 0.0f);
+
+  // NC-AERO-3: empty controller vector returns false with deploy=0 (no speed guessing).
+  wr32(kAnimBase + Fh2CarL4Layout::kAnimCtrlsEndOfs, kCtrls);
+  assert(!ReadFh2ActiveAeroDeploy(valid_car, rd32, rdf32, kFakeCar, dep, &diag) && dep == 0.0f);
+}
+
+void TestDiscreteWingDeployAndNegativeControls() {
+  constexpr uint32_t kBase = 0x500000u;
+  constexpr uint32_t kSize = 0x8000u;
+  uint8_t mem[kSize]{};
+  auto valid = [&](uint32_t a, size_t n) {
+    return a >= kBase && n > 0u && a + n <= kBase + kSize;
+  };
+  auto wr32 = [&](uint32_t a, uint32_t v) {
+    const uint32_t o = a - kBase;
+    mem[o + 0] = uint8_t(v >> 24);
+    mem[o + 1] = uint8_t(v >> 16);
+    mem[o + 2] = uint8_t(v >> 8);
+    mem[o + 3] = uint8_t(v);
+  };
+  auto wrf32 = [&](uint32_t a, float v) {
+    uint32_t bits = 0u;
+    std::memcpy(&bits, &v, sizeof(bits));
+    wr32(a, bits);
+  };
+  auto wrf64 = [&](uint32_t a, double v) {
+    uint64_t bits = 0u;
+    std::memcpy(&bits, &v, sizeof(bits));
+    wr32(a, uint32_t(bits >> 32));
+    wr32(a + 4u, uint32_t(bits & 0xFFFFFFFFu));
+  };
+  auto wrstr = [&](uint32_t a, const char* s, uint32_t heap_buf) {
+    const uint32_t len = uint32_t(std::strlen(s));
+    if (len < 16u) {
+      std::memcpy(mem + (a - kBase), s, len);
+      wr32(a + 16u, len);
+      wr32(a + 20u, 15u);
+    } else {
+      std::memcpy(mem + (heap_buf - kBase), s, len);
+      wr32(a, heap_buf);
+      wr32(a + 16u, len);
+      wr32(a + 20u, 31u);
+    }
+  };
+  auto rd32 = [&](uint32_t a) {
+    const uint32_t o = a - kBase;
+    return (uint32_t(mem[o + 0]) << 24) | (uint32_t(mem[o + 1]) << 16) |
+           (uint32_t(mem[o + 2]) << 8) | uint32_t(mem[o + 3]);
+  };
+  auto rd8 = [&](uint32_t a) { return mem[a - kBase]; };
+  auto rdf32 = [&](uint32_t a) {
+    const uint32_t bits = rd32(a);
+    float v = 0.0f;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
+  };
+  auto rdbytes = [&](uint32_t a, void* dst, size_t n) {
+    if (!valid(a, n)) return false;
+    std::memcpy(dst, mem + (a - kBase), n);
+    return true;
+  };
+
+  constexpr uint32_t kAnimBase = kBase + 0x4000u;
+  constexpr uint32_t kCar = kAnimBase - Fh2CarL4Layout::kCarAnimBaseOfs;
+  constexpr uint32_t kEnts = kBase + 0x4100u;
+  constexpr uint32_t kStateOff = kBase + 0x4400u;
+  constexpr uint32_t kStateDf1 = kBase + 0x4480u;
+  constexpr uint32_t kTrig = kBase + 0x4500u;
+  constexpr uint32_t kHeapStr = kBase + 0x4700u;
+
+  wrstr(kStateOff, "Off", 0u);
+  wrstr(kStateDf1, "DownforceOne", 0u);
+  wr32(kAnimBase + Fh2CarL4Layout::kAnimDiscBeginOfs, kEnts);
+  wr32(kAnimBase + Fh2CarL4Layout::kAnimDiscEndOfs,
+       kEnts + 2u * Fh2CarL4Layout::kAnimDiscStride);
+
+  // Entry 0: headlight Open (MUST be ignored — NC-WING-1).
+  const uint32_t e0 = kEnts;
+  wrstr(e0 + Fh2CarL4Layout::kAnimDiscPartNameOfs, "headlight", 0u);
+  wr32(e0 + Fh2CarL4Layout::kAnimDiscCurStatePtrOfs, kStateDf1);
+  mem[e0 + Fh2CarL4Layout::kAnimDiscPlayingOfs - kBase] = 0u;
+
+  // Entry 1: RearWing Off (idle) -> deploy=0.0.
+  const uint32_t e1 = kEnts + Fh2CarL4Layout::kAnimDiscStride;
+  wrstr(e1 + Fh2CarL4Layout::kAnimDiscPartNameOfs, "RearWing", 0u);
+  wr32(e1 + Fh2CarL4Layout::kAnimDiscCurStatePtrOfs, kStateOff);
+  mem[e1 + Fh2CarL4Layout::kAnimDiscPlayingOfs - kBase] = 0u;
+
+  float dep = -1.0f;
+  Fh2ActiveAeroDiag diag{};
+  assert(ReadFh2DiscreteWingDeploy(valid, rd32, rd8, rdf32, rdbytes, kCar, dep, &diag));
+  assert(Near(dep, 0.0) && diag.disc_count == 2u && diag.disc_wing_found == 1u);
+
+  // Positive: RearWing transitioning Off -> DownforceOne at t=0.4s / 1.0s -> 0.4.
+  wrstr(kTrig + Fh2CarL4Layout::kAnimTrigTargetOfs, "DownforceOne", kHeapStr);
+  wrf32(kTrig + Fh2CarL4Layout::kAnimTrigDurationOfs, 1.0f);
+  wr32(e1 + Fh2CarL4Layout::kAnimDiscCurTrigPtrOfs, kTrig);
+  wrf64(e1 + Fh2CarL4Layout::kAnimDiscCurTimeOfs, 0.4);
+  mem[e1 + Fh2CarL4Layout::kAnimDiscPlayingOfs - kBase] = 1u;
+  assert(ReadFh2DiscreteWingDeploy(valid, rd32, rd8, rdf32, rdbytes, kCar, dep, &diag));
+  assert(Near(dep, 0.4) && diag.disc_playing == 1u);
+
+  // Positive: RearWing settled in DownforceOne (idle) -> 1.0.
+  wr32(e1 + Fh2CarL4Layout::kAnimDiscCurStatePtrOfs, kStateDf1);
+  mem[e1 + Fh2CarL4Layout::kAnimDiscPlayingOfs - kBase] = 0u;
+  assert(ReadFh2DiscreteWingDeploy(valid, rd32, rd8, rdf32, rdbytes, kCar, dep, &diag));
+  assert(Near(dep, 1.0));
+
+  // Positive: RearWing transitioning DownforceOne -> Off at t=0.75s / 1.0s -> 0.25.
+  wrstr(kTrig + Fh2CarL4Layout::kAnimTrigTargetOfs, "Off", 0u);
+  wrf64(e1 + Fh2CarL4Layout::kAnimDiscCurTimeOfs, 0.75);
+  mem[e1 + Fh2CarL4Layout::kAnimDiscPlayingOfs - kBase] = 1u;
+  assert(ReadFh2DiscreteWingDeploy(valid, rd32, rd8, rdf32, rdbytes, kCar, dep, &diag));
+  assert(Near(dep, 0.25));
+
+  // NC-WING-2: EngineVent & headlight only (no RearWing) -> returns false, deploy=0.
+  wrstr(e1 + Fh2CarL4Layout::kAnimDiscPartNameOfs, "EngineVent", 0u);
+  assert(!ReadFh2DiscreteWingDeploy(valid, rd32, rd8, rdf32, rdbytes, kCar, dep, &diag) &&
+         dep == 0.0f);
+
+  // NC-WING-3: corrupt playing flag (> 1) MUST be ignored loudly.
+  wrstr(e1 + Fh2CarL4Layout::kAnimDiscPartNameOfs, "RearLowerWing", 0u);
+  mem[e1 + Fh2CarL4Layout::kAnimDiscPlayingOfs - kBase] = 7u;
+  assert(!ReadFh2DiscreteWingDeploy(valid, rd32, rd8, rdf32, rdbytes, kCar, dep, &diag) &&
+         dep == 0.0f);
+
+  // NC-WING-4: corrupt vector stride (% 96 != 0) MUST fail loudly.
+  wr32(kAnimBase + Fh2CarL4Layout::kAnimDiscEndOfs, kEnts + 97u);
+  assert(!ReadFh2DiscreteWingDeploy(valid, rd32, rd8, rdf32, rdbytes, kCar, dep, &diag) &&
+         dep == 0.0f);
+}
+
+void TestRaceSteerWheelRadAndNegativeControls() {
+  constexpr uint32_t kBase = 0x400000u;
+  constexpr uint32_t kSize = 0x8000u;
+  uint8_t mem[kSize]{};
+  auto valid = [&](uint32_t a, size_t n) {
+    return a >= kBase && n > 0u && a + n <= kBase + kSize;
+  };
+  auto wrf32 = [&](uint32_t a, float v) {
+    uint32_t bits = 0u;
+    std::memcpy(&bits, &v, sizeof(bits));
+    const uint32_t o = a - kBase;
+    mem[o + 0] = uint8_t(bits >> 24);
+    mem[o + 1] = uint8_t(bits >> 16);
+    mem[o + 2] = uint8_t(bits >> 8);
+    mem[o + 3] = uint8_t(bits);
+  };
+  auto rdf32 = [&](uint32_t a) {
+    const uint32_t o = a - kBase;
+    const uint32_t bits = (uint32_t(mem[o + 0]) << 24) | (uint32_t(mem[o + 1]) << 16) |
+                          (uint32_t(mem[o + 2]) << 8) | uint32_t(mem[o + 3]);
+    float v = 0.0f;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
+  };
+
+  constexpr uint32_t kCar = kBase + 0x100u;
+  constexpr uint32_t kPres = kBase + 0x5000u;
+  Fh2RaceSteerWheelSource src = Fh2RaceSteerWheelSource::kZero;
+
+  // Positive: kCarField with zero offset returns car+15728 directly.
+  wrf32(kCar + Fh2CarL4Layout::kCarSteerWheelRadOfs, -0.85f);
+  wrf32(kCar + Fh2CarL4Layout::kCarSteerWheelOffsetOfs, 0.0f);
+  wrf32(kPres + Fh2CarL4Layout::kPresSteerWheelRadOfs, 0.33f);
+  assert(Near(ReadFh2RaceSteerWheelRad(kCar, kPres, 0.5f, valid, rdf32, &src), -0.85));
+  assert(src == Fh2RaceSteerWheelSource::kCarField);
+
+  // Positive: kCarField sums car+15728 + car+15736.
+  wrf32(kCar + Fh2CarL4Layout::kCarSteerWheelOffsetOfs, 0.15f);
+  assert(Near(ReadFh2RaceSteerWheelRad(kCar, kPres, 0.5f, valid, rdf32, &src), -0.70));
+  assert(src == Fh2RaceSteerWheelSource::kCarField);
+
+  // Negative control: NaN or out-of-range offset is ignored, angle preserved.
+  wrf32(kCar + Fh2CarL4Layout::kCarSteerWheelOffsetOfs, std::numeric_limits<float>::quiet_NaN());
+  assert(Near(ReadFh2RaceSteerWheelRad(kCar, kPres, 0.5f, valid, rdf32, &src), -0.85));
+  assert(src == Fh2RaceSteerWheelSource::kCarField);
+  wrf32(kCar + Fh2CarL4Layout::kCarSteerWheelOffsetOfs, 4.0f);
+  assert(Near(ReadFh2RaceSteerWheelRad(kCar, kPres, 0.5f, valid, rdf32, &src), -0.85));
+  assert(src == Fh2RaceSteerWheelSource::kCarField);
+
+  // Negative control: corrupt car+15728 (NaN / +-10.0 rad) falls back to pres+5212.
+  wrf32(kCar + Fh2CarL4Layout::kCarSteerWheelRadOfs, std::numeric_limits<float>::quiet_NaN());
+  assert(Near(ReadFh2RaceSteerWheelRad(kCar, kPres, 0.5f, valid, rdf32, &src), 0.33));
+  assert(src == Fh2RaceSteerWheelSource::kPresentationField);
+  wrf32(kCar + Fh2CarL4Layout::kCarSteerWheelRadOfs, 10.0f);
+  assert(Near(ReadFh2RaceSteerWheelRad(kCar, kPres, 0.5f, valid, rdf32, &src), 0.33));
+  assert(src == Fh2RaceSteerWheelSource::kPresentationField);
+  wrf32(kCar + Fh2CarL4Layout::kCarSteerWheelRadOfs, -10.0f);
+  assert(Near(ReadFh2RaceSteerWheelRad(kCar, kPres, 0.5f, valid, rdf32, &src), 0.33));
+  assert(src == Fh2RaceSteerWheelSource::kPresentationField);
+
+  // Fallback: corrupt pres+5212 falls back to clamped steer_in * pi/2.
+  wrf32(kPres + Fh2CarL4Layout::kPresSteerWheelRadOfs, -10.0f);
+  assert(Near(ReadFh2RaceSteerWheelRad(kCar, kPres, 0.5f, valid, rdf32, &src), 0.78539818));
+  assert(src == Fh2RaceSteerWheelSource::kControlFallback);
+  assert(Near(ReadFh2RaceSteerWheelRad(0u, 0u, -2.0f, valid, rdf32, &src), -1.57079637));
+  assert(src == Fh2RaceSteerWheelSource::kControlFallback);
+
+  // Negative control: steer_in = NaN with no valid guest fields returns 0.0 (kZero).
+  assert(Near(ReadFh2RaceSteerWheelRad(0u, 0u, std::numeric_limits<float>::quiet_NaN(), valid,
+                                       rdf32, &src),
+              0.0));
+  assert(src == Fh2RaceSteerWheelSource::kZero);
+}
+
 }  // namespace
 
 int main() {
@@ -430,6 +712,9 @@ int main() {
   TestPrimeSpawnGatingAndNegativeControls();
   TestGuestBackfireAndCameraNearPlane();
   TestAsyncLiveryWorkerNonBlockingAndCancellation();
+  TestActiveAeroDeployAndNegativeControls();
+  TestDiscreteWingDeployAndNegativeControls();
+  TestRaceSteerWheelRadAndNegativeControls();
   std::cout << "fh2_car_l4_tests: all positive + negative control assertions passed.\n";
   return 0;
 }

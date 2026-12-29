@@ -26,14 +26,25 @@ inline bool ShouldAllowNativeValid3d(bool has_player, bool load_game_ready, bool
 inline bool ShouldDrawNativeHud(uint32_t compare_mode, bool dual_capture_active,
                                 uint32_t bypass_stage, bool full_bypass_active,
                                 bool holding_stage4_exit, bool pure_driving_stage4,
-                                bool req_has_hud, bool hud_enabled) {
+                                bool req_has_hud, bool hud_enabled,
+                                bool ui4_native_stream_active = false) {
   if (!hud_enabled) return false;
+  if (ui4_native_stream_active && compare_mode == 0u) return false;
   if (compare_mode == 4u || compare_mode == 5u) return true;
   if (dual_capture_active && compare_mode == 3u && bypass_stage >= 4u && pure_driving_stage4) {
     return true;
   }
   return compare_mode == 0u && (full_bypass_active || holding_stage4_exit) &&
          pure_driving_stage4 && !req_has_hud;
+}
+
+// Pure Xenos HUD composite suppression policy: prevents stale/pre-elide Xenos
+// HUD resolve textures from double-drawing over Native ShiftFixedFuncUiExecutor
+// when lavender_ui4_native_elide is active in normal native playback (compare=0),
+// while preserving compare=5 lockstep oracle compositing.
+inline bool ShouldSkipXenosHudComposite(bool host_ui_open, uint32_t compare_mode,
+                                        bool ui4_native_elide_active) {
+  return host_ui_open || (compare_mode == 0u && ui4_native_elide_active);
 }
 
 // Pure FMV-ownership termination policy preventing fullscreen splash/intro FMVs

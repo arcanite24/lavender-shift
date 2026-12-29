@@ -444,6 +444,7 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
       "    \"pvs_route_tag_count\": %u,\n"
       "    \"raceline_vertex_count\": %u,\n"
       "    \"raceline_total_nodes\": %u,\n"
+      "    \"world_marker_count\": %u,\n"
       "    \"cars\": [",
       in.car_count, in.animated_object_count, in.animated_object_count, in.anim_bone_count,
       in.crowd_spectator_count, in.crowd_spectator_count,
@@ -454,7 +455,7 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
       in.hidden_world_object_count, in.hidden_world_oid_count,
       static_cast<unsigned long long>(in.hidden_world_oids_hash), in.pvs_oid_total,
       in.pvs_visible_count, in.pvs_route_tag_count, in.raceline_vertex_count,
-      in.raceline_total_nodes);
+      in.raceline_total_nodes, in.world_marker_count);
   js += b;
   if (in.cars) {
     for (uint32_t i = 0; i < in.car_count; ++i) {
@@ -513,6 +514,58 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
       js += "}";
     }
   }
+  js += "\n    ],\n    \"particle_emitters\": [";
+  if (in.particle_emitters && in.particle_emitter_count > 0u) {
+    const uint32_t elim = std::min<uint32_t>(in.particle_emitter_count, 64u);
+    for (uint32_t i = 0u; i < elim; ++i) {
+      if (i) js += ",";
+      const auto& em = in.particle_emitters[i];
+      double pos[3] = {double(em.world_mat[12]), double(em.world_mat[13]), double(em.world_mat[14])};
+      if ((em.flags & SHIFT_PARTICLE_EMITTER_LOCAL_SPACE) == 0u && in.particles &&
+          em.particle_count > 0u && em.first_particle < in.particle_count) {
+        const uint32_t pcount =
+            std::min<uint32_t>(em.particle_count, in.particle_count - em.first_particle);
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        for (uint32_t k = 0u; k < pcount; ++k) {
+          const auto& pt = in.particles[em.first_particle + k];
+          sx += pt.pos[0];
+          sy += pt.pos[1];
+          sz += pt.pos[2];
+        }
+        if (pcount > 0u) {
+          pos[0] = sx / double(pcount);
+          pos[1] = sy / double(pcount);
+          pos[2] = sz / double(pcount);
+        }
+      }
+      js += "\n      {\"effect_name\": ";
+      AppendEscapedJsonString(js, em.effect_name);
+      js += ", \"particle_count\": " + std::to_string(em.particle_count) +
+            ", \"local_space\": " +
+            ((em.flags & SHIFT_PARTICLE_EMITTER_LOCAL_SPACE) ? "true" : "false") + ", \"pos\": ";
+      AppendDoubleArray(js, pos, 3);
+      js += "}";
+    }
+  }
+  js += "\n    ],\n    \"world_markers\": [";
+  if (in.world_markers && in.world_marker_count > 0u) {
+    const uint32_t wm_lim = std::min<uint32_t>(in.world_marker_count, 64u);
+    for (uint32_t i = 0u; i < wm_lim; ++i) {
+      if (i) js += ",";
+      const auto& wm = in.world_markers[i];
+      char wmb[256];
+      std::snprintf(
+          wmb, sizeof(wmb),
+          "\n      {\"kind\": %u, \"poi_icon_id\": %u, \"color_rgba\": %u, "
+          "\"stem_height_m\": %.2f, \"state\": %u, \"is_active\": %s, \"is_completed\": %s, "
+          "\"vtable\": \"0x%08X\", \"pos\": ",
+          unsigned(wm.marker_kind), unsigned(wm.poi_icon_id), wm.color_rgba, wm.stem_height_m,
+          wm.state, wm.is_active ? "true" : "false", wm.is_completed ? "true" : "false", wm.vtable);
+      js += wmb;
+      AppendDoubleArray(js, wm.world_pos, 3);
+      js += "}";
+    }
+  }
   js += "\n    ],\n    \"hidden_world_oids_sample\": [";
   if (in.hidden_world_oids && in.hidden_world_oid_count > 0u) {
     const uint32_t lim = std::min<uint32_t>(in.hidden_world_oid_count, 256u);
@@ -552,6 +605,29 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
   AppendEscapedJsonString(js, in.horizon_hud_ext.road_trip_dest);
   js += ",\n    \"satnav_prompt\": ";
   AppendEscapedJsonString(js, in.horizon_hud_ext.satnav_prompt);
+  auto append_ai_blips = [&]() {
+    js += "[";
+    if (in.hud_blips && in.hud_blip_count > 0u) {
+      uint32_t emitted = 0u;
+      for (uint32_t i = 0u; i < in.hud_blip_count && emitted < 32u; ++i) {
+        const auto& bl = in.hud_blips[i];
+        if (bl.kind > 2u) continue;  // 0=traffic/AI, 1=race opponent, 2=race leader
+        if (emitted++) js += ",";
+        js += "\n      {\"kind\": " + std::to_string(unsigned(bl.kind)) + ", \"world_x\": ";
+        AppendFloatVal(js, bl.world_x);
+        js += ", \"world_z\": ";
+        AppendFloatVal(js, bl.world_z);
+        js += ", \"label\": ";
+        AppendEscapedJsonString(js, bl.label);
+        js += "}";
+      }
+    }
+    js += "\n    ]";
+  };
+  js += ",\n    \"minimap_ai_blips\": ";
+  append_ai_blips();
+  js += ",\n    \"ai_blips\": ";
+  append_ai_blips();
   js += "\n  }\n}\n";
 
   bool ok = true;

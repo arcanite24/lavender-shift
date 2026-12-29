@@ -6,6 +6,7 @@
 using lavender_shift::native_renderer::forzatech_bridge::ShouldAllowNativeValid3d;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldCloseNativeFmv;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldDrawNativeHud;
+using lavender_shift::native_renderer::forzatech_bridge::ShouldSkipXenosHudComposite;
 
 namespace {
 
@@ -65,6 +66,17 @@ void TestNativeHudPolicyAndNegativeControls() {
   assert(!ShouldDrawNativeHud(5u, false, 4u, false, false, true, true, false));
   // Negative control: Stage 4 driving when Xenos already provided HUD suppresses double-draw.
   assert(!ShouldDrawNativeHud(0u, false, 4u, true, false, true, true, true));
+  // Wave P2-5: active native UI4 stream suppresses legacy ForzaTechHud in compare=0 playback,
+  // while keeping compare=5 lockstep oracle intact.
+  assert(!ShouldDrawNativeHud(0u, false, 4u, true, false, true, false, true, true));
+  assert(ShouldDrawNativeHud(5u, false, 4u, false, false, false, true, true, true));
+
+  // Wave P2-5: skip stale Xenos HUD composite when lavender_ui4_native_elide=true in compare=0,
+  // negative control: NEVER skip when compare=5 oracle or elide=false (and !host_ui_open).
+  assert(ShouldSkipXenosHudComposite(false, 0u, true));
+  assert(ShouldSkipXenosHudComposite(true, 5u, false));
+  assert(!ShouldSkipXenosHudComposite(false, 0u, false));
+  assert(!ShouldSkipXenosHudComposite(false, 5u, true));
 }
 
 void TestNativeFmvClosePolicyAndNegativeControls() {

@@ -3,14 +3,17 @@
 #include "native_renderer/forzatech_bridge/async_livery_worker.h"
 #include "native_renderer/forzatech_bridge/bridge_view_policy.h"
 #include "native_renderer/forzatech_bridge/coherent_pose_snapshot.h"
+#include "native_renderer/forzatech_bridge/fh2_world_markers.h"
 #include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
 #include "native_renderer/forzatech_bridge/readable_page_cache.h"
+#include "native_renderer/forzatech_bridge/ui4_stream_latch.h"
 
 #include "audio_mix.h"
 #include "diagnostics.h"
 #include "diagnostics/frame_profiler.h"
 #include "fh2_render_test.h"
 #include "guest_native/guest_native.h"
+#include "native_audio/fh2_audio_l7.h"
 #include "native_audio/forzatech_audio_bridge.h"
 #include "render_settings.h"
 
@@ -29,6 +32,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -49,8 +53,8 @@ bool xeXamIsUIActive();
 
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
 #include <shift/forzatech_render_api.h>
-static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 26u,
-              "lavender-shift native render bridge requires ForzaTech Render ABI v26+");
+static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 28u,
+              "lavender-shift native render bridge requires ForzaTech Render ABI v28+");
 #include "native_audio/fh2_audio_l7.h"
 #include "native_renderer/forzatech_bridge/fh2_auth_lighting.h"
 #include "native_renderer/forzatech_bridge/fh2_car_l4.h"
@@ -58,6 +62,7 @@ static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 26u,
 #include "native_renderer/forzatech_bridge/fh2_l8_promotion.h"
 #include "native_renderer/forzatech_bridge/fh2_vfx_l5.h"
 #include "native_renderer/forzatech_bridge/fh2_world_oids.h"
+#include "native_renderer/ui4_bridge/ui4_passive_hooks.h"
 #include <vulkan/vulkan.h>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -293,12 +298,15 @@ struct RenderApi {
   decltype(&shift_render_trigger_world_vfx) trigger_world_vfx = nullptr;
   decltype(&shift_render_record_frame) record_frame = nullptr;
   decltype(&shift_render_record_hud_overlay) record_hud_overlay = nullptr;
+  decltype(&shift_render_submit_ui4_stream) submit_ui4_stream = nullptr;
   decltype(&shift_render_set_quality) set_quality = nullptr;
   decltype(&shift_render_set_graphics) set_graphics = nullptr;
   decltype(&shift_render_trim_caches) trim_caches = nullptr;
   decltype(&shift_render_get_debug_stats) get_debug_stats = nullptr;
   decltype(&shift_render_get_parity_summary) get_parity_summary = nullptr;
   decltype(&shift_render_dump_frame_manifest) dump_frame_manifest = nullptr;
+  decltype(&shift_render_set_session_recording) set_session_recording = nullptr;
+  decltype(&shift_render_drain_missing_events) drain_missing_events = nullptr;
   decltype(&shift_fmv_open_file) fmv_open_file = nullptr;
   decltype(&shift_fmv_open_vfs) fmv_open_vfs = nullptr;
   decltype(&shift_fmv_close) fmv_close = nullptr;
@@ -390,6 +398,8 @@ struct RenderApi {
     record_frame = reinterpret_cast<decltype(record_frame)>(sym("shift_render_record_frame"));
     record_hud_overlay =
         reinterpret_cast<decltype(record_hud_overlay)>(sym("shift_render_record_hud_overlay"));
+    submit_ui4_stream =
+        reinterpret_cast<decltype(submit_ui4_stream)>(sym("shift_render_submit_ui4_stream"));
     set_quality = reinterpret_cast<decltype(set_quality)>(sym("shift_render_set_quality"));
     set_graphics = reinterpret_cast<decltype(set_graphics)>(sym("shift_render_set_graphics"));
     trim_caches = reinterpret_cast<decltype(trim_caches)>(sym("shift_render_trim_caches"));
@@ -399,6 +409,10 @@ struct RenderApi {
         reinterpret_cast<decltype(get_parity_summary)>(sym("shift_render_get_parity_summary"));
     dump_frame_manifest =
         reinterpret_cast<decltype(dump_frame_manifest)>(sym("shift_render_dump_frame_manifest"));
+    set_session_recording = reinterpret_cast<decltype(set_session_recording)>(
+        sym("shift_render_set_session_recording"));
+    drain_missing_events =
+        reinterpret_cast<decltype(drain_missing_events)>(sym("shift_render_drain_missing_events"));
     fmv_open_file = reinterpret_cast<decltype(fmv_open_file)>(sym("shift_fmv_open_file"));
     fmv_open_vfs = reinterpret_cast<decltype(fmv_open_vfs)>(sym("shift_fmv_open_vfs"));
     fmv_close = reinterpret_cast<decltype(fmv_close)>(sym("shift_fmv_close"));
@@ -433,8 +447,11 @@ struct RenderApi {
     trigger_world_vfx = nullptr;
     record_frame = nullptr;
     record_hud_overlay = nullptr;
+    submit_ui4_stream = nullptr;
     get_parity_summary = nullptr;
     dump_frame_manifest = nullptr;
+    set_session_recording = nullptr;
+    drain_missing_events = nullptr;
     fmv_open_vfs = nullptr;
   }
 };
@@ -562,6 +579,7 @@ struct SceneSnapshot {
   ShiftHudLeaderboardRow hud_leaderboard[kMaxCars]{};
   uint32_t hud_gps_route_count = 0;
   ShiftHudRoutePoint hud_gps_route[kMaxGpsRoute]{};
+  std::vector<Fh2WorldMarker> world_markers;
   ShiftAuthLightingState auth_lighting{};
   float auth_c216[4]{};
   float auth_c222[4]{};
@@ -1127,11 +1145,14 @@ Fh2HudInterfaceProbeResult ProbeFh2HudInterfaceStatuses(rex::memory::Memory* mem
 }
 
 // Probe FH2 TU2 CActivityComponent (0x834467AC -> +36/+40) strictly by RTTI vtable
-// for minimap POIs and Road Trip destination strings (ZERO substring classifiers!).
+// for minimap POIs, 3D world event markers (Sumo_Marker*.fxobj), and Road Trip destination
+// strings (ZERO substring classifiers!).
 void ProbeFh2ActivitiesAndRoadTrip(rex::memory::Memory* mem, const double player_pos[3],
                                    bool in_race, ShiftDrivingHudState& hud,
                                    ShiftHorizonHudExt& ext, ShiftMinimapBlip* out_blips,
-                                   uint32_t& blip_count, uint32_t max_blips) {
+                                   uint32_t& blip_count, uint32_t max_blips,
+                                   std::vector<Fh2WorldMarker>* out_world_markers) {
+  if (out_world_markers) out_world_markers->clear();
   const uint32_t mgr =
       ResolveGameComponent(mem, Fh2HudL6Layout::kActivityMgrIdxGlobal, 64u);
   if (!mgr) return;
@@ -1164,11 +1185,33 @@ void ProbeFh2ActivitiesAndRoadTrip(rex::memory::Memory* mem, const double player
     uint32_t poi_col = 0u;
     bool skip_prompt = false;
     if (!ClassifyFh2ActivityVtable(vt, poi_icon, poi_col, skip_prompt)) continue;
-    const float tx = ReadBeF32(mem, act + 112u);
-    const float ty = ReadBeF32(mem, act + 116u);
-    const float tz = ReadBeF32(mem, act + 120u);
+    const float raw_pos[3] = {
+        ReadBeF32(mem, act + Fh2WorldMarkerLayout::kActivityPosXOfs),
+        ReadBeF32(mem, act + Fh2WorldMarkerLayout::kActivityPosYOfs),
+        ReadBeF32(mem, act + Fh2WorldMarkerLayout::kActivityPosZOfs),
+    };
+    const float tx = raw_pos[0];
+    const float ty = raw_pos[1];
+    const float tz = raw_pos[2];
     if (!std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz)) continue;
     if (std::fabs(tx) < 1e-2f && std::fabs(tz) < 1e-2f) continue;
+    const uint8_t act_visible = ReadU8(mem, act + Fh2WorldMarkerLayout::kActivityVisibleOfs);
+    const uint8_t act_active = ReadU8(mem, act + Fh2WorldMarkerLayout::kActivityActiveOfs);
+    const uint32_t act_state = ReadBeU32(mem, act + Fh2WorldMarkerLayout::kActivityStateOfs);
+    const uint32_t marker_obj =
+        ReadGuestPtr(mem, act + Fh2WorldMarkerLayout::kActivityMarkerObjOfs, 48u);
+    const uint8_t marker_vis =
+        marker_obj ? ReadU8(mem, marker_obj + Fh2WorldMarkerLayout::kMarkerObjVisibleOfs) : 1u;
+    const uint8_t marker_done =
+        marker_obj ? ReadU8(mem, marker_obj + Fh2WorldMarkerLayout::kMarkerObjCompletedOfs) : 0u;
+    if (out_world_markers && out_world_markers->size() < 64u) {
+      Fh2WorldMarker wm{};
+      if (DecodeFh2WorldMarker(vt, raw_pos, act_visible, act_active, act_state,
+                               marker_obj != 0u, marker_vis, marker_done, player_pos,
+                               Fh2WorldMarkerLayout::kDefaultMaxDistMeters, wm)) {
+        out_world_markers->push_back(wm);
+      }
+    }
     const double dx = double(tx) - player_pos[0];
     const double dz = double(tz) - player_pos[2];
     const double d2 = dx * dx + dz * dz;
@@ -1181,6 +1224,7 @@ void ProbeFh2ActivitiesAndRoadTrip(rex::memory::Memory* mem, const double player
       pb.kind = 3u;
       pb.poi_icon_id = poi_icon;
       pb.color_rgba = poi_col;
+      pb.is_completed = (marker_obj && marker_done != 0u) ? 1u : 0u;
     }
     // Anchor prompt world position when CHudStatusActivationPrompt is live nearby.
     if (!skip_prompt && hud.prompt_title[0] != '\0' && hud.prompt_has_world_pos == 0u &&
@@ -1344,6 +1388,38 @@ bool ReadGuestCarHeadlights(rex::memory::Memory* mem, uint32_t car, bool fallbac
   const uint8_t on_flag = ReadU8(mem, car + Fh2CarL4Layout::kCarHeadlightsOnOfs);
   bool headlights_on = fallback;
   return DecodeFh2GuestHeadlights(on_flag, suppressed, headlights_on) ? headlights_on : fallback;
+}
+
+float ReadGuestActiveAeroDeploy(rex::memory::Memory* mem, uint32_t car,
+                                Fh2ActiveAeroDiag* out_diag = nullptr) {
+  if (!mem || !car) return 0.0f;
+  float cont_deploy = 0.0f;
+  float disc_deploy = 0.0f;
+  auto valid = [mem](uint32_t addr, size_t n) { return GuestReadable(mem, addr, n); };
+  auto rd32 = [mem](uint32_t addr) { return ReadBeU32(mem, addr); };
+  auto rd8 = [mem](uint32_t addr) { return ReadU8(mem, addr); };
+  auto rdf32 = [mem](uint32_t addr) { return ReadBeF32(mem, addr); };
+  auto rdbytes = [mem](uint32_t addr, void* dst, size_t n) {
+    if (!GuestReadable(mem, addr, n)) return false;
+    std::memcpy(dst, mem->TranslateVirtual(addr), n);
+    return true;
+  };
+  const bool has_cont =
+      ReadFh2ActiveAeroDeploy(valid, rd32, rdf32, car, cont_deploy, out_diag);
+  const bool has_disc = ReadFh2DiscreteWingDeploy(valid, rd32, rd8, rdf32, rdbytes, car,
+                                                  disc_deploy, out_diag);
+  const float best = std::max(has_cont ? cont_deploy : 0.0f, has_disc ? disc_deploy : 0.0f);
+  if (out_diag) out_diag->max_deploy = best;
+  return (has_cont || has_disc) ? best : 0.0f;
+}
+
+float ReadGuestRaceSteerWheelRad(rex::memory::Memory* mem, uint32_t car, uint32_t pres,
+                                 float steer_in_fallback,
+                                 Fh2RaceSteerWheelSource* out_source = nullptr) {
+  if (!mem) return 0.0f;
+  auto valid = [mem](uint32_t addr, size_t n) { return GuestReadable(mem, addr, n); };
+  auto rdf32 = [mem](uint32_t addr) { return ReadBeF32(mem, addr); };
+  return ReadFh2RaceSteerWheelRad(car, pres, steer_in_fallback, valid, rdf32, out_source);
 }
 
 // Read live verified TU2 CCarPresentation exhaust backfire state (sub_8247ACB0 / sub_82F64DC0):
@@ -2569,7 +2645,12 @@ void ProbeWorldAnimatedScenes(rex::memory::Memory* mem, double focus_x, double f
       char stem[96]{};
       if (dep_arr && dep_idx < 256u) {
         const uint32_t dep_pgeo = ReadGuestPtr(mem, dep_arr + dep_idx * 4u, 128u);
-        if (dep_pgeo) ReadPgeoStemFromRuntimeObj(mem, dep_pgeo, stem, sizeof(stem));
+        if (dep_pgeo) {
+          // Mark kind-4 dependency pgeo as owned by this kind-5 scene so emit_kind4_object
+          // never re-emits it a second time with m_ident at world origin [0, 0, 0].
+          (void)mark_seen(dep_pgeo);
+          ReadPgeoStemFromRuntimeObj(mem, dep_pgeo, stem, sizeof(stem));
+        }
       }
       if (stem[0] == '\0') ReadPgeoStemFromRuntimeObj(mem, scene, stem, sizeof(stem));
       if (stem[0] == '\0') continue;
@@ -2599,7 +2680,10 @@ void ProbeWorldAnimatedScenes(rex::memory::Memory* mem, double focus_x, double f
       char stem[96]{};
       if (dep_arr && dep_idx < 256u) {
         const uint32_t dep_pgeo = ReadGuestPtr(mem, dep_arr + dep_idx * 4u, 128u);
-        if (dep_pgeo) ReadPgeoStemFromRuntimeObj(mem, dep_pgeo, stem, sizeof(stem));
+        if (dep_pgeo) {
+          (void)mark_seen(dep_pgeo);
+          ReadPgeoStemFromRuntimeObj(mem, dep_pgeo, stem, sizeof(stem));
+        }
       }
       if (stem[0] == '\0') continue;
       (void)EmitRuntimeAnimSceneMeshes(mem, rt_obj, m_scene, stem, out.real_time_sec, out);
@@ -2623,9 +2707,24 @@ void ProbeWorldAnimatedScenes(rex::memory::Memory* mem, double focus_x, double f
     if (!ReadPgeoStemFromRuntimeObj(mem, obj_pgeo, stem, sizeof(stem))) return;
     const uint32_t rt_obj = ReadGuestPtr(mem, obj_pgeo + Fh2VfxL5Layout::kKind4RtObjOfs, 112u);
     if (!rt_obj) return;
+    const size_t before_n = out.animated_objects.size();
     float m_ident[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                          0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
     (void)EmitRuntimeAnimSceneMeshes(mem, rt_obj, m_ident, stem, out.real_time_sec, out);
+    // Reject unplaced kind-4 template sub-meshes whose local transforms evaluate near [0,0,0]
+    // far outside the active world focus radius.
+    if (out.animated_objects.size() > before_n) {
+      size_t write_idx = before_n;
+      for (size_t k = before_n; k < out.animated_objects.size(); ++k) {
+        const double dx = out.animated_objects[k].pos[0] - focus_x;
+        const double dz = out.animated_objects[k].pos[2] - focus_z;
+        if (dx * dx + dz * dz <= kMaxDist2) {
+          if (write_idx != k) out.animated_objects[write_idx] = out.animated_objects[k];
+          ++write_idx;
+        }
+      }
+      out.animated_objects.resize(write_idx);
+    }
   };
 
   uint32_t vnode = ReadGuestPtr(mem, view_head + Fh2VfxL5Layout::kViewNodeNextOfs, 20u);
@@ -3146,10 +3245,17 @@ class BridgeState {
     // so we never lock priming onto pre-load stale coordinates before save/script placement settles.
     if (g_renderer_ready.load(std::memory_order_acquire)) {
       if (snap.car_count > 0u && !prime_running_.load(std::memory_order_acquire)) {
-        const int32_t cid = snap.cars[0].car_id;
-        const char* mname = snap.cars[0].media_name[0] ? snap.cars[0].media_name : nullptr;
-        if (cid > 0 && prewarmed_car_id_.load(std::memory_order_relaxed) != cid) {
-          PrewarmPlayerCar(cid, mname, snap.cars[0].stable_id);
+        // Always prewarm the player car immediately; defer non-player AI/traffic car prewarming
+        // until scene_primed_ is true so startup priming never contends with 11 AI car loads
+        // before the first driving frame.
+        const bool allow_ai_prewarm = scene_primed_.load(std::memory_order_acquire);
+        const uint32_t prewarm_limit = allow_ai_prewarm ? snap.car_count : 1u;
+        for (uint32_t ci = 0u; ci < prewarm_limit; ++ci) {
+          const int32_t cid = snap.cars[ci].car_id;
+          const char* mname = snap.cars[ci].media_name[0] ? snap.cars[ci].media_name : nullptr;
+          if (cid > 0 || mname) {
+            PrewarmPlayerCar(cid, mname, snap.cars[ci].stable_id);
+          }
         }
       }
       const double fx = snap.car_count > 0u ? snap.cars[0].position[0] : snap.eye_d[0];
@@ -3591,15 +3697,19 @@ class BridgeState {
       }
       BasisRowsToQuat(rx, ry, rz, cs.orientation_quat);
 
-      const float speed_mps = ReadBeF32(mem, dyn + 3128u);
+      const bool use_coherent_tel = (coherent_car != nullptr && coherent_car->has_telemetry != 0u);
+      const float speed_mps =
+          use_coherent_tel ? coherent_car->speed_mps : ReadBeF32(mem, dyn + 3128u);
       const float gas_in = ReadBeF32(mem, dyn + 3904u);
       const float brake_in = ReadBeF32(mem, dyn + 3904u + 4u);
       const float steer_in = ReadBeF32(mem, dyn + 3904u + 8u);
       // dyn+3904 controls: +0 throttle, +4 brake, +8 steer, +12 clutch, +16 handbrake.
       const float handbrake_in = ReadBeF32(mem, dyn + 3904u + 16u);
-      const uint8_t gear = ReadU8(mem, dyn + 2240u);
-      const float rpm_rads = ReadBeF32(mem, dyn + 324u);
-      const float red_rads = ReadBeF32(mem, dyn + 452u);
+      const uint8_t gear = use_coherent_tel ? coherent_car->raw_gear : ReadU8(mem, dyn + 2240u);
+      const float rpm_rads =
+          use_coherent_tel ? coherent_car->rpm_rads : ReadBeF32(mem, dyn + 324u);
+      const float red_rads =
+          use_coherent_tel ? coherent_car->red_rads : ReadBeF32(mem, dyn + 452u);
       const float real_rpm =
           (std::isfinite(rpm_rads) && rpm_rads > 0.0f) ? (rpm_rads * 9.5492966f) : 900.0f;
       const float red_rpm =
@@ -3618,7 +3728,7 @@ class BridgeState {
         cs.shifting = gear_changed ? 1u : 0u;
         prev_player_gear_ = cs.gear;
       }
-      cs.steer_wheel_rad = steer_in * 1.57f;
+      cs.steer_wheel_rad = ReadGuestRaceSteerWheelRad(mem, car, pres, steer_in);
       cs.has_lamp_vectors = 1u;
       if (is_showroom_track) {
         // Retail Showroom rule: force all dynamic lamps off in Autoshow/Workshop/Paintshop.
@@ -3653,9 +3763,21 @@ class BridgeState {
       }
       cs.brake_glow_front = rotor_heat;
       cs.brake_glow_rear = rotor_heat * 0.45f;
-      const float aero_spd = std::fabs(cs.speed_mps);
-      cs.active_aero_deploy =
-          (aero_spd > 36.0f) ? std::clamp((aero_spd - 36.0f) / 28.0f, 0.0f, 1.0f) : 0.0f;
+      Fh2ActiveAeroDiag aero_diag{};
+      cs.active_aero_deploy = ReadGuestActiveAeroDeploy(mem, car, cs.is_player ? &aero_diag : nullptr);
+      if (cs.is_player &&
+          (cs.car_id != last_aero_car_id_ ||
+           std::fabs(cs.active_aero_deploy - last_aero_deploy_) >= 0.01f)) {
+        last_aero_car_id_ = cs.car_id;
+        last_aero_deploy_ = cs.active_aero_deploy;
+        REXLOG_INFO(
+            "ForzaTech active_aero car_id={} deploy={:.3f} ctrls={} clips={} "
+            "min={:.3f} max={:.3f} cur={:.3f} disc={} wing={} play={} part='{}' st='{}' tgt='{}'",
+            cs.car_id, cs.active_aero_deploy, aero_diag.ctrl_count, aero_diag.clip_count,
+            aero_diag.min_val, aero_diag.max_val, aero_diag.cur_val, aero_diag.disc_count,
+            aero_diag.disc_wing_found, aero_diag.disc_playing, aero_diag.part_name,
+            aero_diag.state_name, aero_diag.trig_target);
+      }
 
       double cg_ground_sum = 0.0;
       double cg_fwd_sum = 0.0;
@@ -3666,8 +3788,6 @@ class BridgeState {
       // [0=FL, 1=FR, 2=RL, 3=RR]. Remap rear corners so spin, slip, skids, smoke,
       // and tyre audio land on the correct side of the car.
       static constexpr uint32_t kGuestWheelForShift[4] = {0u, 1u, 3u, 2u};
-      float front_steer_sum = 0.0f;
-      uint32_t front_steer_n = 0u;
       for (uint32_t w = 0; w < 4u; ++w) {
         const uint32_t gw = kGuestWheelForShift[w];
         const uint32_t wb = dyn + 3936u + gw * 1040u;
@@ -3693,10 +3813,7 @@ class BridgeState {
           const float ffwd[3] = {ReadBeF32(mem, wb + Fh2CarL4Layout::kWheelFwdFallbackOfs),
                                  ReadBeF32(mem, wb + Fh2CarL4Layout::kWheelFwdFallbackOfs + 4u),
                                  ReadBeF32(mem, wb + Fh2CarL4Layout::kWheelFwdFallbackOfs + 8u)};
-          if (ComputeFh2WheelSteerRad(vfwd, ffwd, rx, rz, steer_in, steer_rad)) {
-            front_steer_sum += steer_rad;
-            ++front_steer_n;
-          }
+          ComputeFh2WheelSteerRad(vfwd, ffwd, rx, rz, steer_in, steer_rad);
         }
         cs.wheels[w].steer_rad = steer_rad;
         const float guest_rad =
@@ -3757,11 +3874,6 @@ class BridgeState {
             }
           }
         }
-      }
-      if (coherent_car && coherent_car->has_front_steer) {
-        cs.steer_wheel_rad = std::clamp(coherent_car->front_steer_rad * 2.4f, -2.2f, 2.2f);
-      } else if (front_steer_n > 0u) {
-        cs.steer_wheel_rad = std::clamp((front_steer_sum / float(front_steer_n)) * 2.4f, -2.2f, 2.2f);
       }
       if (!have_exact_origin) {
         // body+0x4EE0 is the physics centre of mass (CG); wb+208 is the wheel hub centre.
@@ -3842,11 +3954,20 @@ class BridgeState {
         ShiftHorizonHudExt& h_ext = out.horizon_hud_ext;
         hud = {};
         h_ext = {};
-        const float rpm_rads = ReadBeF32(mem, player_dyn_addr + 324u);
-        const float red_rads = ReadBeF32(mem, player_dyn_addr + 452u);
-        const float max_rads = ReadBeF32(mem, player_dyn_addr + 456u);
-        const float spd = ReadBeF32(mem, player_dyn_addr + 3128u);
-        const uint8_t raw_gear = ReadU8(mem, player_dyn_addr + 2240u);
+        const CoherentCarPose* player_coherent =
+            use_coherent ? FindCoherentCarPose(coherent, player_car_addr) : nullptr;
+        const bool use_coherent_hud =
+            (player_coherent != nullptr && player_coherent->has_telemetry != 0u);
+        const float rpm_rads =
+            use_coherent_hud ? player_coherent->rpm_rads : ReadBeF32(mem, player_dyn_addr + 324u);
+        const float red_rads =
+            use_coherent_hud ? player_coherent->red_rads : ReadBeF32(mem, player_dyn_addr + 452u);
+        const float max_rads =
+            use_coherent_hud ? player_coherent->max_rads : ReadBeF32(mem, player_dyn_addr + 456u);
+        const float spd =
+            use_coherent_hud ? player_coherent->speed_mps : ReadBeF32(mem, player_dyn_addr + 3128u);
+        const uint8_t raw_gear =
+            use_coherent_hud ? player_coherent->raw_gear : ReadU8(mem, player_dyn_addr + 2240u);
         if (!DecodeFh2TachAndGear(rpm_rads, red_rads, max_rads, spd, raw_gear, hud.rpm,
                                   hud.redline_rpm, hud.max_rpm, hud.speed_mps, hud.gear)) {
           hud.rpm = 900.0f;
@@ -4127,7 +4248,8 @@ class BridgeState {
         }
         ReadSatNavRoute(mem, out.cars[0].position, out);
         ProbeFh2ActivitiesAndRoadTrip(mem, out.cars[0].position, hud.in_race != 0u, hud, h_ext,
-                                      out.hud_blips, blips, SceneSnapshot::kMaxBlips);
+                                      out.hud_blips, blips, SceneSnapshot::kMaxBlips,
+                                      &out.world_markers);
         hud.blip_count = blips;
         if (!ValidateFh2HorizonHudExt(h_ext)) {
           h_ext = {};
@@ -4198,8 +4320,7 @@ class BridgeState {
                             lo_media.find("tes_roadster") != std::string::npos ||
                             lo_media.find("electric") != std::string::npos);
         }
-        const float aero_spd = std::fabs(out.hud.speed_mps);
-        ai.active_aero_deploy = (aero_spd > 36.0f) ? std::clamp((aero_spd - 36.0f) / 28.0f, 0.0f, 1.0f) : 0.0f;
+        ai.active_aero_deploy = out.cars[0].active_aero_deploy;
         for (int k = 0; k < 3; ++k) {
           ai.position[k] = float(out.cars[0].position[k]);
           ai.velocity[k] = out.cars[0].velocity[k];
@@ -4223,6 +4344,25 @@ class BridgeState {
         ai.redline_rpm = double(out.hud.redline_rpm);
         const float thr = player_dyn_addr ? ReadBeF32(mem, player_dyn_addr + 3904u) : 0.0f;
         ai.throttle = std::isfinite(thr) ? std::clamp(double(thr), 0.0, 1.0) : 0.0;
+        if (player_dyn_addr) {
+          const float raw_tq = ReadBeF32(
+              mem, player_dyn_addr +
+                       lavender_shift::native_audio::Fh2AudioL7Layout::kCarDynamicsEngineTorqueOfs);
+          ai.has_engine_torque =
+              lavender_shift::native_audio::DecodeFh2EngineTorque(raw_tq, ai.engine_torque);
+        }
+        {
+          lavender_shift::guest_native::GuestRadio3dSource r3d{};
+          if (lavender_shift::guest_native::GetGuestRadio3dSource(r3d)) {
+            ai.has_radio_3d_source = true;
+            ai.radio_3d_active = r3d.active;
+            ai.radio_3d_pos[0] = r3d.pos[0];
+            ai.radio_3d_pos[1] = r3d.pos[1];
+            ai.radio_3d_pos[2] = r3d.pos[2];
+            ai.radio_3d_min_dist = r3d.min_dist;
+            ai.radio_3d_max_dist = r3d.max_dist;
+          }
+        }
         ai.speed_mps = double(out.hud.speed_mps);
         ai.gear = int32_t(out.hud.gear);
         // Real 9-state gearbox FSM at dyn + 3932 (states 3..6 are active shift phases) +
@@ -4461,16 +4601,20 @@ class BridgeState {
     const uint32_t begin = ReadBeU32(mem, world + 128u);
     const uint32_t end = ReadBeU32(mem, world + 132u);
     if (end <= begin || end - begin > 4u * 64u || !GuestReadable(mem, begin, end - begin)) return;
+    const bool allow_ai_prewarm = scene_primed_.load(std::memory_order_acquire);
+    bool started_prime = false;
     for (uint32_t entry = begin; entry < end; entry += 4u) {
       const uint32_t car = ReadGuestPtr(mem, entry, 12448u);
       if (!car) continue;
-      if (ReadBeU32(mem, car + Fh2CarL4Layout::kCarDriverTypeOfs) != 0u) continue;  // player only
+      const uint32_t driver_type = ReadBeU32(mem, car + Fh2CarL4Layout::kCarDriverTypeOfs);
+      if (driver_type != 0u && !allow_ai_prewarm) continue;  // defer AI prewarm until scene_primed_
       const int32_t cid = int32_t(ReadBeU32(mem, car + Fh2CarL4Layout::kCarIdOfs));
       char mname[64]{};
       ReadGuestMsvcString(mem, car + Fh2CarL4Layout::kCarMediaNameOfs, mname, sizeof(mname));
       if (cid > 0 || mname[0] != '\0') {
         PrewarmPlayerCar(cid, mname[0] ? mname : nullptr, car);
       }
+      if (driver_type != 0u || started_prime) continue;  // spawn prime focus uses player only
       if (!prime_running_.load(std::memory_order_acquire) &&
           !scene_primed_.load(std::memory_order_acquire)) {
         const uint32_t loader = ReadGuestPtr(mem, Fh2VfxL5Layout::kLoadGameSingleton, 4u);
@@ -4492,7 +4636,10 @@ class BridgeState {
               const bool mode_changed =
                   (last_primed_mode_.load(std::memory_order_relaxed) != mode) ||
                   (last_primed_track_.load(std::memory_order_relaxed) != track_id);
-              if (!moved_far && !mode_changed) return;
+              if (!moved_far && !mode_changed) {
+                started_prime = true;
+                continue;
+              }
               loading_reprime_armed_.store(false, std::memory_order_release);
             }
             bool p_showroom = false;
@@ -4502,27 +4649,34 @@ class BridgeState {
               last_primed_track_.store(track_id, std::memory_order_relaxed);
               last_primed_mode_.store(mode, std::memory_order_relaxed);
               MaybeStartPrimeSpawn(want_world, fx, fz, cid, mname[0] ? mname : nullptr, car);
+              started_prime = true;
             }
           }
         }
       }
-      return;
     }
   }
 
  public:
   void PrewarmPlayerCar(int32_t car_id, const char* media_name, uint64_t stable_id) {
     if (car_id <= 0 && (!media_name || !*media_name)) return;
-    if (prewarmed_car_id_.load(std::memory_order_relaxed) == car_id && car_id > 0) return;
+    if (car_id > 0) {
+      std::lock_guard<std::mutex> plk(prewarm_mutex_);
+      if (prewarmed_car_ids_.count(car_id) != 0u) return;
+    }
     if (!g_renderer_ready.load(std::memory_order_acquire)) {
-      pending_prewarm_car_id_.store(car_id, std::memory_order_release);
+      if (car_id > 0) pending_prewarm_car_id_.store(car_id, std::memory_order_release);
       return;
     }
     std::unique_lock<std::mutex> cl(ctx_mutex_, std::try_to_lock);
     if (!cl.owns_lock()) return;
     if (ctx_ && api_.prewarm_car) {
       (void)api_.prewarm_car(ctx_, car_id, media_name, stable_id);
-      if (car_id > 0) prewarmed_car_id_.store(car_id, std::memory_order_relaxed);
+      if (car_id > 0) {
+        std::lock_guard<std::mutex> plk(prewarm_mutex_);
+        if (prewarmed_car_ids_.size() >= 128u) prewarmed_car_ids_.clear();
+        prewarmed_car_ids_.insert(car_id);
+      }
     }
   }
 
@@ -4584,6 +4738,15 @@ class BridgeState {
     std::lock_guard<std::mutex> lock(ctx_mutex_);
     if (!ctx_) return;
     api_.trigger_world_vfx(ctx_, kind, pos, dir, intensity);
+  }
+
+  void SubmitUi4CommandStream(const ShiftUi4FixedFuncCommandStream* stream) {
+    if (!stream || !g_renderer_ready.load(std::memory_order_acquire) || !api_.submit_ui4_stream) {
+      return;
+    }
+    // Latch a deep copy keyed by stream->frame_index so lockstep compare=4/5 always binds
+    // the exact source-frame UI4 command stream matching Xenos LEFT (dt == 0).
+    ui4_stream_latch_.Publish(*stream);
   }
 
  private:
@@ -4944,6 +5107,9 @@ class BridgeState {
       ctx_ = nullptr;
       return false;
     }
+    if (api_.set_session_recording && session_recording_enabled_.load(std::memory_order_acquire)) {
+      api_.set_session_recording(ctx_, 1u);
+    }
     if (!mount_.game_root.empty()) {
       const std::string game_u8 = mount_.game_root.string();
       const std::string tu_u8 = mount_.tu_path.string();
@@ -5074,6 +5240,10 @@ class BridgeState {
       ctx_ = nullptr;
     }
     api_.Unload();
+    {
+      std::lock_guard<std::mutex> plk(prewarm_mutex_);
+      prewarmed_car_ids_.clear();
+    }
     last_depth_view_.store(0u, std::memory_order_relaxed);
     last_motion_view_.store(0u, std::memory_order_relaxed);
     last_depth_w_.store(0u, std::memory_order_relaxed);
@@ -5091,6 +5261,8 @@ class BridgeState {
     bool hud_only_diff = false;
     bool separate_hud_overlay = false;
     bool camera_cut = false;
+    bool ui4_lockstep_exact = false;
+    uint64_t ui4_frame_seq = 0u;
     float jitter_x = 0.0f;
     float jitter_y = 0.0f;
   };
@@ -5302,8 +5474,18 @@ class BridgeState {
     fd.hidden_world_oid_count = p.snap.hidden_world_oid_count;
     fd.hidden_world_oids = p.snap.hidden_world_oids;
     fd.hidden_world_oids_hash = p.snap.hidden_world_oids_hash;
+    std::vector<ShiftWorldMarkerState> abi_world_markers;
+    if (!p.snap.world_markers.empty()) {
+      abi_world_markers.reserve(p.snap.world_markers.size());
+      for (const auto& wm : p.snap.world_markers) {
+        abi_world_markers.push_back(ConvertFh2WorldMarkerToAbi(wm));
+      }
+      fd.world_marker_count = uint32_t(abi_world_markers.size());
+      fd.world_markers = abi_world_markers.data();
+    }
     ShiftDrivingHudState hud_local{};
-    if (p.draw_native_hud) {
+    const bool have_ui4_stream = ui4_stream_latch_.HasAnyPublished();
+    if (p.draw_native_hud || (have_ui4_stream && p.snap.hud.enabled != 0u)) {
       hud_local = p.snap.hud;
       hud_local.blips = p.snap.hud_blips;
       hud_local.leaderboard = p.snap.hud_leaderboard;
@@ -5324,6 +5506,23 @@ class BridgeState {
 
     ShiftRenderFrameOutput info{};
     char err[256]{};
+    if (api_.submit_ui4_stream) {
+      ShiftUi4FixedFuncCommandStream ui4_stream{};
+      std::vector<uint8_t> ui4_bytes;
+      const bool have_ui4 = ui4_stream_latch_.SelectForFrame(
+          p.ui4_frame_seq, p.ui4_lockstep_exact, ui4_stream, ui4_bytes);
+      if (have_ui4) {
+        char ui4_err[256]{};
+        api_.submit_ui4_stream(ctx_, &ui4_stream, ui4_err, sizeof(ui4_err));
+      }
+      if (p.ui4_lockstep_exact && (p.ui4_frame_seq % 120u) == 0u) {
+        const auto ls = ui4_stream_latch_.Stats();
+        REXLOG_INFO(
+            "Ui4Latch frame={} pub={} exact={} older={} future_rej={} miss={} latest={}",
+            p.ui4_frame_seq, ls.published, ls.exact_hits, ls.older_fallbacks,
+            ls.future_rejected, ls.misses, ls.latest_fallbacks);
+      }
+    }
     if (api_.record_frame(ctx_, &fd, &td, &info, err, sizeof(err)) != 0) {
       REXLOG_WARN("ForzaTech record_frame failed: {}", err);
     } else {
@@ -5377,9 +5576,12 @@ class BridgeState {
         const bool need_initial = !has_debug_stats_atomic_.load(std::memory_order_relaxed);
         const bool need_once = poll_stats_once_.exchange(false, std::memory_order_acq_rel);
         const bool overlay_vis = debug_overlay_visible_.load(std::memory_order_relaxed);
+        const bool sess_rec = session_recording_enabled_.load(std::memory_order_relaxed);
+        const uint64_t poll_interval_ns =
+            (overlay_vis || now_ns <= active_until) ? 100'000'000ull : 500'000'000ull;
         if (need_initial || need_once ||
-            ((overlay_vis || now_ns <= active_until) &&
-             now_ns - last_debug_stats_poll_ns_ >= 100'000'000ull)) {
+            ((overlay_vis || sess_rec || now_ns <= active_until) &&
+             now_ns - last_debug_stats_poll_ns_ >= poll_interval_ns)) {
           ShiftRenderDebugStats ds{};
           if (api_.get_debug_stats(ctx_, &ds) == 0) {
             std::lock_guard<std::mutex> dlock(debug_stats_mutex_);
@@ -5756,11 +5958,18 @@ class BridgeState {
     payload.is_fmv = false;
     const bool holding_stage4_exit =
         (req.frame_sequence <= stage4_exit_hold_seq_.load(std::memory_order_acquire));
+    const bool ui4_native_elide_active =
+        lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance()
+            .IsNativeElideEnabled();
+    bool ui4_stream_active = ui4_native_elide_active || ui4_stream_latch_.HasAnyPublished();
+    payload.ui4_lockstep_exact = (compare_mode != 0u || cap_st != 0u);
+    payload.ui4_frame_seq = req.frame_sequence;
     payload.hud_only_diff = (compare_mode == 4u || compare_mode == 5u);
     payload.draw_native_hud = ShouldDrawNativeHud(
         compare_mode, cap_st != 0u, REXCVAR_GET(lavender_native_renderer_bypass_stage),
         g_full_bypass_active.load(std::memory_order_acquire), holding_stage4_exit,
-        use_snap.pure_driving_stage4, req.has_hud, use_snap.hud.enabled != 0u);
+        use_snap.pure_driving_stage4, req.has_hud, use_snap.hud.enabled != 0u,
+        ui4_stream_active);
     payload.separate_hud_overlay = false;
     payload.hud_target = {};
     if (compare_mode == 0u && !host_ui_open && payload.draw_native_hud &&
@@ -5791,7 +6000,8 @@ class BridgeState {
     has_prev_eye_ = true;
 
     out.active = true;
-    out.skip_hud_composite = host_ui_open;
+    out.skip_hud_composite =
+        ShouldSkipXenosHudComposite(host_ui_open, compare_mode, ui4_native_elide_active);
     out.record_callback = &RecordCallbackThunk;
     out.record_user = &payload;
     out.color_image = reinterpret_cast<uint64_t>(targets_[slot].image);
@@ -5876,6 +6086,25 @@ class BridgeState {
       last_parity_seq_ = req.frame_sequence;
       has_last_parity_snap_ = true;
     }
+    {
+      std::lock_guard<std::mutex> slk(session_tel_mutex_);
+      session_tel_.frame_seq = req.frame_sequence;
+      session_tel_.track_id = use_snap.track_id;
+      session_tel_.game_mode = use_snap.game_mode;
+      session_tel_.camera_mode = use_snap.camera_mode;
+      session_tel_.tod_hours = use_snap.time_of_day_sec / 3600.0f;
+      session_tel_.is_paused = use_snap.is_paused;
+      session_tel_.is_showroom = use_snap.is_showroom;
+      session_tel_.valid_3d = use_snap.valid_3d;
+      std::memcpy(session_tel_.world_pos, use_snap.eye_d, sizeof(session_tel_.world_pos));
+      std::snprintf(session_tel_.world_name, sizeof(session_tel_.world_name), "%s",
+                    active_world_name_.c_str());
+      if (use_snap.car_count > 0u) {
+        session_tel_.car_id = uint32_t(use_snap.cars[0].car_id);
+        std::snprintf(session_tel_.car_media, sizeof(session_tel_.car_media), "%s",
+                      use_snap.cars[0].media_name);
+      }
+    }
     return true;
   }
 
@@ -5943,7 +6172,11 @@ class BridgeState {
           gin.skid_quad_count = snap_copy.skid_quad_count;
           gin.skid_layout_hash = snap_copy.skid_layout_hash;
           gin.particle_emitter_count = snap_copy.particle_emitter_count;
+          gin.particle_emitters = snap_copy.particle_emitters.empty()
+                                      ? nullptr
+                                      : snap_copy.particle_emitters.data();
           gin.particle_count = snap_copy.particle_count;
+          gin.particles = snap_copy.particles.empty() ? nullptr : snap_copy.particles.data();
           gin.particle_layout_hash = snap_copy.particle_layout_hash;
           gin.smashable_body_count = snap_copy.smashable_body_count;
           gin.guest_smashables_authoritative = snap_copy.guest_smashables_authoritative;
@@ -5965,7 +6198,11 @@ class BridgeState {
           gin.hud = snap_copy.hud;
           gin.horizon_hud_ext = snap_copy.horizon_hud_ext;
           gin.hud_blip_count = snap_copy.hud.blip_count;
+          gin.hud_blips = snap_copy.hud_blips;
           gin.hud_gps_route_count = snap_copy.hud_gps_route_count;
+          gin.world_marker_count = uint32_t(snap_copy.world_markers.size());
+          gin.world_markers =
+              snap_copy.world_markers.empty() ? nullptr : snap_copy.world_markers.data();
           if (want_bundle) {
             bool native_ok = false;
             std::string native_err;
@@ -6103,6 +6340,91 @@ class BridgeState {
     debug_overlay_visible_.store(visible, std::memory_order_relaxed);
   }
 
+  void SetSessionRecording(bool enabled) {
+    session_recording_enabled_.store(enabled, std::memory_order_release);
+    std::lock_guard<std::mutex> cl(ctx_mutex_);
+    if (ctx_ && api_.set_session_recording) {
+      api_.set_session_recording(ctx_, enabled ? 1u : 0u);
+    }
+  }
+
+  uint32_t DrainMissingRenderEvents(MissingEventRecord* out_events, uint32_t max_events) {
+    if (!out_events || max_events == 0u) return 0u;
+    std::lock_guard<std::mutex> cl(ctx_mutex_);
+    if (!ctx_ || !api_.drain_missing_events) return 0u;
+    std::vector<ShiftMissingEvent> tmp(max_events);
+    const uint32_t n = api_.drain_missing_events(ctx_, tmp.data(), max_events);
+    for (uint32_t i = 0u; i < n; ++i) {
+      out_events[i].category = tmp[i].category;
+      out_events[i].count = tmp[i].count;
+      out_events[i].first_frame = tmp[i].first_frame;
+      out_events[i].last_frame = tmp[i].last_frame;
+      out_events[i].car_id = tmp[i].car_id;
+      std::memcpy(out_events[i].world_pos, tmp[i].world_pos, sizeof(out_events[i].world_pos));
+      std::memcpy(out_events[i].key, tmp[i].key, sizeof(out_events[i].key));
+      out_events[i].key[sizeof(out_events[i].key) - 1u] = '\0';
+      std::memcpy(out_events[i].detail, tmp[i].detail, sizeof(out_events[i].detail));
+      out_events[i].detail[sizeof(out_events[i].detail) - 1u] = '\0';
+    }
+    return n;
+  }
+
+  bool DumpCurrentFrameManifest(const std::filesystem::path& out_dir, bool include_depth,
+                                std::string* err_out) {
+    std::error_code ec;
+    std::filesystem::create_directories(out_dir, ec);
+    std::lock_guard<std::mutex> cl(ctx_mutex_);
+    if (!ctx_ || !api_.dump_frame_manifest) {
+      if (err_out) *err_out = "shift_render_dump_frame_manifest unavailable";
+      return false;
+    }
+    const uint32_t flags =
+        SHIFT_PARITY_DUMP_MANIFEST | (include_depth ? SHIFT_PARITY_DUMP_DEPTH : 0u);
+    char err[256]{};
+    const int32_t rc = api_.dump_frame_manifest(ctx_, out_dir.string().c_str(), flags, err,
+                                                sizeof(err));
+    if (rc != 0) {
+      if (err_out) *err_out = err;
+      return false;
+    }
+    return true;
+  }
+
+  void GetSessionTelemetry(BridgeSessionTelemetry& out) {
+    {
+      std::lock_guard<std::mutex> slk(session_tel_mutex_);
+      out = session_tel_;
+    }
+    out.native_active = g_bypass_active.load(std::memory_order_acquire);
+    out.full_bypass = g_full_bypass_active.load(std::memory_order_acquire);
+    const std::string want_renderer = REXCVAR_GET(lavender_native_renderer);
+    const int32_t want_stage = REXCVAR_GET(lavender_native_renderer_bypass_stage);
+    const bool expect_native = (want_renderer == "native") && (want_stage >= 4);
+    out.unexpected_xenos_fallback =
+        expect_native && out.valid_3d && !out.native_active && !IsDualCaptureActive() &&
+        !g_map_view_active.load(std::memory_order_acquire) && !IsNativeFmvActive();
+    if (out.unexpected_xenos_fallback) {
+      std::snprintf(out.fallback_reason, sizeof(out.fallback_reason), "%s",
+                    g_renderer_ready.load(std::memory_order_acquire) ? "native_inactive_in_3d"
+                                                                     : "renderer_not_ready");
+    } else {
+      out.fallback_reason[0] = '\0';
+    }
+    std::lock_guard<std::mutex> dlock(debug_stats_mutex_);
+    if (has_debug_stats_) {
+      out.upload_queue = last_debug_stats_.upload_queue;
+      out.car_procedural_fallbacks = last_debug_stats_.car_procedural_fallbacks;
+      out.draws_drawn = last_debug_stats_.draws_drawn;
+      out.resident_draws = last_debug_stats_.resident_draws;
+      out.vram_used_bytes = last_debug_stats_.vram_used_bytes;
+      out.vram_budget_bytes = last_debug_stats_.vram_budget_bytes;
+      out.gpu_frame_ms = last_debug_stats_.gpu_frame_ms;
+      if (out.tod_hours <= 0.0f && last_debug_stats_.has_tod) {
+        out.tod_hours = last_debug_stats_.tod_hours;
+      }
+    }
+  }
+
  public:
   void ObserveMovieOpened(std::string_view guest_path, bool skip_requested) {
     std::lock_guard<std::mutex> flock(fmv_mutex_);
@@ -6200,6 +6522,7 @@ class BridgeState {
   std::mutex mutex_;
   std::mutex ctx_mutex_;
   std::mutex prime_mutex_;
+  Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream> ui4_stream_latch_;
   std::mutex fmv_mutex_;
   ShiftRenderContext* fmv_ctx_ = nullptr;
   decltype(&shift_fmv_open_file) fmv_open_file_ = nullptr;
@@ -6214,6 +6537,9 @@ class BridgeState {
   bool has_debug_stats_ = false;
   std::atomic<bool> has_debug_stats_atomic_{false};
   std::atomic<bool> debug_overlay_visible_{false};
+  std::atomic<bool> session_recording_enabled_{false};
+  std::mutex session_tel_mutex_;
+  BridgeSessionTelemetry session_tel_{};
   std::atomic<bool> poll_stats_once_{false};
   std::atomic<bool> reset_exposure_on_reentry_{false};
   std::atomic<uint32_t> dual_cap_state_{0u};
@@ -6234,7 +6560,8 @@ class BridgeState {
   std::atomic<bool> shutting_down_{false};
   std::atomic<bool> save_decrypted_{false};
   std::atomic<int32_t> pending_prewarm_car_id_{0};
-  std::atomic<int32_t> prewarmed_car_id_{0};
+  std::mutex prewarm_mutex_;
+  std::unordered_set<int32_t> prewarmed_car_ids_;
   std::atomic<uint32_t> held_loading_renderer_{0u};
   std::atomic<uint64_t> held_loading_start_ns_{0ull};
   std::atomic<uint64_t> held_prime_start_ns_{0ull};
@@ -6332,6 +6659,8 @@ class BridgeState {
   std::unordered_map<uint64_t, std::array<float, 4>> car_wheel_spin_;
   std::unordered_map<uint64_t, float> car_rotor_heat_;
   int8_t prev_player_gear_ = 0;
+  int32_t last_aero_car_id_ = -1;
+  float last_aero_deploy_ = -1.0f;
   float prev_player_boost_psi_ = 0.0f;
   float race_progress_hwm_ = 0.0f;
   uint64_t last_prompt_probe_seq_ = 0u;
@@ -6531,6 +6860,44 @@ void NotifyDebugOverlayVisible(bool visible) {
 #endif
 }
 
+void SetSessionRecording(bool enabled) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  State().SetSessionRecording(enabled);
+#else
+  (void)enabled;
+#endif
+}
+
+uint32_t DrainMissingRenderEvents(MissingEventRecord* out_events, uint32_t max_events) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  return State().DrainMissingRenderEvents(out_events, max_events);
+#else
+  (void)out_events;
+  (void)max_events;
+  return 0u;
+#endif
+}
+
+bool DumpCurrentFrameManifest(const std::filesystem::path& out_dir, bool include_depth,
+                              std::string* err_out) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  return State().DumpCurrentFrameManifest(out_dir, include_depth, err_out);
+#else
+  (void)out_dir;
+  (void)include_depth;
+  if (err_out) *err_out = "Native ForzaTech renderer not built";
+  return false;
+#endif
+}
+
+void GetSessionTelemetry(BridgeSessionTelemetry& out) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  State().GetSessionTelemetry(out);
+#else
+  out = {};
+#endif
+}
+
 void NotifySaveDecrypted() {
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
   State().NotifySaveDecrypted();
@@ -6602,6 +6969,15 @@ void TriggerWorldVfx(uint32_t kind, const double pos[3], const float dir[3], flo
   (void)pos;
   (void)dir;
   (void)intensity;
+#endif
+}
+
+void SubmitUi4CommandStream(const void* stream_ptr) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  State().SubmitUi4CommandStream(
+      static_cast<const ShiftUi4FixedFuncCommandStream*>(stream_ptr));
+#else
+  (void)stream_ptr;
 #endif
 }
 
@@ -6706,6 +7082,12 @@ void PublishCoherentSimPoseSnapshot() {
     cp.velocity[0] = ReadBeF32(mem, body + Fh2CarL4Layout::kBodyVelOfs);
     cp.velocity[1] = ReadBeF32(mem, body + Fh2CarL4Layout::kBodyVelOfs + 4u);
     cp.velocity[2] = ReadBeF32(mem, body + Fh2CarL4Layout::kBodyVelOfs + 8u);
+    cp.speed_mps = ReadBeF32(mem, dyn + 3128u);
+    cp.rpm_rads = ReadBeF32(mem, dyn + 324u);
+    cp.red_rads = ReadBeF32(mem, dyn + 452u);
+    cp.max_rads = ReadBeF32(mem, dyn + 456u);
+    cp.raw_gear = ReadU8(mem, dyn + 2240u);
+    cp.has_telemetry = 1u;
 
     const float steer_in = ReadBeF32(mem, dyn + 3904u + 8u);
     float front_steer_sum = 0.0f;

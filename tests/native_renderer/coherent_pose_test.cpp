@@ -32,6 +32,12 @@ void TestBasicAndMatching() {
   snap.cars[0].stable_id = 0x2000u;
   snap.cars[0].position[0] = 5.25;
   snap.cars[0].wheels[0].local_centre[0] = -0.85f;
+  snap.cars[0].speed_mps = 38.25f;
+  snap.cars[0].rpm_rads = 520.0f;
+  snap.cars[0].red_rads = 780.0f;
+  snap.cars[0].max_rads = 900.0f;
+  snap.cars[0].raw_gear = 4u;
+  snap.cars[0].has_telemetry = 1u;
   assert(ring.Publish(snap));
 
   assert(ring.ReadLatest(out, 0x1000u, 100u, 1'100'000'000ull, 250'000'000ull));
@@ -39,6 +45,8 @@ void TestBasicAndMatching() {
   assert(out.v_guest[12] == -10.5f);
   const CoherentCarPose* car = FindCoherentCarPose(out, 0x2000u);
   assert(car != nullptr && car->position[0] == 5.25 && car->wheels[0].local_centre[0] == -0.85f);
+  assert(car->has_telemetry == 1u && car->speed_mps == 38.25f && car->rpm_rads == 520.0f &&
+         car->raw_gear == 4u);
   assert(FindCoherentCarPose(out, 0x9999u) == nullptr);
 
   // Negative controls: wrong world, wrong track, stale age, or clock rewind MUST fail.
@@ -112,6 +120,8 @@ void TestConcurrentWriterReaderTearFree() {
       s.steady_ns = step;
       s.cars[0].position[0] = car_x;
       s.cars[0].wheels[0].local_centre[0] = float(car_x + 1.5);
+      s.cars[0].speed_mps = float(step % 120u);
+      s.cars[0].has_telemetry = 1u;
       s.v_guest[12] = float(car_x * 2.0);
       ring.Publish(s);
     }
@@ -124,8 +134,10 @@ void TestConcurrentWriterReaderTearFree() {
       const double expected_car = double(out.sim_step_seq);
       const float expected_cam = float(expected_car * 2.0);
       const float expected_wheel = float(expected_car + 1.5);
+      const float expected_speed = float(out.sim_step_seq % 120u);
       if (out.cars[0].position[0] != expected_car || out.v_guest[12] != expected_cam ||
-          out.cars[0].wheels[0].local_centre[0] != expected_wheel) {
+          out.cars[0].wheels[0].local_centre[0] != expected_wheel ||
+          out.cars[0].speed_mps != expected_speed) {
         torn.fetch_add(1u, std::memory_order_relaxed);
       }
       valid_reads.fetch_add(1u, std::memory_order_relaxed);

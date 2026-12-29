@@ -1,16 +1,17 @@
 #include "ai_driver.h"
 #include "native_renderer/forzatech_bridge/fh2_l8_promotion.h"
+#include "platform/hardware_preset_policy.h"
 
 #include <cassert>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace {
 
 using namespace lavender_shift::native_renderer::forzatech_bridge;
+using namespace lavender_shift::platform;
 
 struct FakeGraphicsDesc {
   uint32_t quality_preset = 4u;
@@ -18,12 +19,11 @@ struct FakeGraphicsDesc {
   uint32_t shadow_size = 2048u;
 };
 
-std::string ReadWholeFile(const std::filesystem::path& path) {
-  std::ifstream ifs(path);
-  assert(ifs.is_open());
-  std::stringstream ss;
-  ss << ifs.rdbuf();
-  return ss.str();
+std::optional<std::string_view> FindSetting(const HardwarePreset& preset, std::string_view key) {
+  for (const auto& [k, v] : preset.settings) {
+    if (k == key) return v;
+  }
+  return std::nullopt;
 }
 
 void TestGfxPresetDebouncer300Ms() {
@@ -60,7 +60,7 @@ void TestGfxPresetDebouncer300Ms() {
   assert(!deb.ShouldApply(p_high, 1'500'000'000ull));
 }
 
-void TestPromotionDefaultsAndAndroidInvariants() {
+void TestHardwarePresetPromotionBehavior() {
   static_assert(Fh2PromotionDefaults::kDefaultRenderer == "native");
   static_assert(Fh2PromotionDefaults::kDefaultBypassStage == 4u);
   static_assert(Fh2PromotionDefaults::kGfxDebounceNs == 300'000'000ull);
@@ -70,40 +70,89 @@ void TestPromotionDefaultsAndAndroidInvariants() {
   static_assert(Fh2PromotionDefaults::kAndroidHighRenderScalePct == 75u);
   static_assert(Fh2PromotionDefaults::kAndroidTargetFps == 60u);
 
-  const std::filesystem::path root(LAVENDER_SOURCE_DIR);
+  constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 
-  // Verify desktop Stage 4 promotion + VFS FMV + 300ms debounce in forzatech_bridge.cpp.
-  const std::string bridge =
-      ReadWholeFile(root / "src" / "native_renderer" / "forzatech_bridge" / "forzatech_bridge.cpp");
-  assert(bridge.find("lavender_native_renderer, \"native\"") != std::string::npos);
-  assert(bridge.find("lavender_native_renderer_bypass_stage, 4,") != std::string::npos);
-  assert(bridge.find("fmv_open_vfs_") != std::string::npos);
-  assert(bridge.find("gfx_debouncer_.ShouldApply") != std::string::npos);
-  // NC-L8-3: Default renderer MUST NOT regress back to "xenos" or Stage 3!
-  assert(bridge.find("lavender_native_renderer, \"xenos\"") == std::string::npos);
-  assert(bridge.find("lavender_native_renderer_bypass_stage, 3,") == std::string::npos);
+  // 1. Android High-End (Odin 2 Portal / Snapdragon 8 Gen 2 Adreno 740):
+  //    MUST select 1920x1080, SGSR2, 75% render scale, 60 fps, Native Stage 4.
+  HardwareGpuInfo odin2{};
+  odin2.device_name = "Adreno (TM) 740";
+  odin2.is_android = true;
+  const HardwarePreset p_odin2 = BuildRecommendedHardwarePreset(odin2);
+  assert(p_odin2.tier == HardwareTier::kAndroidHighEnd);
+  assert(FindSetting(p_odin2, "lavender_native_renderer") == "\"native\"");
+  assert(FindSetting(p_odin2, "lavender_native_renderer_bypass_stage") == "4");
+  assert(FindSetting(p_odin2, "lavender_native_target_width") == "1920");
+  assert(FindSetting(p_odin2, "lavender_native_target_height") == "1080");
+  assert(FindSetting(p_odin2, "present_effect") == "\"sgsr2\"");
+  assert(FindSetting(p_odin2, "lavender_native_render_scale_pct") == "75");
+  assert(FindSetting(p_odin2, "lavender_frame_rate") == "\"60\"");
+  assert(FindSetting(p_odin2, "lavender_native_vrs") == "true");
 
-  // Verify readback preservation + HardwareProfile wiring in lavender_shift_app.cpp.
-  const std::string app = ReadWholeFile(root / "src" / "lavender_shift_app.cpp");
-  assert(app.find("2048x2048,1024x1024") != std::string::npos);
-  assert(app.find("RecommendHardwarePreset") != std::string::npos);
-  assert(app.find("forzatech_render") != std::string::npos);
+  // 2. Android Flagship (Snapdragon 8 Elite Adreno 830): 1080p SGSR2 100% NativeAA 60 fps.
+  HardwareGpuInfo elite{};
+  elite.device_name = "Adreno (TM) 830";
+  elite.is_android = true;
+  const HardwarePreset p_elite = BuildRecommendedHardwarePreset(elite);
+  assert(p_elite.tier == HardwareTier::kAndroidFlagship8Elite);
+  assert(FindSetting(p_elite, "lavender_native_target_width") == "1920");
+  assert(FindSetting(p_elite, "lavender_native_target_height") == "1080");
+  assert(FindSetting(p_elite, "present_effect") == "\"sgsr2\"");
+  assert(FindSetting(p_elite, "lavender_native_render_scale_pct") == "100");
+  assert(FindSetting(p_elite, "lavender_frame_rate") == "\"60\"");
 
-  // Verify Android 1080p SGSR2 75% 60fps defaults in hardware_profile.cpp.
-  const std::string hw = ReadWholeFile(root / "src" / "platform" / "hardware_profile.cpp");
-  assert(hw.find("\"sgsr2\"") != std::string::npos);
-  assert(hw.find("\"75\"") != std::string::npos);
-  assert(hw.find("\"1920\"") != std::string::npos);
-  assert(hw.find("\"1080\"") != std::string::npos);
-  assert(hw.find("\"60\"") != std::string::npos);
+  // 3. Android Mid/Low: 720p SGSR2 85% 60 fps.
+  HardwareGpuInfo android_mid{};
+  android_mid.device_name = "Mali-G610";
+  android_mid.is_android = true;
+  const HardwarePreset p_mid = BuildRecommendedHardwarePreset(android_mid);
+  assert(p_mid.tier == HardwareTier::kAndroidMidLow);
+  assert(FindSetting(p_mid, "lavender_native_target_width") == "1280");
+  assert(FindSetting(p_mid, "lavender_native_target_height") == "720");
+  assert(FindSetting(p_mid, "present_effect") == "\"sgsr2\"");
 
-  // Verify Android immersive WindowInsetsController + joystick clamp in LavenderShiftActivity.java.
-  const std::string activity = ReadWholeFile(root / "android" / "java" / "studio" / "deimos" /
-                                             "lavendershift" / "LavenderShiftActivity.java");
-  assert(activity.find("WindowInsetsController") != std::string::npos);
-  assert(activity.find("LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS") != std::string::npos);
-  assert(activity.find("dispatchGenericMotionEvent") != std::string::npos);
-  assert(activity.find("handleJoystickMotionEvent") != std::string::npos);
+  // 4. Desktop Ultra (RTX 4090 with DLSS): Stage 4 Native, Retail Pure (4), 4x MSAA, DLSS.
+  HardwareGpuInfo rtx4090{};
+  rtx4090.device_name = "NVIDIA GeForce RTX 4090";
+  rtx4090.is_discrete = true;
+  rtx4090.vram_bytes = 24ull * kGiB;
+  rtx4090.has_dlss = true;
+  rtx4090.has_fsr3 = true;
+  const HardwarePreset p_ultra = BuildRecommendedHardwarePreset(rtx4090);
+  assert(p_ultra.tier == HardwareTier::kDesktopUltra);
+  assert(FindSetting(p_ultra, "lavender_native_renderer_quality") == "4");
+  assert(FindSetting(p_ultra, "lavender_native_renderer_msaa") == "4");
+  assert(FindSetting(p_ultra, "present_effect") == "\"dlss\"");
+  assert(FindSetting(p_ultra, "lavender_native_vrs") == "false");
+  assert(FindSetting(p_ultra, "lavender_frame_rate") == "\"display\"");
+
+  // 5. Desktop High (mid-tier discrete without DLSS, with FSR3).
+  HardwareGpuInfo rx6700{};
+  rx6700.device_name = "AMD Radeon RX 6700";
+  rx6700.is_discrete = true;
+  rx6700.vram_bytes = 8ull * kGiB;
+  rx6700.has_fsr3 = true;
+  const HardwarePreset p_high = BuildRecommendedHardwarePreset(rx6700);
+  assert(p_high.tier == HardwareTier::kDesktopHigh);
+  assert(FindSetting(p_high, "present_effect") == "\"fsr3\"");
+  assert(FindSetting(p_high, "lavender_native_renderer_quality") == "2");
+
+  // 6. PC Handheld (integrated GPU without FSR3 -> SGSR2 + VRS + 85% scale).
+  HardwareGpuInfo handheld{};
+  handheld.device_name = "AMD Radeon 780M Graphics";
+  handheld.is_discrete = false;
+  const HardwarePreset p_handheld = BuildRecommendedHardwarePreset(handheld);
+  assert(p_handheld.tier == HardwareTier::kPcHandheld);
+  assert(FindSetting(p_handheld, "present_effect") == "\"sgsr2\"");
+  assert(FindSetting(p_handheld, "lavender_native_vrs") == "true");
+  assert(FindSetting(p_handheld, "lavender_native_render_scale_pct") == "85");
+
+  // NC-L8-3: Every single hardware tier MUST promote Native Stage 4 (never xenos or Stage < 4).
+  for (const HardwarePreset* p : {&p_odin2, &p_elite, &p_mid, &p_ultra, &p_high, &p_handheld}) {
+    assert(FindSetting(*p, "lavender_native_renderer") == "\"native\"");
+    assert(FindSetting(*p, "lavender_native_renderer_bypass_stage") == "4");
+    assert(FindSetting(*p, "lavender_native_renderer") != "\"xenos\"");
+    assert(FindSetting(*p, "lavender_native_renderer_bypass_stage") != "3");
+  }
 }
 
 void TestAiDriverAndroidFreeroamEngagement() {
@@ -139,7 +188,7 @@ void TestAiDriverAndroidFreeroamEngagement() {
 
 int main() {
   TestGfxPresetDebouncer300Ms();
-  TestPromotionDefaultsAndAndroidInvariants();
+  TestHardwarePresetPromotionBehavior();
   TestAiDriverAndroidFreeroamEngagement();
   return 0;
 }

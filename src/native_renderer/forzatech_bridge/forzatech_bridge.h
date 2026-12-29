@@ -177,4 +177,52 @@ void ObserveWorldDrawContext(uint32_t draw_ctx_guest_addr);
 void ObserveParticleSystemManager(uint32_t pmgr_guest_addr);
 void ClearParticleSystemManager(uint32_t pmgr_guest_addr);
 
+// Opt-in Wave P2-5: forwards a packed ShiftUi4FixedFuncCommandStream to
+// shift_render_submit_ui4_stream when lavender_ui4_passive_capture is enabled.
+void SubmitUi4CommandStream(const void* stream_ptr);
+
+// Wave 2 Desktop Playtest Session Recorder (Render ABI v28+).
+struct MissingEventRecord {
+  uint32_t category = 0u;
+  uint32_t count = 0u;
+  uint64_t first_frame = 0u;
+  uint64_t last_frame = 0u;
+  int32_t car_id = 0;
+  float world_pos[3]{};
+  char key[128]{};
+  char detail[128]{};
+};
+
+struct BridgeSessionTelemetry {
+  uint64_t frame_seq = 0u;
+  uint32_t track_id = 0u;
+  uint32_t game_mode = 0u;
+  uint32_t camera_mode = 0u;
+  uint32_t car_id = 0u;
+  uint32_t upload_queue = 0u;
+  uint32_t car_procedural_fallbacks = 0u;
+  uint32_t draws_drawn = 0u;
+  uint32_t resident_draws = 0u;
+  uint64_t vram_used_bytes = 0u;
+  uint64_t vram_budget_bytes = 0u;
+  float tod_hours = 0.0f;
+  float gpu_frame_ms = 0.0f;
+  double world_pos[3]{};
+  bool is_paused = false;
+  bool is_showroom = false;
+  bool valid_3d = false;
+  bool native_active = false;
+  bool full_bypass = false;
+  bool unexpected_xenos_fallback = false;
+  char world_name[32]{};
+  char car_media[64]{};
+  char fallback_reason[64]{};
+};
+
+void SetSessionRecording(bool enabled);
+uint32_t DrainMissingRenderEvents(MissingEventRecord* out_events, uint32_t max_events);
+bool DumpCurrentFrameManifest(const std::filesystem::path& out_dir, bool include_depth,
+                              std::string* err_out = nullptr);
+void GetSessionTelemetry(BridgeSessionTelemetry& out);
+
 }  // namespace lavender_shift::native_renderer::forzatech_bridge
