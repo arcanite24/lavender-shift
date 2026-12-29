@@ -553,6 +553,12 @@ class AudioBridgeState {
     SetOwned(false);
   }
 
+  void TriggerUiCue(uint32_t cue) {
+    RecordStemEvent("ui:cue_" + std::to_string(cue));
+    if (!g_ready.load(std::memory_order_acquire) || !ctx_ || !api_.trigger_ui) return;
+    api_.trigger_ui(ctx_, cue);
+  }
+
   void PlayUiEvent(const char* play_name, const char* scene, float gain) {
     RecordStemEvent(play_name ? std::string("ui:") + play_name : std::string("ui:event"));
     if (!g_ready.load(std::memory_order_acquire) || !ctx_ || !api_.play_ui_event) return;
@@ -617,6 +623,7 @@ class AudioBridgeState {
     out.off = (st.radio_off != 0u);
     out.popup_alpha = std::clamp(st.radio_popup_alpha, 0.0f, 1.0f);
     out.popup_visible = (out.popup_alpha > 0.005f);
+    out.is_press = (st.radio_popup_is_press != 0u);
     std::snprintf(out.station_name, sizeof(out.station_name), "%s", st.radio_station_name);
     std::snprintf(out.track, sizeof(out.track), "%s", st.radio_track);
     std::snprintf(out.artist, sizeof(out.artist), "%s", st.radio_artist);
@@ -1259,6 +1266,14 @@ void NotifyNotDriving() {
 #endif
 }
 
+void TriggerUiCue(uint32_t cue) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_AUDIO) && LAVENDER_SHIFT_HAS_FORZATECH_AUDIO
+  State().TriggerUiCue(cue);
+#else
+  (void)cue;
+#endif
+}
+
 void PlayUiEvent(const char* play_name, const char* scene, float gain) {
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_AUDIO) && LAVENDER_SHIFT_HAS_FORZATECH_AUDIO
   State().PlayUiEvent(play_name, scene, gain);
@@ -1359,6 +1374,14 @@ void PressRadioFromUi(int dir) {
 
 bool IsReady() { return g_ready.load(std::memory_order_acquire); }
 bool IsActive() { return g_active.load(std::memory_order_acquire); }
+
+uint32_t GetAudioAbiVersion() {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_AUDIO) && LAVENDER_SHIFT_HAS_FORZATECH_AUDIO
+  return SHIFT_FORZATECH_AUDIO_ABI_VERSION;
+#else
+  return 0u;
+#endif
+}
 
 void FlushAudioStemLog() {
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_AUDIO) && LAVENDER_SHIFT_HAS_FORZATECH_AUDIO

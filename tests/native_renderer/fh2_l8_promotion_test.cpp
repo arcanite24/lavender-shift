@@ -66,39 +66,55 @@ void TestHardwarePresetPromotionBehavior() {
   static_assert(Fh2PromotionDefaults::kGfxDebounceNs == 300'000'000ull);
   static_assert(Fh2PromotionDefaults::kAndroidHighTargetWidth == 1920u);
   static_assert(Fh2PromotionDefaults::kAndroidHighTargetHeight == 1080u);
-  static_assert(Fh2PromotionDefaults::kAndroidHighUpscaler == "sgsr2");
-  static_assert(Fh2PromotionDefaults::kAndroidHighRenderScalePct == 75u);
+  static_assert(Fh2PromotionDefaults::kAndroidHighUpscaler == "bilinear");
+  static_assert(Fh2PromotionDefaults::kAndroidHighRenderScalePct == 100u);
+  static_assert(Fh2PromotionDefaults::kAndroidHighMsaa == 2u);
+  static_assert(Fh2PromotionDefaults::kAndroidHighQuality == 2u);
+  static_assert(Fh2PromotionDefaults::kAndroidHighAnisotropy == 8u);
   static_assert(Fh2PromotionDefaults::kAndroidTargetFps == 60u);
 
   constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 
   // 1. Android High-End (Odin 2 Portal / Snapdragon 8 Gen 2 Adreno 740):
-  //    MUST select 1920x1080, SGSR2, 75% render scale, 60 fps, Native Stage 4.
+  //    MUST select 1920x1080 100% native (bilinear), 2x MSAA, High LOD (2),
+  //    8x AF, VRS, 60 fps, Native Stage 4, and android_gpu_turbo=true on air-cooled.
   HardwareGpuInfo odin2{};
   odin2.device_name = "Adreno (TM) 740";
   odin2.is_android = true;
-  const HardwarePreset p_odin2 = BuildRecommendedHardwarePreset(odin2);
+  const HardwarePreset p_odin2 = BuildRecommendedHardwarePreset(odin2, /*air_cooled_android=*/true);
   assert(p_odin2.tier == HardwareTier::kAndroidHighEnd);
   assert(FindSetting(p_odin2, "lavender_native_renderer") == "\"native\"");
   assert(FindSetting(p_odin2, "lavender_native_renderer_bypass_stage") == "4");
   assert(FindSetting(p_odin2, "lavender_native_target_width") == "1920");
   assert(FindSetting(p_odin2, "lavender_native_target_height") == "1080");
-  assert(FindSetting(p_odin2, "present_effect") == "\"sgsr2\"");
-  assert(FindSetting(p_odin2, "lavender_native_render_scale_pct") == "75");
+  assert(FindSetting(p_odin2, "present_effect") == "\"bilinear\"");
+  assert(FindSetting(p_odin2, "lavender_native_render_scale_pct") == "100");
+  assert(FindSetting(p_odin2, "lavender_native_renderer_quality") == "2");
+  assert(FindSetting(p_odin2, "lavender_native_renderer_msaa") == "2");
+  assert(FindSetting(p_odin2, "lavender_native_anisotropy") == "8");
   assert(FindSetting(p_odin2, "lavender_frame_rate") == "\"60\"");
   assert(FindSetting(p_odin2, "lavender_native_vrs") == "true");
+  assert(FindSetting(p_odin2, "android_gpu_turbo") == "true");
 
-  // 2. Android Flagship (Snapdragon 8 Elite Adreno 830): 1080p SGSR2 100% NativeAA 60 fps.
+  // Passively cooled phone: android_gpu_turbo MUST default to false (KGSL DVFS).
+  const HardwarePreset p_phone = BuildRecommendedHardwarePreset(odin2, /*air_cooled_android=*/false);
+  assert(FindSetting(p_phone, "android_gpu_turbo") == "false");
+
+  // 2. Android Flagship (Snapdragon 8 Elite Adreno 830): 1080p 100% native, 2x MSAA, High LOD, 8x AF, 60 fps.
   HardwareGpuInfo elite{};
   elite.device_name = "Adreno (TM) 830";
   elite.is_android = true;
-  const HardwarePreset p_elite = BuildRecommendedHardwarePreset(elite);
+  const HardwarePreset p_elite = BuildRecommendedHardwarePreset(elite, /*air_cooled_android=*/true);
   assert(p_elite.tier == HardwareTier::kAndroidFlagship8Elite);
   assert(FindSetting(p_elite, "lavender_native_target_width") == "1920");
   assert(FindSetting(p_elite, "lavender_native_target_height") == "1080");
-  assert(FindSetting(p_elite, "present_effect") == "\"sgsr2\"");
+  assert(FindSetting(p_elite, "present_effect") == "\"bilinear\"");
   assert(FindSetting(p_elite, "lavender_native_render_scale_pct") == "100");
+  assert(FindSetting(p_elite, "lavender_native_renderer_quality") == "2");
+  assert(FindSetting(p_elite, "lavender_native_renderer_msaa") == "2");
+  assert(FindSetting(p_elite, "lavender_native_anisotropy") == "8");
   assert(FindSetting(p_elite, "lavender_frame_rate") == "\"60\"");
+  assert(FindSetting(p_elite, "android_gpu_turbo") == "true");
 
   // 3. Android Mid/Low: 720p SGSR2 85% 60 fps.
   HardwareGpuInfo android_mid{};

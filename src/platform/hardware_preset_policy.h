@@ -66,7 +66,8 @@ inline HardwareTier ClassifyHardwareGpu(const HardwareGpuInfo& gpu) {
   return HardwareTier::kPcHandheld;
 }
 
-inline HardwarePreset BuildRecommendedHardwarePreset(const HardwareGpuInfo& gpu) {
+inline HardwarePreset BuildRecommendedHardwarePreset(const HardwareGpuInfo& gpu,
+                                                     bool air_cooled_android = false) {
   HardwarePreset p;
   p.tier = ClassifyHardwareGpu(gpu);
 
@@ -80,13 +81,13 @@ inline HardwarePreset BuildRecommendedHardwarePreset(const HardwareGpuInfo& gpu)
           {"lavender_native_target_width", "1920"},
           {"lavender_native_target_height", "1080"},
           {"lavender_native_aspect", "\"auto\""},
-          {"present_effect", "\"sgsr2\""},
+          {"present_effect", "\"bilinear\""},
           {"present_fsr_quality_mode", "\"nativeaa\""},
           {"lavender_native_render_scale_pct", "100"},
           {"present_fsr_sharpness_reduction", "0.5"},
           {"present_frame_generation", "\"off\""},
           {"lavender_native_renderer_quality", "2"},
-          {"lavender_native_renderer_msaa", "1"},
+          {"lavender_native_renderer_msaa", "2"},
           {"swap_post_effect", "\"none\""},
           {"lavender_native_anisotropy", "8"},
           {"lavender_native_renderer_shadow_size", "2048"},
@@ -94,6 +95,7 @@ inline HardwarePreset BuildRecommendedHardwarePreset(const HardwareGpuInfo& gpu)
           {"lavender_native_vrs", "true"},
           {"lavender_frame_rate", "\"60\""},
           {"host_present_fps_limit", "0"},
+          {"android_gpu_turbo", air_cooled_android ? "true" : "false"},
       };
       break;
 
@@ -106,20 +108,21 @@ inline HardwarePreset BuildRecommendedHardwarePreset(const HardwareGpuInfo& gpu)
           {"lavender_native_target_width", "1920"},
           {"lavender_native_target_height", "1080"},
           {"lavender_native_aspect", "\"auto\""},
-          {"present_effect", "\"sgsr2\""},
-          {"present_fsr_quality_mode", "\"auto\""},
-          {"lavender_native_render_scale_pct", "75"},
+          {"present_effect", "\"bilinear\""},
+          {"present_fsr_quality_mode", "\"nativeaa\""},
+          {"lavender_native_render_scale_pct", "100"},
           {"present_fsr_sharpness_reduction", "0.5"},
           {"present_frame_generation", "\"off\""},
-          {"lavender_native_renderer_quality", "1"},
-          {"lavender_native_renderer_msaa", "1"},
+          {"lavender_native_renderer_quality", "2"},
+          {"lavender_native_renderer_msaa", "2"},
           {"swap_post_effect", "\"none\""},
-          {"lavender_native_anisotropy", "4"},
+          {"lavender_native_anisotropy", "8"},
           {"lavender_native_renderer_shadow_size", "1024"},
           {"lavender_native_renderer_shadow_cascades", "2"},
           {"lavender_native_vrs", "true"},
           {"lavender_frame_rate", "\"60\""},
           {"host_present_fps_limit", "0"},
+          {"android_gpu_turbo", air_cooled_android ? "true" : "false"},
       };
       break;
 
@@ -146,6 +149,7 @@ inline HardwarePreset BuildRecommendedHardwarePreset(const HardwareGpuInfo& gpu)
           {"lavender_native_vrs", "true"},
           {"lavender_frame_rate", "\"60\""},
           {"host_present_fps_limit", "0"},
+          {"android_gpu_turbo", air_cooled_android ? "true" : "false"},
       };
       break;
 

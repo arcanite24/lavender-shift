@@ -111,6 +111,7 @@ void Uninstall();
 
 void UpdateFromGuestScene(const DrivingAudioInput& input);
 void NotifyNotDriving();
+void TriggerUiCue(uint32_t cue);  // 0=Accept, 1=Cancel, 2=Move, 3=Error, 4=MenuOpen
 void PlayUiEvent(const char* play_name, const char* scene = nullptr, float gain = 1.0f);
 void TriggerVo(const char* trigger_id, bool interrupt = false, int32_t variant = -1);
 void TriggerCollision(float rel_speed_mps, const float pos[3], bool is_car_on_car, bool is_break,
@@ -136,6 +137,7 @@ struct RadioHudSnapshot {
   int32_t station_id = -1;
   bool off = true;
   bool popup_visible = false;
+  bool is_press = false;
   float popup_alpha = 0.0f;
   char station_name[48]{};
   char track[96]{};
@@ -159,6 +161,7 @@ void PressRadioFromUi(int dir);
 
 bool IsReady();
 bool IsActive();
+uint32_t GetAudioAbiVersion();
 void FlushAudioStemLog();
 
 // Wave 2 Desktop Playtest Session Recorder (Audio ABI v10+).

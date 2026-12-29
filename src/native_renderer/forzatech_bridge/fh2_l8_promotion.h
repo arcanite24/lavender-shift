@@ -14,8 +14,11 @@ struct Fh2PromotionDefaults {
   static constexpr uint64_t kGfxDebounceNs = 300'000'000ull;  // 300 ms
   static constexpr uint32_t kAndroidHighTargetWidth = 1920u;
   static constexpr uint32_t kAndroidHighTargetHeight = 1080u;
-  static constexpr std::string_view kAndroidHighUpscaler = "sgsr2";
-  static constexpr uint32_t kAndroidHighRenderScalePct = 75u;
+  static constexpr std::string_view kAndroidHighUpscaler = "bilinear";
+  static constexpr uint32_t kAndroidHighRenderScalePct = 100u;
+  static constexpr uint32_t kAndroidHighMsaa = 2u;
+  static constexpr uint32_t kAndroidHighQuality = 2u;
+  static constexpr uint32_t kAndroidHighAnisotropy = 8u;
   static constexpr uint32_t kAndroidTargetFps = 60u;
 };
 

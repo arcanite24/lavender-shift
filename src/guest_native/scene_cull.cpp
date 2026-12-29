@@ -72,8 +72,9 @@
 #include "diagnostics/cpu_profiler.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
-// Off by default: Pinyon measured it only on the Steam Deck (#1071).
-REXCVAR_DEFINE_BOOL(lavender_native_scene_cull, false,
+// On by default across all platforms (measured on Deck #1071; speeds up Xenos
+// fallback scenes like menus, pause, livery, and compare mode on Windows too).
+REXCVAR_DEFINE_BOOL(lavender_native_scene_cull, true,
                     "Lavender Shift",
                     "Run the render thread's per-draw pass and procedural-model culling as "
                     "native code (#1071)")
@@ -85,6 +86,36 @@ REXCVAR_DEFINE_DOUBLE(lavender_lod_distance_scale, 1.0, "Lavender Shift",
                       "limits. Above 1, coarser meshes come in sooner and items without a "
                       "mesh for their distance stop drawing sooner: fewer draws and vertices")
     .range(0.25, 8.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(lavender_shadow_lod_scale, 1.0, "Lavender Shift",
+                      "Selective LOD distance multiplier applied only to sun and local shadow "
+                      "passes (0-5, 24), leaving the main view untouched (above 1 = coarser "
+                      "shadow casters sooner)")
+    .range(0.25, 8.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(lavender_shadow_min_radius, 0.0, "Lavender Shift",
+                      "Skip small props with bounding radius below this value (metres) from "
+                      "casting sun shadows (0 = off; e.g. 0.75 skips sub-metre clutter)")
+    .range(0.0, 10.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(lavender_shadow_max_distance, 0.0, "Lavender Shift",
+                      "Clamp max sun-shadow caster distance in metres (0 = game default; "
+                      "e.g. 85 on desktop/Deck or 45 on mobile)")
+    .range(0.0, 500.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(lavender_reflection_lod_scale, 1.0, "Lavender Shift",
+                      "Selective LOD distance multiplier applied only to secondary/reflection "
+                      "views (passes 10-14), leaving the main view (pass 9) at 1.0x")
+    .range(0.25, 8.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(lavender_reflection_min_radius, 0.0, "Lavender Shift",
+                      "Skip small clutter with bounding radius below this value (metres) in "
+                      "secondary/reflection views (passes 10-14; 0 = off; e.g. 1.2)")
+    .range(0.0, 10.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(lavender_shadow_cascade_amortize, false, "Lavender Shift",
+                    "Keep Near sun-shadow cascade (0) every frame and alternate Mid/Far "
+                    "cascades (1+) on even/odd frames to cut shadow caster draws")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 // Ceiling probe for an owned world renderer (docs/BEYOND_RECOMP_RESEARCH.md,
@@ -150,14 +181,49 @@ namespace {
 constexpr uint32_t kViewSettingsHolder = 0x83600118u;
 constexpr uint32_t kCascadePlaneCount = 0x833FDF7Cu;
 
+bool SelectiveCullActive() {
+  return REXCVAR_GET(lavender_shadow_lod_scale) != 1.0 ||
+         REXCVAR_GET(lavender_shadow_min_radius) > 0.0 ||
+         REXCVAR_GET(lavender_shadow_max_distance) > 0.0 ||
+         REXCVAR_GET(lavender_reflection_lod_scale) != 1.0 ||
+         REXCVAR_GET(lavender_reflection_min_radius) > 0.0 ||
+         REXCVAR_GET(lavender_shadow_cascade_amortize);
+}
 int SkipWorld() { return REXCVAR_GET(lavender_debug_skip_world); }
-bool Enabled() { return REXCVAR_GET(lavender_native_scene_cull) || SkipWorld() != 0; }
+bool Enabled() {
+  return REXCVAR_GET(lavender_native_scene_cull) || SelectiveCullActive() || SkipWorld() != 0;
+}
 bool SkipAssetsEnabled() { return (SkipWorld() & 1) != 0; }
 
 // The squared LOD distance scale.
 float LodScale2() {
   const float scale = float(REXCVAR_GET(lavender_lod_distance_scale));
   return scale * scale;
+}
+float ShadowLodScale2() {
+  const float scale = float(REXCVAR_GET(lavender_lod_distance_scale) *
+                            REXCVAR_GET(lavender_shadow_lod_scale));
+  return scale * scale;
+}
+float ReflectionLodScale2() {
+  const float scale = float(REXCVAR_GET(lavender_lod_distance_scale) *
+                            REXCVAR_GET(lavender_reflection_lod_scale));
+  return scale * scale;
+}
+
+// Frame counter advanced once per main-view pass list change for cascade amortization.
+std::atomic<uint32_t> g_shadow_frame_counter{0};
+thread_local uint32_t tl_last_passes_ptr = 0;
+void TrackShadowFrame(uint32_t passes, int32_t pass) {
+  if (pass == 9 && passes != tl_last_passes_ptr) {
+    tl_last_passes_ptr = passes;
+    g_shadow_frame_counter.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+bool SkipAmortizedCascade(uint32_t cascade_index) {
+  if (cascade_index == 0 || !REXCVAR_GET(lavender_shadow_cascade_amortize)) return false;
+  const uint32_t frame = g_shadow_frame_counter.load(std::memory_order_relaxed);
+  return ((frame ^ cascade_index) & 1u) != 0u;
 }
 
 // ---- guest memory -------------------------------------------------------
@@ -566,16 +632,29 @@ void LightShadowPass(const Mem& m, uint32_t renderer, uint32_t item, uint32_t pa
   const uint32_t flags = m.U32(item + 4);
   const bool sun = (flags & 0x08000004) == 0x08000004;
   const bool local = (flags & 0x04000004) == 0x04000004 && !sun;
+  const float radius = m.F32(item + 16);
+  const float min_shadow_radius = float(REXCVAR_GET(lavender_shadow_min_radius));
+  if (sun && min_shadow_radius > 0.0f && radius > 0.0f && radius < min_shadow_radius) {
+    return;
+  }
+  const float max_shadow_dist = float(REXCVAR_GET(lavender_shadow_max_distance));
   if ((flags & 0x3800) && (sun || local)) {
-    const float d2 = DistanceToBox(m, item, m.U32(passes + 152) + 144);
+    const float raw_d2 = DistanceToBox(m, item, m.U32(passes + 152) + 144);
     float limit = (m.F32(renderer + 12176) + 1.0f) * m.F32(renderer + 12160);
+    if (sun && max_shadow_dist > 0.0f && max_shadow_dist < limit) {
+      limit = max_shadow_dist;
+    }
     limit *= limit;
-    if (d2 > limit) return;
+    if (raw_d2 > limit) return;
+    const float d2 = raw_d2 * ShadowLodScale2();
     int32_t level = -1;
     if (LodCull(flags, level, d2, m.F32(passes + 164), m.F32(item + 56), m.F32(item + 60),
                 m.F32(item + 64), m.U8(passes + 173))) {
       return;
     }
+  } else if (sun && max_shadow_dist > 0.0f) {
+    const float raw_d2 = DistanceToBox(m, item, m.U32(passes + 152) + 144);
+    if (raw_d2 > max_shadow_dist * max_shadow_dist) return;
   }
   // The box in the cascades' z-flipped space.
   const V3 a = {m.F32(item + 32), m.F32(item + 36), -m.F32(item + 52)};
@@ -583,23 +662,25 @@ void LightShadowPass(const Mem& m, uint32_t renderer, uint32_t item, uint32_t pa
   const uint32_t object = m.U32(item);
   const uint32_t sphere = renderer + ((m.U32(renderer + 36) + 253) << 5);
   const V3 centre = LoadV3(m, item + 20);
-  const float radius = m.F32(item + 16);
   if (sun && SphereTest(m, sphere, centre, radius)) {
     const uint32_t count = m.U32(renderer + 12224);
     const uint32_t mask = CascadeMask(m, renderer, count, a, b);
     if (mask) {
       const uint32_t list = m.U32(renderer + 13844);
       bool ranged = false;
+      bool pushed_any = false;
       for (uint32_t j = 0; j < count; ++j) {
         if (j >= 32 || !(mask & (1u << j))) continue;
+        if (SkipAmortizedCascade(j)) continue;
         plan.AddPush(m, list, j + 24, 0, object, 0);
         const uint32_t cascade = renderer + 10288 + j * 496;
         if (m.U8(cascade + 436) == 0 && !ranged) {
           plan.AddRange(a, b, cascade, list + 2560 + j * 8);
           ranged = true;
         }
+        pushed_any = true;
       }
-      plan.added = true;
+      if (pushed_any) plan.added = true;
     }
   }
   if (local && SphereTest(m, sphere, centre, radius)) {
@@ -631,6 +712,7 @@ bool PlanCull(PPCContext& ctx, uint8_t* base, Plan& plan) {
   const uint32_t drop_passes = uint32_t(REXCVAR_GET(lavender_debug_drop_passes));
   for (int32_t i = 0; i < pass_count; ++i) {
     const int32_t pass = m.S32(pass_ids + 4 * i);
+    TrackShadowFrame(passes, pass);
     if (drop_passes) {
       static std::atomic<uint64_t> pass_items[64] = {};
       static std::atomic<uint64_t> calls{0};
@@ -681,10 +763,15 @@ bool PlanCull(PPCContext& ctx, uint8_t* base, Plan& plan) {
     bool shadow = false;
     if (pass >= 0 && pass <= 5) {
       shadow = true;
+      const float min_shadow_radius = float(REXCVAR_GET(lavender_shadow_min_radius));
+      const float item_radius = m.F32(item + 16);
+      if (min_shadow_radius > 0.0f && item_radius > 0.0f && item_radius < min_shadow_radius) {
+        keep = false;
+      }
       const float reach = m.F32(passes + 168);
       if (reach <= 0.0f) {
         keep = false;
-      } else if (!((flags >> 6) & 1)) {
+      } else if (keep && !((flags >> 6) & 1)) {
         const uint32_t pd = m.U32(passes) + pass * 192;
         const V3 c = {m.F32(pd + 160), m.F32(pd + 164), -m.F32(pd + 168)};
         const V3 lo = LoadV3(m, item + 32), hi = LoadV3(m, item + 44);
@@ -694,9 +781,19 @@ bool PlanCull(PPCContext& ctx, uint8_t* base, Plan& plan) {
         if (!(Dot(d, d) <= reach)) keep = false;
       }
     }
+    const bool secondary_view = pass >= 10 && pass <= 14;
+    if (secondary_view && keep) {
+      const float min_refl_radius = float(REXCVAR_GET(lavender_reflection_min_radius));
+      const float item_radius = m.F32(item + 16);
+      if (min_refl_radius > 0.0f && item_radius > 0.0f && item_radius < min_refl_radius) {
+        keep = false;
+      }
+    }
     int32_t level = -1;
     if ((flags & 0x3800) && keep) {
-      float d2 = DistanceToBox(m, item, m.U32(passes + 152) + pass * 16) * LodScale2();
+      const float pass_lod_scale2 =
+          shadow ? ShadowLodScale2() : (secondary_view ? ReflectionLodScale2() : LodScale2());
+      float d2 = DistanceToBox(m, item, m.U32(passes + 152) + pass * 16) * pass_lod_scale2;
       if ((shadow || light) && !(d2 >= m.F32(item + 60))) d2 = m.F32(item + 60);
       bool far = false;
       if (pass == 11) {
@@ -825,7 +922,7 @@ bool CullNative(PPCContext& ctx, uint8_t* base) {
     ctx.r3.u64 = 0;
     return true;
   }
-  if (!REXCVAR_GET(lavender_native_scene_cull)) return false;
+  if (!REXCVAR_GET(lavender_native_scene_cull) && !SelectiveCullActive()) return false;
   const Mem m{base};
   // FR-3b: an item of the main view hidden in the occlusion grid is dropped
   // from every pass. Shadow-only items (no view 9) are left alone.
@@ -1003,7 +1100,10 @@ bool ModelInRange(const Mem& m, uint32_t model, V3 p, int32_t pass) {
   const float near = m.F32(b + 52), far = m.F32(b + 56);
   if (near == 0.0f && far == 0.0f) return false;
   if (near < 0.0f && far < 0.0f) return true;
-  const float d2 = dist2() * LodScale2();
+  const float scale2 =
+      uint32_t(pass) <= 5 ? ShadowLodScale2()
+                          : (pass >= 10 && pass <= 14 ? ReflectionLodScale2() : LodScale2());
+  const float d2 = dist2() * scale2;
   if (!(near < 0.0f) && d2 < near * near) return false;
   if (far < 0.0f) return true;
   return !(d2 > far * far);
@@ -1044,13 +1144,22 @@ void ModelPassCull(ModelEffects& fx, uint32_t renderer, uint32_t reference, int3
     if ((m.U32(model + 72) >> 24) & 1) {
       const uint32_t count = m.U32(renderer + 12224);
       for (uint32_t j = 0; j < count; ++j) fx.Mark(model, j + 24, 0);
-      const float max_distance = m.F32(renderer + 12232);
-      if (BoxSphereTest(m, sphere, fa, fb, &max_distance)) {
+      float max_distance = m.F32(renderer + 12232);
+      const float max_shadow_dist = float(REXCVAR_GET(lavender_shadow_max_distance));
+      if (max_shadow_dist > 0.0f && max_shadow_dist * max_shadow_dist < max_distance) {
+        max_distance = max_shadow_dist * max_shadow_dist;
+      }
+      const float min_shadow_radius = float(REXCVAR_GET(lavender_shadow_min_radius));
+      const V3 h_box = {(hi.x - lo.x) * 0.5f, (hi.y - lo.y) * 0.5f, (hi.z - lo.z) * 0.5f};
+      const bool too_small =
+          min_shadow_radius > 0.0f && Dot(h_box, h_box) < min_shadow_radius * min_shadow_radius;
+      if (!too_small && BoxSphereTest(m, sphere, fa, fb, &max_distance)) {
         const uint32_t mask = CascadeMask(m, renderer, count, lo, hi);
         if (mask) {
           bool ranged = false;
           for (uint32_t j = 0; j < count; ++j) {
             if (j >= 32 || !(mask & (1u << j))) continue;
+            if (SkipAmortizedCascade(j)) continue;
             const uint32_t list = m.U32(renderer + 13844);
             fx.Push(list + 1920 + j * 80, reference, 0, 1);
             const uint32_t cascade = renderer + 10288 + j * 496;
@@ -1140,7 +1249,7 @@ void ModelPassCull(ModelEffects& fx, uint32_t renderer, uint32_t reference, int3
 
 bool ModelCullNative(PPCContext& ctx, uint8_t* base) {
   if (SkipWorld() & 2) return true;
-  if (!REXCVAR_GET(lavender_native_scene_cull)) return false;
+  if (!REXCVAR_GET(lavender_native_scene_cull) && !SelectiveCullActive()) return false;
   ModelEffects fx{ctx, base, Mem{base}, nullptr};
   ModelPassCull(fx, ctx.r3.u32, ctx.r4.u32, ctx.r5.s32, ctx.r6.u32, ctx.r7.u8);
   return true;

@@ -1,7 +1,15 @@
 #include "platform/hardware_profile.h"
 
+#include <algorithm>
+#include <cctype>
 #include <string>
 #include <string_view>
+
+#if defined(__ANDROID__)
+#include <filesystem>
+#include <fstream>
+#include <sys/system_properties.h>
+#endif
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -22,7 +30,91 @@ std::string UnquoteLiteral(std::string_view literal) {
   return std::string(literal);
 }
 
+#if defined(__ANDROID__)
+std::string ToLowerAscii(std::string_view s) {
+  std::string out(s);
+  std::transform(out.begin(), out.end(), out.begin(),
+                 [](unsigned char c) { return char(std::tolower(c)); });
+  return out;
+}
+
+bool ContainsAny(std::string_view hay, std::initializer_list<std::string_view> needles) {
+  for (std::string_view n : needles) {
+    if (hay.find(n) != std::string_view::npos) return true;
+  }
+  return false;
+}
+#endif
+
 }  // namespace
+
+bool IsAirCooledAndroidDevice() {
+#if defined(__ANDROID__)
+  static const bool detected = [] {
+    auto read_small_lower = [](const std::string& path) -> std::string {
+      std::ifstream in(path);
+      if (!in) return {};
+      std::string line;
+      std::getline(in, line);
+      return ToLowerAscii(line);
+    };
+    // 1. Direct sysfs active cooling / fan detection (works for built-in fans
+    //    and attached active coolers whenever SELinux allows reading).
+    for (int i = 0; i < 64; ++i) {
+      const std::string type =
+          read_small_lower("/sys/class/thermal/cooling_device" + std::to_string(i) + "/type");
+      if (!type.empty() && type.find("fan") != std::string::npos) {
+        return true;
+      }
+    }
+    std::error_code ec;
+    for (int i = 0; i < 16; ++i) {
+      const std::string dir = "/sys/class/hwmon/hwmon" + std::to_string(i);
+      if (std::filesystem::exists(dir + "/fan1_input", ec)) {
+        return true;
+      }
+      const std::string name = read_small_lower(dir + "/name");
+      if (!name.empty() && name.find("fan") != std::string::npos) {
+        return true;
+      }
+    }
+    if (std::filesystem::is_directory("/sys/class/leds", ec)) {
+      for (const auto& entry : std::filesystem::directory_iterator("/sys/class/leds", ec)) {
+        if (ec) break;
+        const std::string name = ToLowerAscii(entry.path().filename().string());
+        if (name.find("fan") != std::string::npos) {
+          return true;
+        }
+      }
+    }
+    // 2. Android system properties for known active-fan gaming handhelds and
+    //    fan-cooled gaming devices (SELinux may hide thermal/hwmon nodes).
+    auto get_prop = [](const char* key) -> std::string {
+      char buf[PROP_VALUE_MAX] = {};
+      const int len = __system_property_get(key, buf);
+      return len > 0 ? ToLowerAscii(std::string_view(buf, static_cast<size_t>(len)))
+                     : std::string{};
+    };
+    const std::string id = get_prop("ro.product.manufacturer") + " " + get_prop("ro.product.brand") +
+                           " " + get_prop("ro.product.model") + " " + get_prop("ro.product.device") +
+                           " " + get_prop("ro.product.board");
+    if (ContainsAny(id, {"ayn", "odin", "thor", "retroid", "rp4", "rp5", "pocket 4", "pocket 5",
+                         "pocket mini", "pocket flip", "ayaneo", "redmagic", "nx709", "nx719",
+                         "nx729", "nx769", "nx789", "np05j", "rg556", "rg557", "rg406", "rg cube",
+                         "rgcube", "razer edge", "pimax", "abxylute", "onexplayer", "duel 2",
+                         "l70081"})) {
+      return true;
+    }
+    if (id.find("gpd") != std::string::npos && ContainsAny(id, {"xp", "q9"})) {
+      return true;
+    }
+    return false;
+  }();
+  return detected;
+#else
+  return false;
+#endif
+}
 
 HardwareGpuInfo ProbeActiveGpu(const rex::ui::GraphicsProvider* provider) {
   HardwareGpuInfo info;
@@ -45,7 +137,7 @@ HardwareGpuInfo ProbeActiveGpu(const rex::ui::GraphicsProvider* provider) {
 }
 
 HardwarePreset RecommendHardwarePreset(const HardwareGpuInfo& gpu) {
-  return BuildRecommendedHardwarePreset(gpu);
+  return BuildRecommendedHardwarePreset(gpu, IsAirCooledAndroidDevice());
 }
 
 size_t ApplyRecommendedDefaultsIfUnset(const HardwarePreset& preset,
