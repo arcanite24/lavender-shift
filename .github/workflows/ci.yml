@@ -27,8 +27,33 @@ jobs:
           if ($failed) { exit 1 }
       - name: Python tools compile
         run: python -m py_compile (Get-ChildItem tools -Filter *.py).FullName
+      - name: Python unit tests
+        run: python -m unittest discover -s tools/tests -p "test_*.py"
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
       - name: Launcher builds
         run: dotnet build launcher/LavenderShift.Launcher -c Release
+
+  host-tests:
+    # The C++ host tests and GPU plugin built without game files
+    # (LAVENDER_SHIFT_HOST_TESTS_ONLY=ON): nothing from the disc is needed.
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Provision the pinned toolchain
+        shell: powershell
+        run: .\tools\provision-toolchain.ps1
+      - name: Keep the Build Tools installer logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-tools-installer-logs
+          path: .local/logs/build-tools-installer/
+          if-no-files-found: ignore
+      - name: Build and run the host tests
+        shell: powershell
+        run: .\tools\ci-host-tests.ps1

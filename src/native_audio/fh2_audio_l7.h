@@ -437,12 +437,14 @@ inline bool WalkFh2RadioStationMapNode(AddrValidFn&& addr_valid, ReadU32Fn&& rea
       }
     } else {
       uint32_t parent = read_u32(node + Fh2AudioL7Layout::kRadioNodeParentOfs);
+      if (parent == node) return false;
       for (uint32_t g = 0u; g < 32u; ++g) {
         if (!addr_valid(parent, 48u)) return false;
         if (read_u8(parent + Fh2AudioL7Layout::kRadioNodeIsNilOfs) != 0u) break;
         if (node != read_u32(parent + Fh2AudioL7Layout::kRadioNodeRightOfs)) break;
         node = parent;
         parent = read_u32(parent + Fh2AudioL7Layout::kRadioNodeParentOfs);
+        if (parent == node) return false;
         if (g == 31u) return false;
       }
       node = parent;

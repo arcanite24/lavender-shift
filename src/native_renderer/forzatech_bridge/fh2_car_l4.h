@@ -889,7 +889,10 @@ inline bool ReadFh2ActiveAeroDeploy(AddrValidFn&& addr_valid, ReadU32Fn&& read_u
       }
     }
   }
-  if (!any_clip) return false;
+  if (!any_clip) {
+    if (out_diag) *out_diag = {};
+    return false;
+  }
   if (out_diag) out_diag->max_deploy = max_deploy;
   out_deploy = max_deploy;
   return true;

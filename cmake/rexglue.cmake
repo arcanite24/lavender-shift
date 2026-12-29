@@ -30,6 +30,11 @@ if(NOT MSVC)
     add_compile_options($<$<CONFIG:Release>:-O3> $<$<CONFIG:Release>:-DNDEBUG>)
 endif()
 
+# CI has no game, so no generated code: configure only the SDK runtime and
+# the host-side tests, which need neither.
+option(LAVENDER_SHIFT_HOST_TESTS_ONLY
+    "Configure only host-side tests without generated game code" OFF)
+
 # SDK version
 # Set REXSDK_VERSION to pin a specific SDK version.
 # Otherwise, the version of the SDK that generated this file is used.
@@ -144,6 +149,7 @@ elseif(REXGLUE_RECOMP_DEBUG_INFO STREQUAL "line-tables-only")
         $<$<CXX_COMPILER_ID:Clang,AppleClang>:-gline-tables-only>)
 endif()
 
+if(NOT LAVENDER_SHIFT_HOST_TESTS_ONLY)
 # Include entrypoint generated code if codegen has been run.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.local/generated/default/sources.cmake")
     include(.local/generated/default/sources.cmake)
@@ -252,3 +258,4 @@ add_custom_target(lavender_shift_codegen
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.local/generated/default/dll_targets.cmake")
     include(.local/generated/default/dll_targets.cmake)
 endif()
+endif()  # NOT LAVENDER_SHIFT_HOST_TESTS_ONLY
