@@ -139,7 +139,6 @@ std::optional<Fh1Archive> Fh1Archive::Open(const std::filesystem::path& path) {
   if (end_record == SIZE_MAX) {
     return std::nullopt;
   }
-  const uint16_t entry_count = Read16(&tail[end_record + 10]);
   const uint32_t directory_size = Read32(&tail[end_record + 12]);
   const uint32_t directory_offset = Read32(&tail[end_record + 16]);
   if (uint64_t(directory_offset) + directory_size > file_size) {
@@ -153,7 +152,7 @@ std::optional<Fh1Archive> Fh1Archive::Open(const std::filesystem::path& path) {
   Fh1Archive archive;
   archive.path_ = path;
   size_t at = 0;
-  for (uint16_t index = 0; index < entry_count; ++index) {
+  while (at < directory.size()) {
     if (directory.size() - at < kCentralHeaderSize ||
         Read32(&directory[at]) != kCentralHeaderSignature) {
       return std::nullopt;

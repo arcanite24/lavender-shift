@@ -21,6 +21,7 @@
 
 #include "diagnostics.h"
 #include "guest_memory.h"
+#include "head_tracking/head_tracking.h"
 #include "ui/hostui/fh1_archive.h"
 
 REXCVAR_DEFINE_BOOL(lavender_immersive_camera, true, "Lavender Shift",
@@ -59,9 +60,23 @@ constexpr CameraLayers kLayers[] = {
 #include "mods/immersive_camera_layers.inc"
 };
 
+// Six 6-DoF OpenTrack head-tracking layers (groups 5..10: yaw, pitch, roll in
+// degrees; x, y, z in metres) appended to DriverCam and Hood. Noise output is
+// [0, 0] so they contribute zero unless head_tracking is enabled and
+// LavenderImmersiveCameraLayer writes the current pose factor.
+constexpr int kHeadTrackingLayerCount = 6;
+constexpr const char* kHeadTrackingLayersXml = R"xml(
+    <Layer Enabled="1" InputType="ConstantOne" NoiseType="Sin" OutputType="CarSpaceYPROffset" InputTakeDerivative="0" InputMagAttackDecay="0" InputToNoiseFreqMapping="Linear" NoiseFreq="0.000000" NoiseSeed="0.042900" NoiseOutputRangeMin="0.000000" NoiseOutputRangeMax="0.000000" InputToParamMapping="ConstantOne" Param.x="1.000000" Param.y="0.000000" Param.z="0.000000" Param.w="0.000000" Sprung="0"/>
+    <Layer Enabled="1" InputType="ConstantOne" NoiseType="Sin" OutputType="CarSpaceYPROffset" InputTakeDerivative="0" InputMagAttackDecay="0" InputToNoiseFreqMapping="Linear" NoiseFreq="0.000000" NoiseSeed="0.043100" NoiseOutputRangeMin="0.000000" NoiseOutputRangeMax="0.000000" InputToParamMapping="ConstantOne" Param.x="0.000000" Param.y="1.000000" Param.z="0.000000" Param.w="0.000000" Sprung="0"/>
+    <Layer Enabled="1" InputType="ConstantOne" NoiseType="Sin" OutputType="CarSpaceYPROffset" InputTakeDerivative="0" InputMagAttackDecay="0" InputToNoiseFreqMapping="Linear" NoiseFreq="0.000000" NoiseSeed="0.043300" NoiseOutputRangeMin="0.000000" NoiseOutputRangeMax="0.000000" InputToParamMapping="ConstantOne" Param.x="0.000000" Param.y="0.000000" Param.z="1.000000" Param.w="0.000000" Sprung="0"/>
+    <Layer Enabled="1" InputType="ConstantOne" NoiseType="Sin" OutputType="CarSpaceXYZOffset" InputTakeDerivative="0" InputMagAttackDecay="0" InputToNoiseFreqMapping="Linear" NoiseFreq="0.000000" NoiseSeed="0.043500" NoiseOutputRangeMin="0.000000" NoiseOutputRangeMax="0.000000" InputToParamMapping="ConstantOne" Param.x="1.000000" Param.y="0.000000" Param.z="0.000000" Param.w="0.000000" Sprung="0"/>
+    <Layer Enabled="1" InputType="ConstantOne" NoiseType="Sin" OutputType="CarSpaceXYZOffset" InputTakeDerivative="0" InputMagAttackDecay="0" InputToNoiseFreqMapping="Linear" NoiseFreq="0.000000" NoiseSeed="0.043700" NoiseOutputRangeMin="0.000000" NoiseOutputRangeMax="0.000000" InputToParamMapping="ConstantOne" Param.x="0.000000" Param.y="1.000000" Param.z="0.000000" Param.w="0.000000" Sprung="0"/>
+    <Layer Enabled="1" InputType="ConstantOne" NoiseType="Sin" OutputType="CarSpaceXYZOffset" InputTakeDerivative="0" InputMagAttackDecay="0" InputToNoiseFreqMapping="Linear" NoiseFreq="0.000000" NoiseSeed="0.043900" NoiseOutputRangeMin="0.000000" NoiseOutputRangeMax="0.000000" InputToParamMapping="ConstantOne" Param.x="0.000000" Param.y="0.000000" Param.z="1.000000" Param.w="0.000000" Sprung="0"/>
+)xml";
+
 // Bumped when the layers or the way the archive is built change, so a cached
 // archive is built again.
-constexpr int kBuildVersion = 2;
+constexpr int kBuildVersion = 3;
 
 uint16_t Get16(const std::vector<uint8_t>& data, size_t at) {
   return uint16_t(data[at] | data[at + 1] << 8);
@@ -96,15 +111,25 @@ std::optional<std::string> AddLayers(std::string xml) {
     if (quote == std::string::npos) return std::nullopt;
     const int stock = std::atoi(xml.substr(number, quote - number).c_str());
     if (stock <= 0) return std::nullopt;
-    xml.replace(number, quote - number, std::to_string(stock + entry.count));
+    const std::string_view cam(entry.camera);
+    const bool add_head_tracking = (cam == "DriverCam" || cam == "Hood");
+    const int added_count = entry.count + (add_head_tracking ? kHeadTrackingLayerCount : 0);
+    xml.replace(number, quote - number, std::to_string(stock + added_count));
     const std::string close = std::string("</") + entry.camera + ">";
     const size_t end = xml.find(close, number);
     if (end == std::string::npos) return std::nullopt;
     // At the start of the closing tag's line; the layers end with a newline.
     const size_t line = xml.rfind('\n', end);
+    std::string combined;
     std::string_view layers(entry.layers);
     if (!layers.empty() && layers.front() == '\n') layers.remove_prefix(1);
-    xml.insert(line == std::string::npos ? end : line + 1, layers);
+    combined.append(layers);
+    if (add_head_tracking) {
+      std::string_view ht(kHeadTrackingLayersXml);
+      if (!ht.empty() && ht.front() == '\n') ht.remove_prefix(1);
+      combined.append(ht);
+    }
+    xml.insert(line == std::string::npos ? end : line + 1, combined);
   }
   return xml;
 }
@@ -248,7 +273,7 @@ std::string Stamp(std::initializer_list<std::filesystem::path> sources) {
 
 std::filesystem::path BuildImmersiveCamera(const std::filesystem::path& game_data_root,
                                            const std::filesystem::path& cache_root) {
-  if (!REXCVAR_GET(lavender_immersive_camera)) return {};
+  if (!REXCVAR_GET(lavender_immersive_camera) && !REXCVAR_GET(head_tracking)) return {};
   const auto source = game_data_root / "media" / "camera.zip";
   const auto root = cache_root / "immersive_camera";
   const auto manifest_source = game_data_root / "media" / "zipmanifest.xml";
@@ -321,7 +346,10 @@ void LavenderImmersiveCameraLayer(PPCRegister& r1, PPCRegister& r31) {
   using namespace lavender_shift::guest;
   const double scales[] = {REXCVAR_GET(lavender_camera_gforce), REXCVAR_GET(lavender_camera_lean),
                            REXCVAR_GET(lavender_camera_shake), REXCVAR_GET(lavender_camera_head)};
-  if (std::all_of(std::begin(scales), std::end(scales), [](double s) { return s == 1.0; })) {
+  // The head layers' noise range is 0 to 0, so they are still without us.
+  const bool head_tracking = REXCVAR_GET(head_tracking);
+  if (!head_tracking &&
+      std::all_of(std::begin(scales), std::end(scales), [](double s) { return s == 1.0; })) {
     return;
   }
   const uint32_t layer = r31.u32;
@@ -331,7 +359,22 @@ void LavenderImmersiveCameraLayer(PPCRegister& r1, PPCRegister& r31) {
   const double fraction = double(tagged) - std::floor(double(tagged));
   const double group = (fraction - 0.0419) / 0.0002;
   const double nearest = std::round(group);
-  if (nearest < 1.0 || nearest > 4.0 || std::abs(group - nearest) > 0.25) return;
+  if (nearest < 1.0 || nearest > 10.0 || std::abs(group - nearest) > 0.25) return;
+  if (nearest >= 5.0) {
+    // Head tracking: groups 5-10 are unit offsets for yaw, pitch, roll
+    // (degrees) and x, y, z (metres), 0 unless head tracking is on.
+    // ForzaTech pitches and rolls opposite to OpenTrack's positive sign.
+    if (!head_tracking) return;
+    static constexpr float kSigns[] = {1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
+    const size_t axis = size_t(nearest) - 5;
+    static std::atomic<bool> seen{};
+    if (!seen.exchange(true, std::memory_order_relaxed)) {
+      lavender_shift::diagnostics::RecordEvent("camera.head_tracking.layers", {});
+    }
+    const auto pose = lavender_shift::head_tracking::Current();
+    StoreF32(r1.u32 + 96u, pose[axis] * kSigns[axis]);
+    return;
+  }
   const size_t index = size_t(nearest) - 1;
   const double scale = scales[index];
   if (scale == 1.0) return;

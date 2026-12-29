@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <rex/ui/upscaler.h>
+#include <rex/ui/window.h>
 
 #include "config/host_config.h"
 #include "platform/hardware_profile.h"
@@ -33,6 +34,14 @@ struct SettingsServices {
   std::function<std::vector<rex::ui::UpscalerInfo>()> upscalers;
   // The presenter's frame generators; no FRAME GENERATION row without one.
   std::function<std::vector<rex::ui::UpscalerInfo>()> frame_generators;
+  // Connected displays, active display info, and supported Vulkan present modes.
+  std::function<std::vector<rex::ui::Window::DisplayMonitorInfo>()> enumerate_displays;
+  std::function<rex::ui::Window::DisplayMonitorInfo()> current_display;
+  std::function<uint32_t()> supported_present_modes;
+  // SAVE PHOTO: saves the frame behind the menu as a PNG, as F8 saves it.
+  std::function<void()> save_photo;
+  // RETURN TO LAUNCHER: flushes saves/photos/shutdown and opens the launcher.
+  std::function<void()> return_to_launcher;
   // Closes the window the way its close button does; no row without it.
   std::function<void()> quit;
   // The player's .cube colour LUTs; no COLOUR LUT row without one.
@@ -54,5 +63,8 @@ struct SettingsServices {
 std::unique_ptr<hostui::MenuScreen> CreateSettingsMenu(hostui::HostUi& host_ui,
                                                        config::HostConfig& config,
                                                        SettingsServices services = {});
+
+// Master volume, 0 to 100, applied to the output mix.
+void ApplyMasterVolume();
 
 }  // namespace lavender_shift::ui

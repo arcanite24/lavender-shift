@@ -21,11 +21,13 @@
 #include "dev_options.h"
 #include "graphics_hooks.h"
 #include "guest_memory.h"
+#include "head_tracking/head_tracking.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "oracle_trace.h"
 #include "render_settings.h"
 #include "simulation_hooks.h"
 #include "stall_dump.h"
+#include "telemetry/telemetry_probe.h"
 #include "trainer.h"
 #include "wide_view.h"
 #include "diagnostics.h"
@@ -110,6 +112,8 @@ void LavenderObserveSimulationDelta(PPCRegister& f31) {
   lavender_shift::music::SetInGame(lavender_shift::ai_driver::GameMode() != 0xFFFFFFFFu);
   lavender_shift::audio_mix::Update();
   lavender_shift::trainer::Update(seconds);
+  lavender_shift::telemetry::Update();
+  lavender_shift::head_tracking::Update();
   lavender_shift::oracle_trace::OnSimulationStep(seconds);
   lavender_shift::graphics::LogHookCalls();
   lavender_shift::stall::NoteFrame();

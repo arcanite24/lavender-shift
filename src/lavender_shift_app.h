@@ -2,18 +2,23 @@
 
 #pragma once
 
+#include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
-
-#include <rex/ui/window_listener.h>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include <rex/image_info.h>
+#include <rex/kernel/xam/ui_provider.h>
 #include <rex/rex_app.h>
+#include <rex/ui/window_listener.h>
 
 #include "config/host_config.h"
 #include "save_backups.h"
 #include "save_sync.h"
-#include <rex/kernel/xam/ui_provider.h>
 #include "ui/frame_inspector.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/session_overlay.h"
@@ -38,16 +43,34 @@ class LavenderShiftApp : public rex::ReXApp {
  protected:
   void OnPreSetup(rex::RuntimeConfig& config) override;
   void OnConfigurePaths(rex::PathConfig& paths) override;
+  std::optional<rex::PathConfig> OnFinalizePaths(
+      const rex::PathConfig& defaults,
+      std::function<void(rex::PathConfig)> resume) override;
   void OnPostInitLogging() override;
+  void OnConfigureFonts(ImFontAtlas* atlas) override;
+  void OnConfigureStyle(ImGuiStyle& imgui_style, rex::ui::Style& ui_style) override;
+  // A failed graphics start explains itself and exits 1308 rather than
+  // returning 1, which launchers report as a crash.
+  bool SetupPresentation() override;
+  void OnPostLoadXexImage() override;
   void OnPostSetup() override;
-  void OnShutdown() override;
+  void OnPreLaunchModule() override;
+  void OnPostLaunchModule(rex::system::XThread* thread) override;
   bool ShouldStartModuleThread() override;
+  void OnGuestThreadExit(rex::system::XThread* thread) override;
+  bool OnWindowCloseRequested() override;
+  // RETURN TO LAUNCHER: flushes saves/shutdown and returns to the launcher.
+  void ReturnToLauncherFromMenu();
+  // QUIT GAME / EXIT APP and the quit key: closes cleanly.
+  void QuitFromMenu();
+  void OnShutdown() override;
 
  private:
+  void RecordShutdownOnce();
+  void ExportSaveSync();
   // The in-game settings menu (F6, or Back+Start on a pad).
   void ToggleSettingsMenu();
   bool EnsureHostUi();
-  void QuitFromMenu();
   // Recreates the swapchain, for settings it reads when it is created.
   void RefreshSurface();
   // The desktop frame inspector (Ctrl+F8), Pinyon Shift's.
@@ -72,8 +95,10 @@ class LavenderShiftApp : public rex::ReXApp {
   };
   ResizeListener resize_listener_{*this};
   bool resize_listener_added_ = false;
+  bool touch_pad_listener_added_ = false;
   bool narrow_view_ = true;
 
+  std::atomic_bool shutdown_recorded_{false};
   std::unique_ptr<lavender_shift::config::HostConfig> host_config_;
   std::unique_ptr<lavender_shift::hostui::HostUi> host_ui_;
   std::unique_ptr<lavender_shift::SaveBackups> save_backups_;
@@ -94,4 +119,6 @@ class LavenderShiftApp : public rex::ReXApp {
   void PostToast(std::string heading, std::string title, std::string detail);
   std::unique_ptr<rex::kernel::xam::XamUiProvider> xam_dialogs_;
   std::filesystem::path user_root_;
+  // Worker awaiting Vulkan AOT pipeline precompilation before exiting.
+  std::thread aot_precompile_thread_;
 };

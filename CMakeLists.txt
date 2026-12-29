@@ -7,6 +7,21 @@
 cmake_minimum_required(VERSION 3.25)
 project(lavender_shift LANGUAGES C CXX)
 
+# Guard against empty Release optimization flags (e.g. Clang on Windows
+# initialized from a cached preset or environment with blank *_FLAGS_RELEASE),
+# which silently compiles generated PPC code and the host bridge at -O0.
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT MSVC AND
+   CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    if(NOT CMAKE_CXX_FLAGS_RELEASE MATCHES "(^| )-O([1-3s]|fast)($| )")
+        message(WARNING "CMAKE_CXX_FLAGS_RELEASE ('${CMAKE_CXX_FLAGS_RELEASE}') lacks optimization flags; forcing '-O3 -DNDEBUG'")
+        set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG" CACHE STRING "Flags used by the CXX compiler during RELEASE builds." FORCE)
+    endif()
+    if(NOT CMAKE_C_FLAGS_RELEASE MATCHES "(^| )-O([1-3s]|fast)($| )")
+        message(WARNING "CMAKE_C_FLAGS_RELEASE ('${CMAKE_C_FLAGS_RELEASE}') lacks optimization flags; forcing '-O3 -DNDEBUG'")
+        set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG" CACHE STRING "Flags used by the C compiler during RELEASE builds." FORCE)
+    endif()
+endif()
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -77,7 +92,13 @@ endif()
 if(NOT LAVENDER_SHIFT_HOST_TESTS_ONLY)
 set(LAVENDER_SHIFT_SOURCES
     src/main.cpp
+    src/cpu_baseline_guard.cpp
     src/lavender_shift_app.cpp
+    src/auto_start.cpp
+    src/head_tracking/head_tracking.cpp
+    src/telemetry/forza_dash.cpp
+    src/telemetry/telemetry_out.cpp
+    src/telemetry/telemetry_probe.cpp
     src/diagnostics.cpp
     src/diagnostics/cpu_profiler.cpp
     src/diagnostics/frame_profiler.cpp
@@ -145,8 +166,10 @@ set(LAVENDER_SHIFT_SOURCES
     src/platform/graphics_probe.cpp
     src/platform/hardware_profile.cpp
     src/ui/frame_inspector.cpp
+    src/ui/host_style.cpp
     src/ui/music.cpp
     src/ui/settings_menu.cpp
+    src/ui/touch_pad.cpp
     src/ui/xam_dialogs.cpp
     src/ui/hostui/bitmap_font.cpp
     src/ui/hostui/fh1_archive.cpp
@@ -154,6 +177,8 @@ set(LAVENDER_SHIFT_SOURCES
     src/ui/hostui/host_ui.cpp
     src/ui/hostui/menu.cpp
     src/ui/hostui/pad_glyphs.cpp
+    src/ui/hostui/ui4_menu_renderer.cpp
+    src/ui/hostui/ui4_scene_loader.cpp
     src/ui/hostui/vector_font.cpp
     src/ui/hostui/xds_texture.cpp
 )
@@ -176,6 +201,15 @@ elseif(ANDROID)
     add_library(lavender_shift SHARED ${LAVENDER_SHIFT_SOURCES})
     set_target_properties(lavender_shift PROPERTIES OUTPUT_NAME main)
     target_link_options(lavender_shift PRIVATE -Wl,-Bsymbolic-functions)
+    set(LAVENDER_SHIFT_SYMBOL_ORDER_FILE "" CACHE FILEPATH
+        "Optional lld symbol ordering file for libmain (from a probe build); empty for none")
+    if(LAVENDER_SHIFT_SYMBOL_ORDER_FILE)
+        target_link_options(lavender_shift PRIVATE
+            "-Wl,--symbol-ordering-file=${LAVENDER_SHIFT_SYMBOL_ORDER_FILE}"
+            -Wl,--no-warn-symbol-ordering)
+        set_property(TARGET lavender_shift APPEND PROPERTY LINK_DEPENDS
+            "${LAVENDER_SHIFT_SYMBOL_ORDER_FILE}")
+    endif()
 else()
     add_executable(lavender_shift ${LAVENDER_SHIFT_SOURCES})
 endif()
@@ -197,7 +231,7 @@ endif()
 rexglue_setup_target(lavender_shift GPU_PLUGINS fh1)
 # The crash reporter writes minidumps and symbolized stacks.
 if(WIN32)
-    target_link_libraries(lavender_shift PRIVATE dbghelp)
+    target_link_libraries(lavender_shift PRIVATE dbghelp ws2_32)
     set(_lavender_win_manifest "${CMAKE_CURRENT_SOURCE_DIR}/config/lavender-shift-windows.manifest")
     target_link_options(lavender_shift PRIVATE
         "LINKER:/MANIFEST:EMBED"
@@ -321,6 +355,10 @@ add_executable(lavender_shift_save_sync_test EXCLUDE_FROM_ALL
 )
 target_include_directories(lavender_shift_save_sync_test PRIVATE src)
 target_link_libraries(lavender_shift_save_sync_test PRIVATE rex::runtime)
+if(WIN32)
+    add_executable(lavender_shift_thread_sampler EXCLUDE_FROM_ALL tools/thread_sampler.cpp)
+    target_link_libraries(lavender_shift_thread_sampler PRIVATE dbghelp)
+endif()
 endif()  # NOT LAVENDER_SHIFT_HOST_TESTS_ONLY
 
 if(NOT ANDROID)
@@ -331,11 +369,17 @@ if(NOT ANDROID)
         coherent_pose_tests
         readable_page_cache_tests
         fh2_symbols_tests
+        host_config_tests
         fh2_car_l4_tests
         fh2_l8_promotion_tests
         fh2_ui4_bridge_tests
         cpu_profiler_tests
         session_recorder_tests
+        forza_dash_tests
+        head_tracking_tests
+        hostui_tests
+        ui4_menu_scene_tests
+        pad_chord_tests
     )
 
     add_executable(bridge_view_policy_tests
@@ -485,6 +529,96 @@ if(NOT ANDROID)
     )
     target_include_directories(session_recorder_tests PRIVATE src)
     add_test(NAME session_recorder_tests COMMAND session_recorder_tests)
+
+    add_executable(host_config_tests
+        tests/config/host_config_test.cpp
+        src/config/host_config.cpp
+    )
+    target_include_directories(host_config_tests PRIVATE src)
+    add_test(NAME host_config_tests COMMAND host_config_tests)
+
+    add_executable(forza_dash_tests
+        tests/telemetry/forza_dash_test.cpp
+        src/telemetry/forza_dash.cpp
+    )
+    target_include_directories(forza_dash_tests PRIVATE src)
+    add_test(NAME forza_dash_tests COMMAND forza_dash_tests)
+
+    add_executable(head_tracking_tests
+        tests/head_tracking/head_tracking_test.cpp
+        src/head_tracking/head_tracking.cpp
+    )
+    target_include_directories(head_tracking_tests PRIVATE src)
+    target_link_libraries(head_tracking_tests PRIVATE rex::runtime)
+    if(WIN32)
+        target_link_libraries(head_tracking_tests PRIVATE ws2_32)
+        add_custom_command(TARGET head_tracking_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:head_tracking_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside head_tracking_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME head_tracking_tests COMMAND head_tracking_tests)
+
+    add_executable(hostui_tests
+        tests/ui/hostui_test.cpp
+        src/ui/hostui/bitmap_font.cpp
+        src/ui/hostui/fh1_archive.cpp
+        src/ui/hostui/glyph_atlas.cpp
+        src/ui/hostui/menu.cpp
+        src/ui/hostui/pad_glyphs.cpp
+        src/ui/hostui/vector_font.cpp
+        src/ui/hostui/xds_texture.cpp
+    )
+    target_include_directories(hostui_tests PRIVATE src)
+    target_link_libraries(hostui_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET hostui_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:hostui_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside hostui_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME hostui_tests COMMAND hostui_tests)
+
+    add_executable(ui4_menu_scene_tests
+        tests/ui/ui4_menu_scene_test.cpp
+        src/ui/hostui/ui4_scene_loader.cpp
+        src/ui/hostui/fh1_archive.cpp
+        src/ui/hostui/xds_texture.cpp
+    )
+    target_include_directories(ui4_menu_scene_tests PRIVATE src)
+    target_link_libraries(ui4_menu_scene_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET ui4_menu_scene_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:ui4_menu_scene_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside ui4_menu_scene_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME ui4_menu_scene_tests COMMAND ui4_menu_scene_tests
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+
+    add_executable(pad_chord_tests
+        tests/input/pad_chord_test.cpp
+    )
+    target_link_libraries(pad_chord_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET pad_chord_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:pad_chord_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside pad_chord_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME pad_chord_tests COMMAND pad_chord_tests)
 
     # These checks use assert; Release must execute them instead of compiling
     # away the test operations themselves.

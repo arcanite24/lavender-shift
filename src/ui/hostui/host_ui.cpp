@@ -19,6 +19,8 @@
 #include <rex/ui/windowed_app_context.h>
 
 #include "diagnostics.h"
+#include "native_audio/forzatech_audio_bridge.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "ui/hostui/fh1_archive.h"
 #include "ui/hostui/pad_glyphs.h"
 #include "ui/hostui/xds_texture.h"
@@ -69,9 +71,16 @@ constexpr uint32_t kBackdropRight = Rgba(8, 6, 12, 150);
 
 // Fonts.zip members; the "ru" variants add Cyrillic to the same design.
 constexpr const char* kFontMembers[][2] = {
-    {"eru_vector_aa.dt", "e_vector_aa.dt"},  // heavy italic display (pause menu items)
-    {"bru_vector_aa.dt", "b_vector_aa.dt"},  // condensed slab (help bar, values)
+    {"eru_vector_aa.dt", "e_vector_aa.dt"},  // horizon_e: heavy italic display
+    {"bru_vector_aa.dt", "b_vector_aa.dt"},  // horizon_b: condensed slab (help bar, values)
+    {"dru_vector_aa.dt", "d_vector_aa.dt"},  // horizon_d: row headings & card titles
+    {"aru_vector_aa.dt", "a_vector_aa.dt"},  // horizon_a: description body copy
 };
+
+constexpr uint32_t kUiCueAccept = 0u;
+constexpr uint32_t kUiCueCancel = 1u;
+constexpr uint32_t kUiCueMove = 2u;
+constexpr uint32_t kUiCueMenuOpen = 4u;
 
 std::unique_ptr<ImmediateTexture> LoadTexture(rex::ui::ImmediateDrawer& drawer,
                                               const Fh1Archive& archive, std::string_view name,
@@ -159,6 +168,50 @@ void HostUi::ShowToast(ToastSpec spec) {
   if (!LoadAssets()) {
     return;
   }
+  if (spec.style == ToastSpec::Style::kPlain) {
+    auto key_for = [](const ToastSpec& s) -> std::string_view {
+      if (!s.replace_key.empty()) return s.replace_key;
+      if (s.heading.rfind("BUG REPORT", 0) == 0) return "BUG REPORT";
+      return s.heading;
+    };
+    const std::string key(key_for(spec));
+    const auto now = std::chrono::steady_clock::now();
+    // Remove any pending queued plain toast with the same coalescing key.
+    for (size_t i = 1; i < toasts_.size();) {
+      if (toasts_[i].spec.style == ToastSpec::Style::kPlain && key_for(toasts_[i].spec) == key) {
+        toasts_.erase(toasts_.begin() + ptrdiff_t(i));
+      } else {
+        ++i;
+      }
+    }
+    // If the currently visible front toast shares the same key, update it in place.
+    if (!toasts_.empty() && toasts_.front().spec.style == ToastSpec::Style::kPlain &&
+        key_for(toasts_.front().spec) == key) {
+      toasts_.front().spec = std::move(spec);
+      // Keep full opacity on in-place update without restarting the fade-in blink.
+      toasts_.front().shown = now - std::chrono::milliseconds(250);
+      EnsureDrawer();
+      RequestPaint();
+      return;
+    }
+    // Cap queued plain toasts at 2 so status updates never build a multi-second backlog.
+    size_t queued_plain = 0;
+    for (size_t i = 1; i < toasts_.size(); ++i) {
+      if (toasts_[i].spec.style == ToastSpec::Style::kPlain) ++queued_plain;
+    }
+    while (queued_plain >= 2u) {
+      bool erased = false;
+      for (size_t i = 1; i < toasts_.size(); ++i) {
+        if (toasts_[i].spec.style == ToastSpec::Style::kPlain) {
+          toasts_.erase(toasts_.begin() + ptrdiff_t(i));
+          --queued_plain;
+          erased = true;
+          break;
+        }
+      }
+      if (!erased) break;
+    }
+  }
   toasts_.push_back(Toast{std::move(spec)});
   EnsureDrawer();
   RequestPaint();
@@ -186,9 +239,14 @@ bool HostUi::LoadAssets() {
       }
     }
     if (!fonts_[face]) {
-      REXLOG_ERROR("Host UI: cannot load vector font {}", kFontMembers[face][1]);
-      assets_failed_ = true;
-      return false;
+      if (face < 2u) {
+        REXLOG_ERROR("Host UI: cannot load vector font {}", kFontMembers[face][1]);
+        assets_failed_ = true;
+        return false;
+      }
+      REXLOG_WARN("Host UI: optional vector font {} missing; falling back to label font",
+                  kFontMembers[face][1]);
+      fonts_[face] = fonts_[size_t(Face::kLabel)];
     }
   }
   {
@@ -211,6 +269,13 @@ bool HostUi::LoadAssets() {
         LoadTexture(drawer_, *textures, "DirtMasks/SelectionContainer.xds", TextureMode::kMask);
     button_a_ = LoadTexture(drawer_, *textures, "Controller/A_Button.xds", TextureMode::kColor);
     button_b_ = LoadTexture(drawer_, *textures, "Controller/B_Button.xds", TextureMode::kColor);
+    if (auto ui_zip = Fh1Archive::Open(game_data_root_ / "media" / "UI.zip")) {
+      auto ui_textures = Fh1Archive::Open(ui_root / "Textures.zip");
+      ui4_menu_renderer_ = Ui4MenuRenderer::Create(
+          drawer_, *ui_zip, *textures, ui_textures ? &*ui_textures : nullptr);
+    } else {
+      REXLOG_WARN("Host UI: cannot open media/UI.zip; falling back to legacy menu layout");
+    }
   } else {
     REXLOG_WARN("Host UI: cannot open Horizon.zip; drawing without textures");
   }
@@ -259,6 +324,7 @@ void HostUi::RemoveScreen(const MenuScreen* screen) {
   if (screens_.empty()) {
     Close();
   } else {
+    SyncGuestUi4Suppression();
     RequestPaint();
   }
 }
@@ -280,6 +346,11 @@ bool HostUi::Open(std::unique_ptr<MenuScreen> screen) {
     EnsureDrawer();
     window_.AddInputListener(this, kZOrder);
   }
+  if (ui4_menu_renderer_) {
+    ui4_menu_renderer_->ResetAnimation();
+  }
+  SyncGuestUi4Suppression();
+  native_audio::forzatech_audio_bridge::TriggerUiCue(kUiCueMenuOpen);
   RequestPaint();
   return true;
 }
@@ -287,6 +358,7 @@ bool HostUi::Open(std::unique_ptr<MenuScreen> screen) {
 void HostUi::Push(std::unique_ptr<MenuScreen> screen) {
   if (is_open() && screen) {
     screens_.push_back(std::move(screen));
+    SyncGuestUi4Suppression();
     diagnostics::RecordEvent("hostui.screen", {{"screen", screens_.back()->title()},
                                                {"depth", std::to_string(screens_.size())}});
     RequestPaint();
@@ -300,6 +372,7 @@ void HostUi::ReplaceTop(std::unique_ptr<MenuScreen> screen) {
     return;
   }
   screens_.back() = std::move(screen);
+  SyncGuestUi4Suppression();
   RequestPaint();
 }
 
@@ -341,6 +414,7 @@ void HostUi::FinishClose() {
   registered_ = false;
   window_.RemoveInputListener(this);
   SetGuestUiActive(false);
+  native_renderer::forzatech_bridge::SetHostUiSuppressingGuestUi4(false);
   if (toasts_.empty() && !HasHud()) {
     ReleaseDrawer();
   }
@@ -413,6 +487,7 @@ void HostUi::RunOnTopScreen(const std::function<void(MenuScreen&)>& callback) {
   }
   if (auto replaced = std::exchange(replace_top_pending_, nullptr)) {
     if (!screens_.empty()) screens_.back() = std::move(replaced);
+    SyncGuestUi4Suppression();
     RequestPaint();
     return;
   }
@@ -423,17 +498,41 @@ void HostUi::RunOnTopScreen(const std::function<void(MenuScreen&)>& callback) {
   RequestPaint();
 }
 
+void HostUi::SyncGuestUi4Suppression() {
+  const bool suppress = ui4_menu_renderer_ && is_open() && !screens_.back()->painted() &&
+                        screens_.back()->backdrop_gap().first >= 1.0f;
+  native_renderer::forzatech_bridge::SetHostUiSuppressingGuestUi4(suppress);
+}
+
 void HostUi::Apply(NavCommand command) {
   if (!is_open()) {
     return;
   }
   if (command == NavCommand::kClose) {
+    native_audio::forzatech_audio_bridge::TriggerUiCue(kUiCueCancel);
     Close();
     return;
   }
+  const size_t prev_focus = screens_.back()->focus();
   applying_ = true;
   const MenuScreen::Result result = screens_.back()->Handle(command);
   applying_ = false;
+  if (command == NavCommand::kLeft || command == NavCommand::kRight) {
+    if (ui4_menu_renderer_) {
+      ui4_menu_renderer_->OnAdjust(command == NavCommand::kLeft ? -1 : 1);
+    }
+    if (result == MenuScreen::Result::kChanged) {
+      native_audio::forzatech_audio_bridge::TriggerUiCue(kUiCueMove);
+    }
+  } else if (command == NavCommand::kUp || command == NavCommand::kDown) {
+    if (!screens_.empty() && screens_.back()->focus() != prev_focus) {
+      native_audio::forzatech_audio_bridge::TriggerUiCue(kUiCueMove);
+    }
+  } else if (command == NavCommand::kAccept) {
+    native_audio::forzatech_audio_bridge::TriggerUiCue(kUiCueAccept);
+  } else if (command == NavCommand::kBack) {
+    native_audio::forzatech_audio_bridge::TriggerUiCue(kUiCueCancel);
+  }
   if (close_pending_) {
     close_pending_ = false;
     finish_pending_ = nullptr;
@@ -443,6 +542,7 @@ void HostUi::Apply(NavCommand command) {
   }
   if (auto replaced = std::exchange(replace_top_pending_, nullptr)) {
     if (!screens_.empty()) screens_.back() = std::move(replaced);
+    SyncGuestUi4Suppression();
     RequestPaint();
     return;
   }
@@ -458,6 +558,7 @@ void HostUi::Apply(NavCommand command) {
       Close();
       return;
     }
+    SyncGuestUi4Suppression();
     diagnostics::RecordEvent("hostui.screen", {{"screen", screens_.back()->title()},
                                                {"depth", std::to_string(screens_.size())}});
   }
@@ -733,7 +834,9 @@ HostUi::Batch& HostUi::BatchFor(ImmediateTexture* texture) {
   };
   if (batches_.empty() || batches_.back().texture != texture || !same_clip(batches_.back()) ||
       batches_.back().vertices.size() > 60000) {
-    Batch batch{.texture = texture, .clipped = clipping_};
+    Batch batch;
+    batch.texture = texture;
+    batch.clipped = clipping_;
     std::copy(std::begin(clip_), std::end(clip_), batch.clip);
     batches_.push_back(std::move(batch));
   }
@@ -942,22 +1045,33 @@ void HostUi::DrawToasts(rex::ui::UIDrawContext& context) {
   // notifications do not sit: plain ones 5 s with a quarter-second fade,
   // achievement ones a little longer for their entrance.
   const auto now = std::chrono::steady_clock::now();
-  Toast& toast = toasts_.front();
-  if (toast.shown == std::chrono::steady_clock::time_point{}) {
-    toast.shown = now;
-  }
   using Style = ToastSpec::Style;
-  const Style style = toast.spec.style;
-  const float show_seconds = style == Style::kPlain       ? 5.0f
-                             : style == Style::kMilestone ? 4.0f
-                             : style == Style::kLarge     ? 7.0f
-                                                          : 6.0f;
-  const float age = std::chrono::duration<float>(now - toast.shown).count();
-  if (age >= show_seconds) {
-    toasts_.erase(toasts_.begin());
+  float show_seconds = 2.0f;
+  float age = 0.0f;
+  while (!toasts_.empty()) {
+    Toast& front = toasts_.front();
+    if (front.shown == std::chrono::steady_clock::time_point{}) {
+      front.shown = now;
+    }
+    const Style style = front.spec.style;
+    const float default_seconds = style == Style::kPlain       ? 5.0f
+                                  : style == Style::kMilestone ? 4.0f
+                                  : style == Style::kLarge     ? 7.0f
+                                                               : 6.0f;
+    show_seconds = front.spec.duration_seconds > 0.0f ? front.spec.duration_seconds : default_seconds;
+    age = std::chrono::duration<float>(now - front.shown).count();
+    if (age >= show_seconds) {
+      toasts_.pop_front();
+      continue;
+    }
+    break;
+  }
+  if (toasts_.empty()) {
     RequestPaint();
     return;
   }
+  Toast& toast = toasts_.front();
+  const Style style = toast.spec.style;
   drawer_.Begin(context, float(context.render_target_width()),
                 float(context.render_target_height()));
   if (style == Style::kPlain) {
@@ -1316,6 +1430,194 @@ void HostUi::DrawHelp(const std::vector<HelpEntry>& entries) {
   }
 }
 
+void HostUi::DrawTransformedQuad(const Affine2D& world_ui4, float half_w, float half_h,
+                                 uint32_t color, ImmediateTexture* texture) {
+  if (!texture) {
+    texture = white_.get();
+  }
+  Batch& batch = BatchFor(texture);
+  const float lx[4] = {-half_w, half_w, half_w, -half_w};
+  const float ly[4] = {half_h, half_h, -half_h, -half_h};
+  const float u[4] = {0.0f, 1.0f, 1.0f, 0.0f};
+  const float v[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+  const auto base = uint16_t(batch.vertices.size());
+  for (int i = 0; i < 4; ++i) {
+    float ux = 0.0f, uy = 0.0f;
+    world_ui4.TransformPoint(lx[i], ly[i], ux, uy);
+    const float sx = canvas_.x + (640.0f + ux) * canvas_.scale;
+    const float sy = canvas_.y + (360.0f - uy) * canvas_.scale;
+    batch.vertices.push_back({sx, sy, u[i], v[i], color});
+  }
+  for (uint16_t index : {0, 1, 2, 0, 2, 3}) {
+    batch.indices.push_back(uint16_t(base + index));
+  }
+}
+
+void HostUi::ToWindowPoint(float ui4_x, float ui4_y, float& out_x, float& out_y) const {
+  out_x = canvas_.x + (640.0f + ui4_x) * canvas_.scale;
+  out_y = canvas_.y + (360.0f - ui4_y) * canvas_.scale;
+}
+
+float HostUi::MeasureTextTitlePx(Face face, float title_pixels, std::string_view string) {
+  Text& text = TextFor(face, title_pixels);
+  const std::u32string decoded = DecodeUtf8(string);
+  PrepareText(text, decoded);
+  return text.atlas->Measure(decoded) / canvas_.scale;
+}
+
+float HostUi::DrawTextTransformed(Face face, float title_pixels, std::string_view string,
+                                  const Affine2D& world_ui4, uint32_t color, float align,
+                                  bool vertical_center) {
+  Text& text = TextFor(face, title_pixels);
+  const std::u32string decoded = DecodeUtf8(string);
+  PrepareText(text, decoded);
+  const GlyphAtlas& atlas = *text.atlas;
+  const float width_px = atlas.Measure(decoded);
+  const float inv_scale = 1.0f / std::max(canvas_.scale, 0.001f);
+  const float width_ui4 = width_px * inv_scale;
+  // Vertical middle of cap/body box relative to baseline (Y up in UI4 space).
+  const float baseline_y_ui4 = vertical_center ? (-title_pixels * 0.30f) : 0.0f;
+  float pen_x = -width_ui4 * align;
+  const float inverse_width = 1.0f / float(atlas.width());
+  const float inverse_height = 1.0f / float(atlas.height());
+
+  for (char32_t code_point : decoded) {
+    const GlyphAtlas::Entry* entry = atlas.Find(code_point);
+    if (!entry) continue;
+    if (entry->width && entry->height) {
+      const float x0 = pen_x + float(entry->left) * inv_scale;
+      const float x1 = x0 + float(entry->width) * inv_scale;
+      // GlyphAtlas `top` is offset from baseline in Y-down pixels (negative above baseline).
+      const float y_top = baseline_y_ui4 - float(entry->top) * inv_scale;
+      const float y_bot = y_top - float(entry->height) * inv_scale;
+      const float u0 = float(entry->x) * inverse_width;
+      const float v0 = float(entry->y) * inverse_height;
+      const float u1 = float(entry->x + entry->width) * inverse_width;
+      const float v1 = float(entry->y + entry->height) * inverse_height;
+
+      Batch& batch = BatchFor(text.texture.get());
+      const auto base = uint16_t(batch.vertices.size());
+      const float lx[4] = {x0, x1, x1, x0};
+      const float ly[4] = {y_top, y_top, y_bot, y_bot};
+      const float us[4] = {u0, u1, u1, u0};
+      const float vs[4] = {v0, v0, v1, v1};
+      for (int i = 0; i < 4; ++i) {
+        float ux = 0.0f, uy = 0.0f;
+        world_ui4.TransformPoint(lx[i], ly[i], ux, uy);
+        batch.vertices.push_back({canvas_.x + (640.0f + ux) * canvas_.scale,
+                                  canvas_.y + (360.0f - uy) * canvas_.scale, us[i], vs[i], color});
+      }
+      for (uint16_t index : {0, 1, 2, 0, 2, 3}) {
+        batch.indices.push_back(uint16_t(base + index));
+      }
+    }
+    pen_x += entry->advance * inv_scale;
+  }
+  return width_ui4;
+}
+
+float HostUi::DrawWrappedTransformed(Face face, float title_pixels, std::string_view text,
+                                     const Affine2D& world_ui4, float max_width, uint32_t color,
+                                     int max_lines) {
+  Text& measure = TextFor(face, title_pixels);
+  const float line_height = title_pixels * 1.25f;
+  float y = 0.0f;
+  size_t start = 0;
+  int lines = 0;
+  while (start < text.size()) {
+    size_t end = start, fitted = start;
+    while (end < text.size()) {
+      size_t next = end;
+      while (next < text.size() && text[next] != ' ' && text[next] != '\n') ++next;
+      const std::u32string candidate = DecodeUtf8(text.substr(start, next - start));
+      PrepareText(measure, candidate);
+      if (measure.atlas->Measure(candidate) / canvas_.scale > max_width) {
+        if (fitted == start) {
+          size_t at = start;
+          while (at < next) {
+            size_t step = at + 1;
+            while (step < next && (uint8_t(text[step]) & 0xC0) == 0x80) ++step;
+            const std::u32string prefix = DecodeUtf8(text.substr(start, step - start));
+            PrepareText(measure, prefix);
+            if (at != start && measure.atlas->Measure(prefix) / canvas_.scale > max_width) break;
+            at = step;
+          }
+          fitted = end = at;
+        }
+        break;
+      }
+      fitted = next;
+      end = next;
+      if (end < text.size() && text[end] == '\n') break;
+      ++end;
+    }
+    if (fitted == start) fitted = std::min(text.size(), start + 1);
+    const Affine2D line_m = Affine2D::Multiply(world_ui4, Affine2D::Translate(0.0f, -y));
+    if (max_lines > 0 && ++lines == max_lines && fitted < text.size()) {
+      std::string line(text.substr(start, fitted - start));
+      const auto fits = [&](const std::string& candidate) {
+        const std::u32string decoded = DecodeUtf8(candidate + "...");
+        PrepareText(measure, decoded);
+        return measure.atlas->Measure(decoded) / canvas_.scale <= max_width;
+      };
+      while (!line.empty() && !fits(line)) {
+        const size_t space = line.find_last_of(' ');
+        if (space != std::string::npos) {
+          line.resize(space);
+        } else {
+          size_t cut = line.size() - 1;
+          while (cut > 0 && (uint8_t(line[cut]) & 0xC0) == 0x80) --cut;
+          line.resize(cut);
+        }
+      }
+      DrawTextTransformed(face, title_pixels, line + "...", line_m, color, 0.0f, true);
+      y += line_height;
+      break;
+    }
+    DrawTextTransformed(face, title_pixels, text.substr(start, fitted - start), line_m, color,
+                        0.0f, true);
+    y += line_height;
+    start = fitted;
+    while (start < text.size() && (text[start] == ' ' || text[start] == '\n')) {
+      const bool hard_break = text[start] == '\n';
+      ++start;
+      if (hard_break) break;
+    }
+  }
+  return y;
+}
+
+ImmediateTexture* HostUi::HelpButtonIconFor(HelpButton button) {
+  bool playstation = false;
+  if (input_system_) {
+    if (const auto device = input_system_->ActiveDevice(0)) {
+      playstation = device->family == rex::input::PadFamily::kPlayStation;
+    }
+  }
+  if (playstation && !button_square_) {
+    constexpr int kGlyphSize = 64;
+    const auto square = RasterizePadGlyph(PadGlyph::kSquare, kGlyphSize);
+    const auto triangle = RasterizePadGlyph(PadGlyph::kTriangle, kGlyphSize);
+    button_square_ = drawer_.CreateTexture(kGlyphSize, kGlyphSize,
+                                           ImmediateTextureFilter::kLinear, false, square.data());
+    button_triangle_ = drawer_.CreateTexture(
+        kGlyphSize, kGlyphSize, ImmediateTextureFilter::kLinear, false, triangle.data());
+  }
+  switch (button) {
+    case HelpButton::kA: return playstation ? button_cross_.get() : button_a_.get();
+    case HelpButton::kB: return playstation ? button_circle_.get() : button_b_.get();
+    case HelpButton::kX:
+      return playstation ? button_square_.get()
+                         : HorizonTexture("Controller/X_Button.xds", TextureMode::kColor);
+    case HelpButton::kY:
+      return playstation ? button_triangle_.get()
+                         : HorizonTexture("Controller/Y_Button.xds", TextureMode::kColor);
+    case HelpButton::kLB: return HorizonTexture("Controller/LBumper.xds", TextureMode::kColor);
+    case HelpButton::kRB: return HorizonTexture("Controller/RBumper.xds", TextureMode::kColor);
+  }
+  return nullptr;
+}
+
 void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
   if (!PrepareCanvas(context)) {
     if (!draw_skip_reported_) {
@@ -1366,6 +1668,62 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
   }
   painted_screen_ = nullptr;
   hit_rects_.clear();
+
+  if (ui4_menu_renderer_ && gap_top >= 1.0f) {
+    struct Adapter final : Ui4MenuDrawContext {
+      HostUi* self = nullptr;
+      static Face MapFace(Ui4FontFace f) {
+        switch (f) {
+          case Ui4FontFace::kDisplay: return Face::kDisplay;
+          case Ui4FontFace::kHeading: return Face::kHeading;
+          case Ui4FontFace::kBody: return Face::kBody;
+          case Ui4FontFace::kLabel:
+          case Ui4FontFace::kCount:
+            break;
+        }
+        return Face::kLabel;
+      }
+      void DrawTransformedQuad(const Affine2D& world_ui4, float half_w, float half_h,
+                               uint32_t color, ImmediateTexture* texture) override {
+        self->DrawTransformedQuad(world_ui4, half_w, half_h, color, texture);
+      }
+      float DrawTextTransformed(Ui4FontFace face, float title_pixels, std::string_view text,
+                                const Affine2D& world_ui4, uint32_t color, float align,
+                                bool vertical_center) override {
+        return self->DrawTextTransformed(MapFace(face), title_pixels, text, world_ui4, color,
+                                         align, vertical_center);
+      }
+      float MeasureText(Ui4FontFace face, float title_pixels, std::string_view text) override {
+        return self->MeasureTextTitlePx(MapFace(face), title_pixels, text);
+      }
+      float DrawWrappedTransformed(Ui4FontFace face, float title_pixels, std::string_view text,
+                                   const Affine2D& world_ui4, float max_width, uint32_t color,
+                                   int max_lines) override {
+        return self->DrawWrappedTransformed(MapFace(face), title_pixels, text, world_ui4,
+                                            max_width, color, max_lines);
+      }
+      void ToWindowPoint(float ui4_x, float ui4_y, float& out_x, float& out_y) const override {
+        self->ToWindowPoint(ui4_x, ui4_y, out_x, out_y);
+      }
+      ImmediateTexture* HelpButtonIcon(HelpButton button) override {
+        return self->HelpButtonIconFor(button);
+      }
+    };
+    Adapter adapter;
+    adapter.self = this;
+    std::vector<Ui4RowHitRect> hit_rects;
+    ui4_menu_renderer_->Draw(screen, screens_.size() == 1u, hit_rects, adapter);
+    row_rects_.resize(hit_rects.size());
+    for (size_t i = 0; i < hit_rects.size(); ++i) {
+      row_rects_[i] = RowRect{hit_rects[i].x0, hit_rects[i].y0, hit_rects[i].x1, hit_rects[i].y1};
+    }
+    RecordLayout(screen.title(), content_batch, content_vertex);
+    Flush();
+    drawer_.End();
+    RequestPaint();
+    return;
+  }
+
   DrawText(Face::kDisplay, kTitleSize, screen.title(), kRowsLeft - 16.0f, kTitleBaseline, kWhite);
   // A dialog's text sits between the title and its rows.
   float rows_top = kRowsTop;
@@ -1445,6 +1803,15 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
 
 void HostUi::OnKeyDown(rex::ui::KeyEvent& e) {
   const VirtualKey key = e.virtual_key();
+  if (is_open() && screens_.back()->captures_keys()) {
+    e.set_handled(true);
+    if (!e.prev_state() && key != VirtualKey::kShift && key != VirtualKey::kControl &&
+        key != VirtualKey::kMenu && key != VirtualKey::kLWin && key != VirtualKey::kRWin) {
+      const ScopedInputSource source(input_source_, "key");
+      CaptureKey(int(key));
+    }
+    return;
+  }
   if (key >= VirtualKey::kF1 && key <= VirtualKey::kF24) {
     return;  // keybinds stay live
   }
@@ -1456,12 +1823,6 @@ void HostUi::OnKeyDown(rex::ui::KeyEvent& e) {
   }
   e.set_handled(true);
   const ScopedInputSource source(input_source_, "key");
-  if (screens_.back()->captures_keys()) {
-    if (!e.prev_state()) {
-      CaptureKey(int(key));
-    }
-    return;
-  }
   switch (key) {
     case VirtualKey::kUp:
     case VirtualKey::kNumpad8:
@@ -1645,7 +2006,10 @@ void HostUi::OnMouseDown(rex::ui::MouseEvent& e) {
   if (row.value && row.adjust) {
     // Clicking a value row steps it: on the value's left part backwards,
     // anywhere else forwards.
-    const float split = canvas_.x + (kValueRight - 60.0f) * canvas_.scale;
+    const float split =
+        ui4_menu_renderer_
+            ? (row_rects_[focus].x0 + (row_rects_[focus].x1 - row_rects_[focus].x0) * 0.72f)
+            : (canvas_.x + (kValueRight - 60.0f) * canvas_.scale);
     Apply(float(e.x()) < split ? NavCommand::kLeft : NavCommand::kRight);
   } else {
     Apply(NavCommand::kAccept);

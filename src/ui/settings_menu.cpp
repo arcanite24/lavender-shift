@@ -14,14 +14,17 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <rex/audio/downmix.h>
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
+#include <rex/input/dualsense.h>
 #include <rex/input/pad_remap.h>
 #include <rex/input/sdl/joystick_mapping.h>
 #include <rex/input/sdl/sdl_input_driver.h>
 #include <rex/input/sdl/wheel.h>
 #include <rex/ui/keybinds.h>
+#include <rex/ui/presenter.h>
 #include <rex/ui/vulkan/presenter.h>
 
 #include "config/default_keys.h"
@@ -33,6 +36,10 @@
 #include "diagnostics.h"
 #include "frame_rate.h"
 #include "trainer.h"
+
+REXCVAR_DEFINE_INT32(lavender_master_volume, 100, "Audio",
+                     "Master volume, 0 to 100, applied to the output mix")
+    .range(0, 100);
 
 namespace lavender_shift::ui {
 namespace {
@@ -198,11 +205,15 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   std::unique_ptr<MenuScreen> MapControllerOptions(rex::input::sdl::JoystickInfo joystick);
   std::unique_ptr<MenuScreen> MapControllerSteps(rex::input::sdl::JoystickInfo joystick);
   std::unique_ptr<MenuScreen> Wheel();
+  std::unique_ptr<MenuScreen> HeadTracking();
+  std::unique_ptr<MenuScreen> DualSense();
   std::unique_ptr<MenuScreen> Profile();
+  std::unique_ptr<MenuScreen> Gamertag();
   std::unique_ptr<MenuScreen> Backups();
   std::unique_ptr<MenuScreen> ConfirmRestore(std::string slot);
   std::unique_ptr<MenuScreen> Sync();
   std::unique_ptr<MenuScreen> ConfirmSync(SaveSync::Remote remote);
+  static constexpr size_t kMaxGamertag = 15;
 
   hostui::HostUi& host_ui_;
   config::HostConfig& config_;
@@ -337,24 +348,75 @@ std::string SettingsPages::ResolutionLine() const {
 
 std::unique_ptr<MenuScreen> SettingsPages::Display() {
   std::vector<MenuRow> rows;
-  rows.push_back(Toggle("FULLSCREEN", "fullscreen"));
-  // Both apply live (the SDK's ApplyConfiguredSizeAndMonitor).
-  rows.push_back(Setting("MONITOR",
-                         {{"DEFAULT", {{"monitor", "0"}}},
-                          {"1", {{"monitor", "1"}}},
-                          {"2", {{"monitor", "2"}}},
-                          {"3", {{"monitor", "3"}}}}));
+#if !defined(__ANDROID__)
   {
+    const size_t mode_idx = rows.size();
+    MenuRow mode_row = Setting(
+        "DISPLAY MODE",
+        {{"BORDERLESS", {{"display_mode", "\"borderless\""}, {"fullscreen", "true"}}},
+         {"EXCLUSIVE FULLSCREEN",
+          {{"display_mode", "\"fullscreen\""}, {"fullscreen", "true"}}},
+         {"WINDOWED", {{"display_mode", "\"windowed\""}, {"fullscreen", "false"}}}});
+    auto base_adjust = std::move(mode_row.adjust);
+    mode_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), mode_idx](int dir) {
+      base(dir);
+      auto next = self->Display();
+      next->SetFocus(mode_idx);
+      self->host_ui_.ReplaceTop(std::move(next));
+    };
+    rows.push_back(std::move(mode_row));
+  }
+  {
+    std::vector<Choice> monitors = {{"DEFAULT", {{"monitor", "0"}}}};
+    const auto displays = services_.enumerate_displays
+                              ? services_.enumerate_displays()
+                              : std::vector<rex::ui::Window::DisplayMonitorInfo>{};
+    if (!displays.empty()) {
+      for (const auto& d : displays) {
+        std::string name = Upper(d.name);
+        if (name.size() > 26) name.resize(26);
+        monitors.push_back(
+            {std::to_string(d.index) + ": " + name, {{"monitor", std::to_string(d.index)}}});
+      }
+    } else {
+      for (int i = 1; i <= 3; ++i) {
+        monitors.push_back({std::to_string(i), {{"monitor", std::to_string(i)}}});
+      }
+    }
+    rows.push_back(Setting("MONITOR", std::move(monitors)));
+  }
+  {
+    std::vector<Choice> rates = {{"DESKTOP", {{"host_display_refresh_rate", "0.0"}}}};
+    std::vector<int> hz_list;
+    if (services_.current_display) {
+      const auto cur = services_.current_display();
+      for (const auto& m : cur.modes) {
+        const int hz = int(std::lround(m.refresh_hz));
+        if (hz >= 30 && std::find(hz_list.begin(), hz_list.end(), hz) == hz_list.end()) {
+          hz_list.push_back(hz);
+        }
+      }
+    }
+    if (hz_list.empty()) hz_list = {60, 120, 144, 165, 240};
+    std::sort(hz_list.begin(), hz_list.end());
+    for (int hz : hz_list) {
+      rates.push_back({std::to_string(hz) + " HZ",
+                       {{"host_display_refresh_rate", std::to_string(hz) + ".0"}}});
+    }
+    rows.push_back(Setting("REFRESH RATE", std::move(rates)));
+  }
+  if (SameValue(Unquote(Saved("display_mode")), "windowed")) {
     std::vector<Choice> sizes = {{"DEFAULT", {{"window_width", "0"}, {"window_height", "0"}}}};
     for (const auto& [width, height] : {std::pair{1280, 720}, std::pair{1600, 900},
                                         std::pair{1920, 1080}, std::pair{2560, 1440},
-                                        std::pair{3840, 2160}}) {
+                                        std::pair{3440, 1440}, std::pair{3840, 2160}}) {
       sizes.push_back({std::to_string(width) + "X" + std::to_string(height),
                        {{"window_width", std::to_string(width)},
                         {"window_height", std::to_string(height)}}});
     }
     rows.push_back(Setting("WINDOW SIZE", std::move(sizes)));
   }
+#endif
   // WIDER VIEW widens the gameplay view to the window (Hor+, src/wide_view.cpp)
   // and switches the letterbox itself between it and the game's 16:9 screens.
   rows.push_back(Setting("ASPECT RATIO",
@@ -369,7 +431,31 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
                                        {"present_allow_overscan_cutoff", "false"}}},
                           {"WIDER VIEW", {{"lavender_hor_plus", "true"},
                                           {"present_allow_overscan_cutoff", "false"}}}}));
-  rows.push_back(Toggle("VSYNC", "vsync"));
+  {
+    const uint32_t mask = services_.supported_present_modes
+                              ? services_.supported_present_modes()
+                              : (rex::ui::Presenter::kPresentModeImmediate |
+                                 rex::ui::Presenter::kPresentModeFifo |
+                                 rex::ui::Presenter::kPresentModeMailbox |
+                                 rex::ui::Presenter::kPresentModeFifoRelaxed);
+    std::vector<Choice> vsync_choices;
+    if (mask & rex::ui::Presenter::kPresentModeImmediate) {
+      vsync_choices.push_back(
+          {"OFF (VRR)", {{"present_vsync_mode", "\"off\""}, {"vsync", "false"}}});
+    } else {
+      vsync_choices.push_back({"OFF", {{"present_vsync_mode", "\"off\""}, {"vsync", "false"}}});
+    }
+    vsync_choices.push_back({"ON (FIFO)", {{"present_vsync_mode", "\"on\""}, {"vsync", "true"}}});
+    if (mask & rex::ui::Presenter::kPresentModeMailbox) {
+      vsync_choices.push_back(
+          {"FAST (MAILBOX)", {{"present_vsync_mode", "\"mailbox\""}, {"vsync", "true"}}});
+    }
+    if (mask & rex::ui::Presenter::kPresentModeFifoRelaxed) {
+      vsync_choices.push_back(
+          {"ADAPTIVE", {{"present_vsync_mode", "\"adaptive\""}, {"vsync", "false"}}});
+    }
+    rows.push_back(Setting("VSYNC MODE", std::move(vsync_choices)));
+  }
   // ShiftGlue's Reflex-style cap (low_latency_frame_cap): a little under the
   // refresh so frames do not queue behind v-sync. For G-SYNC and FreeSync.
   rows.push_back(Toggle("LOW LATENCY (VRR DISPLAYS)", "low_latency_frame_cap"));
@@ -837,10 +923,16 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
 // FH2's developer launch options, held live (src/dev_options.cpp).
 std::unique_ptr<MenuScreen> SettingsPages::Gameplay() {
   std::vector<MenuRow> rows;
+  rows.push_back(Toggle("START IN SINGLE PLAYER", "lavender_auto_start_single_player"));
   rows.push_back(Toggle("SKIP VOICE-OVERS WITH A", "lavender_skip_voiceover"));
   rows.push_back(Toggle("AUTOMATIC CAR RESET", "lavender_no_auto_reset", true));
   rows.push_back(Toggle("REPLAY INTRO WHEN IDLE", "lavender_no_attract_video", true));
   rows.push_back(Toggle("PHOTO CAMERA THROUGH WALLS", "lavender_photo_camera_through_walls"));
+  rows.push_back(Toggle("TELEMETRY OUT (UDP)", "telemetry_udp"));
+  rows.push_back(Setting("TELEMETRY FORMAT",
+                         {{"FORZA MOTORSPORT (DASH)", {{"telemetry_udp_format", "\"fm7\""}}},
+                          {"FORZA HORIZON 4/5", {{"telemetry_udp_format", "\"horizon\""}}}}));
+  rows.push_back(Toggle("TELEMETRY MOVING ONLY", "telemetry_udp_moving_only"));
   return std::make_unique<MenuScreen>("GAMEPLAY", std::move(rows));
 }
 
@@ -1605,6 +1697,87 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
   return std::make_unique<MenuScreen>("GRAPHICS", std::move(rows), std::move(note));
 }
 
+std::unique_ptr<MenuScreen> SettingsPages::HeadTracking() {
+  std::vector<MenuRow> rows;
+  rows.push_back(Toggle("HEAD TRACKING", "head_tracking"));
+  std::vector<Choice> ports;
+  for (int port : {4242, 4243, 5555}) {
+    ports.push_back({std::to_string(port), {{"head_tracking_port", std::to_string(port)}}});
+  }
+  rows.push_back(Setting("UDP PORT", std::move(ports)));
+  rows.push_back(Setting("REVERSE", {{"NONE", {{"head_tracking_invert", "\"\""}}},
+                                     {"YAW", {{"head_tracking_invert", "\"yaw\""}}},
+                                     {"PITCH", {{"head_tracking_invert", "\"pitch\""}}},
+                                     {"YAW AND PITCH", {{"head_tracking_invert", "\"yaw,pitch\""}}},
+                                     {"ROLL", {{"head_tracking_invert", "\"roll\""}}}}));
+  auto screen = std::make_unique<MenuScreen>("HEAD TRACKING", std::move(rows));
+  screen->set_body(
+      "Turns and moves the cockpit and hood cameras with your head. In OpenTrack, choose "
+      "the output UDP over network, address 127.0.0.1 and the port here, and any tracker "
+      "(TrackIR, a webcam, a phone or a VR headset). Its curves set how far the view turns.");
+  return screen;
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::DualSense() {
+  std::vector<MenuRow> rows;
+  rows.push_back(Setting("ADAPTIVE TRIGGERS", {{"OFF", {{"pad_ds_triggers", "\"off\""}}},
+                                               {"BRAKE", {{"pad_ds_triggers", "\"brake\""}}},
+                                               {"FULL", {{"pad_ds_triggers", "\"full\""}}}}));
+  std::vector<Choice> strengths;
+  for (int value : {25, 50, 75, 100}) {
+    strengths.push_back(
+        {std::to_string(value) + "%", {{"pad_ds_trigger_strength", std::to_string(value)}}});
+  }
+  rows.push_back(Setting("TRIGGER STRENGTH", std::move(strengths)));
+  rows.push_back(Toggle("GEAR CLICK", "pad_ds_gear_click"));
+  rows.push_back(Setting("LIGHTBAR", {{"PLAYER", {{"pad_ds_lightbar", "\"player\""}}},
+                                      {"RPM", {{"pad_ds_lightbar", "\"rpm\""}}},
+                                      {"OFF", {{"pad_ds_lightbar", "\"off\""}}}}));
+  rows.push_back(Toggle("PLAYER LIGHTS", "pad_ds_player_leds"));
+  rows.push_back(Toggle("TILT STEERING", "pad_gyro_steering"));
+  std::vector<Choice> sensitivities;
+  for (int value : {50, 75, 100, 150, 200, 300}) {
+    sensitivities.push_back(
+        {std::to_string(value) + "%", {{"pad_gyro_sensitivity", std::to_string(value)}}});
+  }
+  rows.push_back(Setting("TILT SENSITIVITY", std::move(sensitivities)));
+  for (auto& row : rows) {
+    row.enabled = [] {
+      for (const auto& joystick : rex::input::sdl::ListJoysticks()) {
+        if (joystick.dualsense) return true;
+      }
+      return false;
+    };
+  }
+  auto screen = std::make_unique<MenuScreen>("DUALSENSE", std::move(rows), [] {
+    bool dualsense = false;
+    bool wireless = false;
+    bool steam = false;
+    for (const auto& joystick : rex::input::sdl::ListJoysticks()) {
+      if (joystick.dualsense) {
+        dualsense = true;
+        wireless |= joystick.wireless;
+      }
+      steam |= joystick.steam_virtual;
+    }
+    if (dualsense) {
+      return std::string(wireless ? "DUALSENSE CONNECTED (BLUETOOTH)"
+                                  : "DUALSENSE CONNECTED (USB)");
+    }
+    if (steam || rex::input::sdl::SteamInputHidesDualSense()) {
+      return std::string("STEAM INPUT HAS THE CONTROLLER");
+    }
+    return std::string("NO DUALSENSE CONNECTED");
+  });
+  screen->set_body(
+      "The brake trigger stiffens and pulses when the wheels lock; FULL adds a buzz on the "
+      "throttle when the wheels spin. RPM colours the lightbar toward the redline. Tilt "
+      "steering adds the pad's tilt to the left stick; press the touchpad to re-centre. If Steam "
+      "Input has the controller, turn it off for this game (Steam: Properties, Controller, "
+      "Disable Steam Input) and restart.");
+  return screen;
+}
+
 std::unique_ptr<MenuScreen> SettingsPages::Controls() {
   std::vector<MenuRow> rows;
   MenuRow controller;
@@ -1616,6 +1789,10 @@ std::unique_ptr<MenuScreen> SettingsPages::Controls() {
   map.activate = [this] { host_ui_.Push(MapController()); };
   rows.push_back(std::move(map));
   rows.push_back(Page("RACING WHEEL", &SettingsPages::Wheel));
+#if !defined(__ANDROID__)
+  rows.push_back(Page("HEAD TRACKING", &SettingsPages::HeadTracking));
+#endif
+  rows.push_back(Page("DUALSENSE", &SettingsPages::DualSense));
   rows.push_back(Setting("RUMBLE",
                          {{"OFF", {{"pad_rumble_strength", "0"}}},
                           {"25%", {{"pad_rumble_strength", "25"}}},
@@ -2136,11 +2313,86 @@ std::unique_ptr<MenuScreen> SettingsPages::Wheel() {
   return screen;
 }
 
-// Pinyon Shift's PROFILE page without GAMERTAG and LANGUAGE: both apply only
-// at the next start, against this menu's rule, and FH2's language codes are
-// not checked.
+std::unique_ptr<MenuScreen> SettingsPages::Gamertag() {
+  // Edited one character at a time so the pad works as well as the
+  // keyboard: LETTER cycles the character at POSITION, SAVE writes it.
+  struct Draft {
+    std::string name;
+    size_t cursor = 0;
+  };
+  auto draft = std::make_shared<Draft>();
+  draft->name = Unquote(Saved("user_name"));
+  draft->cursor = draft->name.size() < kMaxGamertag ? draft->name.size() : kMaxGamertag - 1;
+  static constexpr std::string_view kCharacters =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ";
+  std::vector<MenuRow> rows(5);
+  rows[0].label = "NAME";
+  rows[0].value = [draft] { return draft->name.empty() ? std::string("-") : draft->name; };
+  rows[0].enabled = [] { return false; };
+  rows[1].label = "LETTER";
+  rows[1].value = [draft] {
+    return draft->cursor < draft->name.size() ? std::string(1, draft->name[draft->cursor])
+                                              : std::string("+");
+  };
+  rows[1].adjust = [draft](int direction) {
+    const size_t count = kCharacters.size();
+    if (draft->cursor >= draft->name.size()) {
+      draft->name.push_back(direction > 0 ? kCharacters.front() : kCharacters.back());
+      return;
+    }
+    const size_t index = kCharacters.find(draft->name[draft->cursor]);
+    const size_t next = index == std::string_view::npos
+                            ? 0
+                            : (index + count + size_t(direction > 0 ? 1 : count - 1)) % count;
+    draft->name[draft->cursor] = kCharacters[next];
+  };
+  rows[2].label = "POSITION";
+  rows[2].value = [draft] {
+    return std::to_string(draft->cursor + 1) + " OF " + std::to_string(kMaxGamertag);
+  };
+  rows[2].adjust = [draft](int direction) {
+    const size_t last = std::min(draft->name.size(), kMaxGamertag - 1);
+    draft->cursor = direction > 0 ? std::min(draft->cursor + 1, last)
+                                  : (draft->cursor ? draft->cursor - 1 : 0);
+  };
+  rows[3].label = "DELETE LETTER";
+  rows[3].activate = [draft] {
+    if (draft->cursor < draft->name.size()) {
+      draft->name.erase(draft->cursor, 1);
+    } else if (!draft->name.empty()) {
+      draft->name.pop_back();
+      draft->cursor = draft->name.size();
+    }
+  };
+  rows[4].label = "SAVE";
+  rows[4].restart_required = true;
+  rows[4].restart_pending = [this] {
+    return !SameValue(Unquote(Saved("user_name")), Live("user_name"));
+  };
+  rows[4].activate = [this, draft] {
+    config_.Set("user_name", config::Quote(draft->name));
+    Save();
+  };
+  return std::make_unique<MenuScreen>("GAMERTAG", std::move(rows), [this] {
+    return SameValue(Unquote(Saved("user_name")), Live("user_name"))
+               ? std::string("LETTERS, DIGITS AND SPACES, UP TO 15")
+               : std::string("RESTART THE GAME TO USE THE NEW GAMERTAG");
+  });
+}
+
 std::unique_ptr<MenuScreen> SettingsPages::Profile() {
   std::vector<MenuRow> rows;
+  {
+    MenuRow gamertag;
+    gamertag.label = "GAMERTAG";
+    gamertag.value = [this] { return Unquote(Saved("user_name")); };
+    gamertag.activate = [this] { host_ui_.Push(Gamertag()); };
+    gamertag.restart_required = true;
+    gamertag.restart_pending = [this] {
+      return !SameValue(Unquote(Saved("user_name")), Live("user_name"));
+    };
+    rows.push_back(std::move(gamertag));
+  }
   if (services_.save_backups) {
     MenuRow backups;
     backups.label = "SAVE BACKUPS";
@@ -2335,13 +2587,34 @@ std::unique_ptr<MenuScreen> SettingsPages::Root() {
   rows.push_back(Page("GAMEPLAY", &SettingsPages::Gameplay));
   rows.push_back(Page("CHEATS", &SettingsPages::Cheats));
   rows.push_back(Page("MODS", &SettingsPages::Mods));
-  if (services_.save_backups || services_.save_sync) {
-    rows.push_back(Page("PROFILE", &SettingsPages::Profile));
+  rows.push_back(Page("PROFILE", &SettingsPages::Profile));
+  if (services_.save_photo) {
+    MenuRow photo;
+    photo.label = "SAVE PHOTO";
+    // After the menu closes, so the photo is the game alone.
+    photo.activate = [self = shared_from_this()] {
+      self->host_ui_.Close();
+      self->services_.save_photo();
+    };
+    rows.push_back(std::move(photo));
   }
   rows.push_back(Page("DEBUG", &SettingsPages::Debug));
+  if (services_.return_to_launcher) {
+    MenuRow launcher;
+    launcher.label = "RETURN TO LAUNCHER";
+    launcher.activate = [self = shared_from_this()] {
+      self->host_ui_.Close();
+      self->services_.return_to_launcher();
+    };
+    rows.push_back(std::move(launcher));
+  }
   if (services_.quit) {
     MenuRow quit;
+#if defined(__ANDROID__)
+    quit.label = "EXIT APP";
+#else
     quit.label = "QUIT GAME";
+#endif
     quit.activate = [self = shared_from_this()] {
       self->host_ui_.Close();
       self->services_.quit();
@@ -2361,6 +2634,13 @@ std::unique_ptr<hostui::MenuScreen> CreateSettingsMenu(hostui::HostUi& host_ui,
                  rex::path_to_utf8(config.path()));
   }
   return std::make_shared<SettingsPages>(host_ui, config, std::move(services))->Root();
+}
+
+void ApplyMasterVolume() {
+  const int volume = std::clamp(REXCVAR_GET(lavender_master_volume), 0, 100);
+  // Squared so equal steps sound roughly even.
+  const float linear = float(volume) / 100.0f;
+  rex::audio::SetOutputGain(linear * linear);
 }
 
 }  // namespace lavender_shift::ui

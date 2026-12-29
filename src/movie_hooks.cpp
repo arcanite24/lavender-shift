@@ -19,6 +19,7 @@
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 
+#include "auto_start.h"
 #include "dev_options.h"
 #include "fh2_render_test.h"
 #include "movie_hooks.h"
@@ -37,6 +38,7 @@ std::atomic<uint32_t> g_skipped{0};
 void ObserveGuestFileOpen(std::string_view guest_path) {
   // The launch-options object is read during boot, before the first step.
   lavender_shift::dev_options::Update();
+  lavender_shift::auto_start::ObserveFileOpened(guest_path);
   lavender_shift::oracle_trace::NoteFileOpen(guest_path);
   lavender_shift::fh2_render_test::ObserveFileOpened(guest_path);
   if (guest_path.size() < 4) return;
