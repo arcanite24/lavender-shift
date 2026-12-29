@@ -21,6 +21,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(__linux__)
+#include <unistd.h>
+#endif
+
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/input/device_assignment.h>
@@ -55,6 +59,11 @@ REXCVAR_DEFINE_BOOL(fh2_render_test_log_file_opens, false, "Lavender Shift",
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_BOOL(fh2_render_test_physical_pads, false, "Lavender Shift",
                     "Render tests: real controllers join the scripted pad on user 0")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(fh2_render_test_memory_ledger, false, "Lavender Shift",
+                    "Render tests on Linux and Android: at every capture, copy the process's "
+                    "smaps, smaps_rollup, status and KGSL per-process memory files into "
+                    "memory-<capture> in the output directory")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
 namespace lavender_shift::fh2_render_test {
@@ -114,6 +123,14 @@ struct HostKeyStep {
   uint32_t poke_address = 0;
   float poke_value = 0.0f;
   bool audio_capture = false;
+  bool mark = false;
+  bool scanpoke = false;
+  float scan_min = 0.0f;
+  float scan_max = 0.0f;
+  float scan_step_min = 1e-6f;
+  float scan_step_max = 1e30f;
+  uint32_t scan_first = 0;
+  uint32_t scan_count = UINT32_MAX;
 };
 
 rex::ui::VirtualKey ParseHostKey(const std::string& name) {
@@ -143,6 +160,7 @@ struct Capture {
   uint64_t frame = 0;
   std::string name;
   uint64_t trigger_output_frame = 0;
+  uint64_t trigger_source_frame = 0;
   uint64_t trigger_elapsed_us = 0;
   uint64_t capture_begin_elapsed_us = 0;
   rex::system::NativeGuestOutputPresenter presenter =
@@ -166,6 +184,11 @@ struct TestState {
   std::vector<WaitStep> waits;
   size_t next_wait = 0;
   std::vector<HostKeyStep> host_keys;
+  struct MarkRegion {
+    uint32_t address;
+    std::vector<uint8_t> bytes;
+  };
+  std::vector<std::vector<MarkRegion>> marks;
   size_t next_host_key = 0;
   uint64_t wait_offset = 0;
   bool wait_active = false;
@@ -385,6 +408,36 @@ void LoadScript(const std::filesystem::path& path) {
         Fail("script_hostkey_order");
       }
       g_test.host_keys.push_back(step);
+    } else if (command == "mark" || command == "scanpoke") {
+      std::string frame, minimum, maximum, value, extra;
+      HostKeyStep step;
+      if (command == "mark") {
+        if (!(row >> frame) || row >> extra) Fail("script_mark_columns");
+        step.frame = ParseUnsigned(frame, 10, "mark_frame");
+        step.mark = true;
+      } else {
+        std::string step_min, step_max, first, count;
+        if (!(row >> frame >> minimum >> maximum >> value)) Fail("script_scanpoke_columns");
+        if (row >> step_min && !(row >> step_max)) Fail("script_scanpoke_columns");
+        if (row >> first && (!(row >> count) || row >> extra)) Fail("script_scanpoke_columns");
+        if (!count.empty()) {
+          step.scan_first = uint32_t(ParseUnsigned(first, 10, "scanpoke_first"));
+          step.scan_count = uint32_t(ParseUnsigned(count, 10, "scanpoke_count"));
+        }
+        step.frame = ParseUnsigned(frame, 10, "scanpoke_frame");
+        step.scanpoke = true;
+        step.scan_min = std::strtof(minimum.c_str(), nullptr);
+        step.scan_max = std::strtof(maximum.c_str(), nullptr);
+        step.poke_value = std::strtof(value.c_str(), nullptr);
+        if (!step_max.empty()) {
+          step.scan_step_min = std::strtof(step_min.c_str(), nullptr);
+          step.scan_step_max = std::strtof(step_max.c_str(), nullptr);
+        }
+      }
+      if (!g_test.host_keys.empty() && step.frame <= g_test.host_keys.back().frame) {
+        Fail("script_hostkey_order");
+      }
+      g_test.host_keys.push_back(step);
     } else if (command == "snapshot" || command == "poke") {
       std::string frame, first, second, extra;
       HostKeyStep step;
@@ -559,8 +612,52 @@ uint64_t Fnv1a64(const std::vector<uint8_t>& data) {
   return hash;
 }
 
+void DumpMemoryLedger(const std::string& capture_name) {
+  if (!REXCVAR_GET(fh2_render_test_memory_ledger)) {
+    return;
+  }
+#if defined(__linux__)
+  const auto dir = g_test.output / ("memory-" + capture_name);
+  std::error_code error;
+  std::filesystem::create_directories(dir, error);
+  size_t copied_files = 0;
+  const auto copy = [&](const std::filesystem::path& from, const std::string& to) {
+    std::ifstream in(from, std::ios::binary);
+    if (!in) {
+      return;
+    }
+    std::ofstream out(dir / to, std::ios::binary);
+    if (!out) {
+      return;
+    }
+    out << in.rdbuf();
+    if (out.good()) {
+      ++copied_files;
+    }
+  };
+  copy("/proc/self/smaps", "smaps.txt");
+  copy("/proc/self/smaps_rollup", "smaps_rollup.txt");
+  copy("/proc/self/status", "status.txt");
+  const std::filesystem::path kgsl =
+      std::filesystem::path("/sys/class/kgsl/kgsl/proc") / std::to_string(getpid());
+  for (const auto& entry : std::filesystem::directory_iterator(kgsl, error)) {
+    if (entry.is_regular_file(error)) {
+      copy(entry.path(), "kgsl-" + entry.path().filename().string() + ".txt");
+    }
+  }
+  diagnostics::RecordEvent("fh2.render_test.memory_ledger",
+                           {{"capture", capture_name},
+                            {"directory", rex::path_to_utf8(dir)},
+                            {"files", std::to_string(copied_files)}});
+#else
+  diagnostics::RecordEvent("fh2.render_test.memory_ledger",
+                           {{"capture", capture_name}, {"status", "unsupported_platform"}});
+#endif
+}
+
 void RecordCaptureEvent(const Capture& capture, uint32_t width, uint32_t height,
                         const char* source, const std::string& raw_hash) {
+  DumpMemoryLedger(capture.name);
   bool vehicle_pose_valid = false;
   float vehicle_x = 0.0f;
   float vehicle_y = 0.0f;
@@ -577,6 +674,7 @@ void RecordCaptureEvent(const Capture& capture, uint32_t width, uint32_t height,
       {{"name", capture.name},
        {"frame", std::to_string(capture.frame)},
        {"trigger_output_frame", std::to_string(capture.trigger_output_frame)},
+       {"trigger_source_frame", std::to_string(capture.trigger_source_frame)},
        {"trigger_elapsed_us", std::to_string(capture.trigger_elapsed_us)},
        {"capture_begin_elapsed_us", std::to_string(capture.capture_begin_elapsed_us)},
        {"capture_end_elapsed_us",
@@ -853,6 +951,118 @@ bool ObserveOutput(const rex::system::NativeGuestOutputRenderContext& context) {
                               {"output_frame", std::to_string(context.frame_sequence)}});
     auto* window = g_test.window;
     auto* presenter = g_test.presenter;
+    if (step.mark || step.scanpoke) {
+      auto* ks = rex::system::kernel_state();
+      auto* memory = ks ? ks->memory() : nullptr;
+      if (memory && step.mark) {
+        std::vector<TestState::MarkRegion> regions;
+        size_t bytes = 0;
+        for (const auto& [heap_start, heap_end] :
+             {std::pair<uint32_t, uint32_t>{0x00010000, 0x40000000},
+              std::pair<uint32_t, uint32_t>{0x40000000, 0x7F000000}}) {
+          auto* heap = memory->LookupHeap(heap_start);
+          if (!heap) continue;
+          for (uint32_t address = heap_start; address < heap_end;) {
+            rex::memory::HeapAllocationInfo info = {};
+            if (!heap->QueryRegionInfo(address, &info) || !info.region_size) break;
+            const uint32_t size = std::min(info.region_size, heap_end - address);
+            if ((info.state & rex::memory::kMemoryAllocationCommit) &&
+                (info.protect & rex::memory::kMemoryProtectRead)) {
+              const uint8_t* host = memory->TranslateVirtual(address);
+              regions.push_back({address, std::vector<uint8_t>(host, host + size)});
+              bytes += size;
+            }
+            address += size;
+          }
+        }
+        g_test.marks.push_back(std::move(regions));
+        diagnostics::RecordEvent("fh2.render_test.mark",
+                                 {{"count", std::to_string(g_test.marks.size())},
+                                  {"bytes", std::to_string(bytes)}});
+        continue;
+      }
+      if (memory && step.scanpoke) {
+        auto load = [](const uint8_t* bytes) {
+          uint32_t bits;
+          std::memcpy(&bits, bytes, sizeof(bits));
+          bits = (bits >> 24) | ((bits >> 8) & 0xFF00) | ((bits << 8) & 0xFF0000) | (bits << 24);
+          float value;
+          std::memcpy(&value, &bits, sizeof(value));
+          return value;
+        };
+        auto find = [](const std::vector<TestState::MarkRegion>& regions,
+                       uint32_t address) -> const uint8_t* {
+          auto it = std::upper_bound(
+              regions.begin(), regions.end(), address,
+              [](uint32_t a, const TestState::MarkRegion& region) { return a < region.address; });
+          if (it == regions.begin()) return nullptr;
+          --it;
+          if (address + 4 > it->address + it->bytes.size()) return nullptr;
+          return it->bytes.data() + (address - it->address);
+        };
+        std::vector<uint32_t> addresses;
+        std::vector<std::pair<float, float>> values;
+        if (g_test.marks.size() >= 3) {
+          for (const TestState::MarkRegion& region : g_test.marks[0]) {
+            for (size_t offset = 0; offset + 4 <= region.bytes.size(); offset += 4) {
+              const uint32_t address = region.address + uint32_t(offset);
+              float previous = load(region.bytes.data() + offset);
+              if (!(previous >= step.scan_min && previous <= step.scan_max)) continue;
+              float reference = 0.0f;
+              bool steady = true;
+              for (size_t i = 1; i < g_test.marks.size() && steady; ++i) {
+                const uint8_t* word = find(g_test.marks[i], address);
+                if (!word) {
+                  steady = false;
+                  break;
+                }
+                const float current = load(word);
+                const float delta = current - previous;
+                if (!(current >= step.scan_min && current <= step.scan_max) ||
+                    !(delta >= step.scan_step_min && delta <= step.scan_step_max)) {
+                  steady = false;
+                } else if (i == 1) {
+                  reference = delta;
+                } else if (std::abs(delta - reference) > 0.02f * reference) {
+                  steady = false;
+                }
+                previous = current;
+              }
+              if (steady) {
+                addresses.push_back(address);
+                values.push_back({load(region.bytes.data() + offset), reference});
+              }
+            }
+          }
+        }
+        uint32_t bits;
+        std::memcpy(&bits, &step.poke_value, sizeof(bits));
+        bits = (bits >> 24) | ((bits >> 8) & 0xFF00) | ((bits << 8) & 0xFF0000) | (bits << 24);
+        std::string listed;
+        uint32_t poked = 0;
+        for (size_t i = 0; i < addresses.size(); ++i) {
+          const bool poke = i >= step.scan_first && i - step.scan_first < step.scan_count;
+          if (poke) {
+            std::memcpy(memory->TranslateVirtual(addresses[i]), &bits, sizeof(bits));
+            ++poked;
+          }
+          if (i < 64) {
+            char text[64];
+            std::snprintf(text, sizeof(text), "%s%zu:%08X:%g:%g%s", i ? " " : "", i, addresses[i],
+                          values[i].first, values[i].second, poke ? "*" : "");
+            listed += text;
+          }
+        }
+        diagnostics::RecordEvent("fh2.render_test.scanpoke",
+                                 {{"count", std::to_string(addresses.size())},
+                                  {"poked", std::to_string(poked)},
+                                  {"value", std::to_string(step.poke_value)},
+                                  {"addresses", listed}});
+        g_test.marks.clear();
+        g_test.marks.shrink_to_fit();
+      }
+      continue;
+    }
     if (step.audio_capture) {
       guest_native::SetAudioDumpWavArmed(true);
       diagnostics::RecordEvent(
@@ -996,6 +1206,8 @@ bool ObserveOutput(const rex::system::NativeGuestOutputRenderContext& context) {
                        : sequence == g_test.captures[g_test.next_capture].frame + 1)) {
     auto& capture = g_test.captures[g_test.next_capture];
     capture.trigger_output_frame = context.frame_sequence;
+    capture.trigger_source_frame =
+        uint64_t(rex::perf::GetTotalCounter(rex::perf::CounterId::kSourceFrameCount));
     capture.presenter = context.presenter;
     rex::perf::TraceCriticalPath(
         "render_test_capture",
