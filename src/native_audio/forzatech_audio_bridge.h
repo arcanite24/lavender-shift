@@ -73,9 +73,16 @@ struct DrivingAudioInput {
   double idle_rpm = 850.0;
   double redline_rpm = 7000.0;
   double throttle = 0.0;
+  float engine_torque = 0.0f;  // Verified TU2 ICarDynamics + 396 (sub_82EAEC40 / sub_82505670)
+  bool has_engine_torque = false;
   double speed_mps = 0.0;
   int32_t gear = 1;
   bool shifting = false;
+  bool has_radio_3d_source = false;
+  bool radio_3d_active = false;
+  float radio_3d_pos[3]{};
+  float radio_3d_min_dist = 0.0f;
+  float radio_3d_max_dist = 0.0f;
   bool has_turbo = false;
   bool has_supercharger = false;
   float turbo_psi = 0.0f;
@@ -152,5 +159,42 @@ void PressRadioFromUi(int dir);
 
 bool IsReady();
 bool IsActive();
+void FlushAudioStemLog();
+
+// Wave 2 Desktop Playtest Session Recorder (Audio ABI v10+).
+struct AudioMissingEventRecord {
+  uint32_t category = 0u;
+  uint32_t count = 0u;
+  uint64_t first_frame = 0u;
+  uint64_t last_frame = 0u;
+  int32_t car_id = 0;
+  float world_pos[3]{};
+  char key[128]{};
+  char detail[128]{};
+};
+
+struct AudioSessionState {
+  bool ready = false;
+  bool active = false;
+  bool in_tunnel = false;
+  bool radio_off = true;
+  int32_t radio_station = -1;
+  uint64_t blocks_rendered = 0u;
+  uint64_t stalls = 0u;
+  uint64_t underruns = 0u;
+  float peak = 0.0f;
+  double avg_block_ms = 0.0;
+  char active_car[64]{};
+  char now_playing[96]{};
+  char radio_station_name[48]{};
+  char radio_track[96]{};
+  char radio_artist[96]{};
+};
+
+void SetSessionRecording(bool enabled);
+uint32_t CopyRecentNativePcm(float* out_interleaved_lr, uint32_t max_frames,
+                             uint32_t* out_sample_rate);
+uint32_t DrainMissingAudioEvents(AudioMissingEventRecord* out_events, uint32_t max_events);
+void GetAudioSessionState(AudioSessionState& out);
 
 }  // namespace lavender_shift::native_audio::forzatech_audio_bridge

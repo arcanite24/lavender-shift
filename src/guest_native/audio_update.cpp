@@ -33,6 +33,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <string>
 #include <bit>
 #include <cstdint>
@@ -41,6 +42,7 @@
 #include <rex/cvar.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
+#include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
 #include "audio_mix.h"
@@ -50,6 +52,8 @@
 
 extern "C" REX_FUNC(__imp__sub_824F81E0);
 extern "C" REX_FUNC(__imp__sub_82D34798);
+extern "C" REX_FUNC(__imp__sub_82D5B560);
+extern "C" REX_FUNC(__imp__sub_82D5BD68);
 
 REXCVAR_DEFINE_UINT32(lavender_audio_update_interval, 2, "Lavender Shift",
                       "Run the game's per-frame audio updates (car audio models, the audio "
@@ -121,9 +125,57 @@ std::atomic<int32_t> g_guest_radio_off_index{3};
 std::atomic<bool> g_guest_vo_passthrough{false};
 bool g_last_native_audio_on_thread = false;
 
+std::mutex g_radio_3d_mutex;
+GuestRadio3dSource g_guest_radio_3d_source{};
+GuestRadioTrack g_guest_radio_track{};
+
+std::mutex g_collision_events_mutex;
+constexpr size_t kMaxGuestCollisionEvents = 32;
+std::array<GuestCollisionEvent, kMaxGuestCollisionEvents> g_collision_events{};
+size_t g_collision_event_count = 0;
+std::atomic<bool> g_collision_hook_active{false};
+
+void RecordGuestCollisionEvent(const GuestCollisionEvent& ev) {
+  g_collision_hook_active.store(true, std::memory_order_release);
+  std::lock_guard<std::mutex> lk(g_collision_events_mutex);
+  if (g_collision_event_count < kMaxGuestCollisionEvents) {
+    g_collision_events[g_collision_event_count++] = ev;
+  } else {
+    g_collision_events[kMaxGuestCollisionEvents - 1u] = ev;
+  }
+}
+
 bool GuestAddrValid(uint32_t addr) {
   return addr >= 0x00010000u && addr < 0xE0000000u && (addr & 3u) == 0u;
 }
+
+bool GuestRangeValid(uint32_t addr, size_t len) {
+  if (addr < 0x00010000u || len == 0u || addr >= 0xE0000000u ||
+      len > size_t(0xE0000000u - addr)) {
+    return false;
+  }
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (!mem) return false;
+  const uint32_t last = addr + static_cast<uint32_t>(len - 1u);
+  auto* heap = mem->LookupHeap(addr);
+  if (!heap || heap != mem->LookupHeap(last)) return false;
+  if (heap->QueryRangeAccess(addr, last) == rex::memory::PageAccess::kNoAccess) return false;
+  return true;
+}
+
+bool GuestRangeValid(uint32_t addr, size_t len, rex::memory::Memory* mem) {
+  if (!mem || addr < 0x00010000u || len == 0u || addr >= 0xE0000000u ||
+      len > size_t(0xE0000000u - addr)) {
+    return false;
+  }
+  const uint32_t last = addr + static_cast<uint32_t>(len - 1u);
+  auto* heap = mem->LookupHeap(addr);
+  if (!heap || heap != mem->LookupHeap(last)) return false;
+  return heap->QueryRangeAccess(addr, last) != rex::memory::PageAccess::kNoAccess;
+}
+
+uint8_t LoadU8(uint8_t* base, uint32_t address) { return *Host(base, address); }
 
 // FH2 TU v2 CAudioDynamics has 22 categories across 10 groups (stride 88 bytes
 // at dynamics + 8 + group * 88 + cat * 4) and sets category gain via sub_82D34798.
@@ -246,10 +298,15 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
   const uint32_t table = Load32(base, object);
   if (table == 0 || Load32(base, table + c.slot_offset) != c.target) return false;
   if constexpr (kIndex == 1) {
-    if (GuestAddrValid(object)) {
+    auto* ks = rex::system::kernel_state();
+    auto* mem = ks ? ks->memory() : nullptr;
+    if (GuestAddrValid(object) &&
+        GuestRangeValid(object + lavender_shift::native_audio::Fh2AudioL7Layout::kRadioSystemInAudioMgrOfs,
+                        4u, mem)) {
       using Layout = lavender_shift::native_audio::Fh2AudioL7Layout;
       const uint32_t radio_sys = Load32(base, object + Layout::kRadioSystemInAudioMgrOfs);
-      if (GuestAddrValid(radio_sys)) {
+      if (GuestAddrValid(radio_sys) &&
+          GuestRangeValid(radio_sys, Layout::kRadio3dSourceMaxDistOfs + 4u, mem)) {
         const int32_t cur = static_cast<int32_t>(Load32(base, radio_sys + Layout::kRadioCurStationOfs));
         const int32_t off = static_cast<int32_t>(Load32(base, radio_sys + Layout::kRadioOffIndexOfs));
         const int32_t first_3d =
@@ -258,6 +315,82 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
             (first_3d == Layout::kRadio3dPaFirst || first_3d == 0)) {
           g_guest_radio_off_index.store(off, std::memory_order_relaxed);
           g_guest_radio_station.store(cur, std::memory_order_release);
+
+          auto range_ok = [mem](uint32_t a, size_t n) { return GuestRangeValid(a, n, mem); };
+          auto rd32 = [base](uint32_t a) { return Load32(base, a); };
+          auto rdf32 = [base](uint32_t a) { return LoadF32(base, a); };
+          auto rd8 = [base](uint32_t a) { return LoadU8(base, a); };
+          auto rd_bytes = [base, mem](uint32_t a, void* dst, size_t n) {
+            if (!GuestRangeValid(a, n, mem)) return false;
+            std::memcpy(dst, Host(base, a), n);
+            return true;
+          };
+
+          GuestRadioTrack tr{};
+          tr.valid = true;
+          tr.station = cur;
+          tr.off_index = off;
+          if (!lavender_shift::native_audio::WalkFh2RadioStationMapNode(
+                  range_ok, rd32, rd8, radio_sys, cur, tr.station_ptr)) {
+            const uint32_t fallback_st = Load32(base, radio_sys + Layout::kRadioCurStationPtrOfs);
+            if (GuestAddrValid(fallback_st) &&
+                GuestRangeValid(fallback_st, Layout::kRadioStationActiveSongPtrOfs + 4u, mem)) {
+              tr.station_ptr = fallback_st;
+            }
+          }
+          const char* song_src = "";
+          const bool non_silent_station = (cur != off);
+          if (lavender_shift::native_audio::DecodeFh2RadioSongKeyAndPos(
+                  range_ok, rd32, rdf32, rd_bytes, radio_sys, tr.station_ptr, tr.track_key,
+                  sizeof(tr.track_key), tr.position_ms, &song_src, non_silent_station)) {
+            std::snprintf(tr.track_src, sizeof(tr.track_src), "%s", song_src ? song_src : "");
+          } else {
+            const uint32_t active_track = Load32(base, radio_sys + Layout::kRadioActiveTrackPtrOfs);
+            if (GuestAddrValid(active_track) && GuestRangeValid(active_track, 48u, mem)) {
+              const int32_t tid = static_cast<int32_t>(
+                  Load32(base, active_track + Layout::kRadioTrackIdOfs));
+              if (tid >= 0 && tid < 1024) tr.track_index = tid;
+              if (lavender_shift::native_audio::DecodeFh2BeMsvcString(
+                      range_ok, rd32, rd_bytes, active_track + Layout::kRadioTrackKeyOfs,
+                      tr.track_key, sizeof(tr.track_key))) {
+                std::snprintf(tr.track_src, sizeof(tr.track_src), "%s", "rs+296");
+              }
+            }
+          }
+          if (GuestRangeValid(Layout::kRadioHudInfoGlobal, 97u, mem)) {
+            tr.hud_station = static_cast<int32_t>(
+                Load32(base, Layout::kRadioHudInfoGlobal + Layout::kRadioHudInfoStationOfs));
+            (void)lavender_shift::native_audio::DecodeFh2BeMsvcString(
+                range_ok, rd32, rd_bytes,
+                Layout::kRadioHudInfoGlobal + Layout::kRadioHudInfoTrackOfs, tr.hud_title,
+                sizeof(tr.hud_title));
+            if (tr.track_src[0] == '\0' && tr.hud_station == cur && tr.hud_title[0] != '\0') {
+              std::snprintf(tr.track_src, sizeof(tr.track_src), "%s", "hud");
+            }
+          }
+          std::lock_guard<std::mutex> lk(g_radio_3d_mutex);
+          g_guest_radio_track = tr;
+        }
+        // Observe live TU2 CRadioSystem 3D PA source params (+564/+608/+624/+628).
+        const uint32_t is_3d_st = Load32(base, radio_sys + Layout::kRadioIs3dStationOfs);
+        const float src_pos[3] = {
+            LoadF32(base, radio_sys + Layout::kRadio3dSourcePosOfs),
+            LoadF32(base, radio_sys + Layout::kRadio3dSourcePosOfs + 4u),
+            LoadF32(base, radio_sys + Layout::kRadio3dSourcePosOfs + 8u),
+        };
+        const float min_d = LoadF32(base, radio_sys + Layout::kRadio3dSourceMinDistOfs);
+        const float max_d = LoadF32(base, radio_sys + Layout::kRadio3dSourceMaxDistOfs);
+        lavender_shift::native_audio::Fh2Radio3dSourceParams decoded{};
+        if (lavender_shift::native_audio::DecodeFh2Radio3dSourceParams(is_3d_st, src_pos, min_d,
+                                                                       max_d, decoded)) {
+          std::lock_guard<std::mutex> lk(g_radio_3d_mutex);
+          g_guest_radio_3d_source.valid = true;
+          g_guest_radio_3d_source.active = (decoded.active != 0u);
+          g_guest_radio_3d_source.pos[0] = decoded.pos[0];
+          g_guest_radio_3d_source.pos[1] = decoded.pos[1];
+          g_guest_radio_3d_source.pos[2] = decoded.pos[2];
+          g_guest_radio_3d_source.min_dist = decoded.min_dist;
+          g_guest_radio_3d_source.max_dist = decoded.max_dist;
         }
       }
     }
@@ -268,17 +401,19 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
   }
   if (kIndex == 1) NoteDrain();
   const bool native_audio = IsNativeAudioEngineActive();
-  const bool native_toggled = (native_audio != g_last_native_audio_on_thread);
-  if (!native_audio && g_last_native_audio_on_thread) {
+  const bool keep_guest_full_mix = native_audio && IsXenosAudioRingEnabled();
+  const bool isolate_guest = native_audio && !keep_guest_full_mix;
+  const bool native_toggled = (isolate_guest != g_last_native_audio_on_thread);
+  if (!isolate_guest && g_last_native_audio_on_thread) {
     for (size_t i = 0; i < state.count; ++i) state.entries[i].skipped = ~0u;
   }
-  const uint32_t interval = native_audio ? 8u : Interval();
+  const uint32_t interval = isolate_guest ? 8u : Interval();
   if (REXCVAR_GET(lavender_audio_update_log)) LogGate(kIndex, interval);
   const bool on =
-      interval > 1 && (native_audio || ((REXCVAR_GET(lavender_audio_update_mask) >> kIndex) & 1));
+      interval > 1 && (isolate_guest || ((REXCVAR_GET(lavender_audio_update_mask) >> kIndex) & 1));
   if (!on && state.carrying == 0 && !native_toggled) {
     if constexpr (kIndex == 1) {
-      if (native_audio) {
+      if (isolate_guest) {
         __imp__sub_824F81E0(ctx, base);
         ApplyGuestCategoryIsolation(ctx, base, true);
         g_guest_vo_passthrough.store(true, std::memory_order_release);
@@ -301,7 +436,7 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
   }
   Run(*e, c, ctx, base);
   if constexpr (kIndex == 1) {
-    if (native_audio) {
+    if (isolate_guest) {
       __imp__sub_824F81E0(ctx, base);
       ApplyGuestCategoryIsolation(ctx, base, true);
       g_guest_vo_passthrough.store(true, std::memory_order_release);
@@ -346,8 +481,93 @@ int32_t GetGuestRadioStation(int32_t* out_off_index) {
   return g_guest_radio_station.load(std::memory_order_acquire);
 }
 
+bool GetGuestRadio3dSource(GuestRadio3dSource& out) {
+  std::lock_guard<std::mutex> lk(g_radio_3d_mutex);
+  out = g_guest_radio_3d_source;
+  return out.valid;
+}
+
+bool GetGuestRadioTrack(GuestRadioTrack& out) {
+  std::lock_guard<std::mutex> lk(g_radio_3d_mutex);
+  out = g_guest_radio_track;
+  return out.valid;
+}
+
+size_t DrainGuestCollisionEvents(GuestCollisionEvent* out, size_t max_count) {
+  std::lock_guard<std::mutex> lk(g_collision_events_mutex);
+  const size_t n = (g_collision_event_count < max_count) ? g_collision_event_count : max_count;
+  if (out && n > 0u) {
+    std::memcpy(out, g_collision_events.data(), n * sizeof(GuestCollisionEvent));
+  }
+  if (n < g_collision_event_count) {
+    std::memmove(g_collision_events.data(), g_collision_events.data() + n,
+                 (g_collision_event_count - n) * sizeof(GuestCollisionEvent));
+    g_collision_event_count -= n;
+  } else {
+    g_collision_event_count = 0u;
+  }
+  return n;
+}
+
+bool IsGuestCollisionAudioHookActive() {
+  return g_collision_hook_active.load(std::memory_order_acquire);
+}
+
 bool IsGuestVoPassthroughActive() {
   return g_guest_vo_passthrough.load(std::memory_order_acquire);
+}
+
+void ObserveCollisionAudioSlot9(const PPCContext& ctx, uint8_t* base) {
+  const uint32_t obj = ctx.r3.u32;
+  const uint32_t ev_ptr = ctx.r4.u32;
+  if (!GuestAddrValid(obj) || !GuestAddrValid(ev_ptr)) return;
+  if (Load32(base, obj) != lavender_shift::native_audio::Fh2AudioL7Layout::kCollisionAudioVtable) {
+    return;
+  }
+  g_collision_hook_active.store(true, std::memory_order_release);
+  if (*Host(base, obj + 6u) != 0u) return;  // muted flag at CCollisionAudio + 6
+  const float pos[3] = {LoadF32(base, ev_ptr + 0u), LoadF32(base, ev_ptr + 4u),
+                        LoadF32(base, ev_ptr + 8u)};
+  const float vel1[3] = {LoadF32(base, ev_ptr + 32u), LoadF32(base, ev_ptr + 36u),
+                         LoadF32(base, ev_ptr + 40u)};
+  float spd = 0.0f;
+  float out_pos[3]{};
+  if (lavender_shift::native_audio::DecodeFh2CollisionAudioImpact(pos, vel1, spd, out_pos)) {
+    GuestCollisionEvent ev{};
+    ev.pos[0] = out_pos[0];
+    ev.pos[1] = out_pos[1];
+    ev.pos[2] = out_pos[2];
+    ev.rel_speed_mps = spd;
+    ev.is_car_on_car = (*Host(base, ev_ptr + 92u) != 0u) ? 1u : 0u;
+    ev.is_break = 0u;
+    ev.from_slot16 = 0u;
+    RecordGuestCollisionEvent(ev);
+  }
+}
+
+void ObserveCollisionAudioSlot16(const PPCContext& ctx, uint8_t* base) {
+  const uint32_t obj = ctx.r3.u32;
+  if (!GuestAddrValid(obj)) return;
+  if (Load32(base, obj) != lavender_shift::native_audio::Fh2AudioL7Layout::kCollisionAudioVtable) {
+    return;
+  }
+  g_collision_hook_active.store(true, std::memory_order_release);
+  const float pos[3] = {ctx.v1.f32[3], ctx.v1.f32[2], ctx.v1.f32[1]};
+  const float rel_vel[3] = {ctx.v4.f32[3], ctx.v4.f32[2], ctx.v4.f32[1]};
+  float spd = 0.0f;
+  float out_pos[3]{};
+  if (lavender_shift::native_audio::DecodeFh2CollisionAudioImpact(pos, rel_vel, spd, out_pos)) {
+    GuestCollisionEvent ev{};
+    ev.pos[0] = out_pos[0];
+    ev.pos[1] = out_pos[1];
+    ev.pos[2] = out_pos[2];
+    ev.rel_speed_mps = spd;
+    ev.collision_type = ctx.r4.u32;
+    ev.is_car_on_car = 0u;
+    ev.is_break = 1u;
+    ev.from_slot16 = 1u;
+    RecordGuestCollisionEvent(ev);
+  }
 }
 
 }  // namespace lavender_shift::guest_native
@@ -356,3 +576,15 @@ LAVENDER_GUEST_NATIVE(82D404E8, ::lavender_shift::guest_native::car_models_repla
 LAVENDER_GUEST_NATIVE(824F81E0, ::lavender_shift::guest_native::engine_replacement)
 LAVENDER_GUEST_NATIVE(824F8310, ::lavender_shift::guest_native::slot52_replacement)
 LAVENDER_GUEST_NATIVE(824F8488, ::lavender_shift::guest_native::slot64_replacement)
+
+// Observe-only TU2 CCollisionAudio taps (slots 9 & 16): always execute the original guest
+// implementation verbatim while recording authoritative collision/smash events for Native Audio.
+extern "C" REX_FUNC(sub_82D5B560) {
+  ::lavender_shift::guest_native::ObserveCollisionAudioSlot9(ctx, base);
+  __imp__sub_82D5B560(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_82D5BD68) {
+  ::lavender_shift::guest_native::ObserveCollisionAudioSlot16(ctx, base);
+  __imp__sub_82D5BD68(ctx, base);
+}

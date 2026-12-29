@@ -110,9 +110,70 @@ bool IsNativeAudioEngineActive();
 // Live station index observed from guest CRadioSystem (-1 if not yet observed).
 int32_t GetGuestRadioStation(int32_t* out_off_index = nullptr);
 
+// Live guest CRadioStation -> CRadioSong (+308/+300, RS+104/+196 -> +60 fmodname,
+// live position_ms from RS+720 / st+296 / st+292) with interstitial +296 & 0x8344C7F8 fallbacks.
+struct GuestRadioTrack {
+  bool valid = false;
+  int32_t station = -1;
+  int32_t off_index = 3;
+  int32_t track_index = -1;
+  int32_t hud_station = -1;
+  uint32_t station_ptr = 0u;
+  uint32_t position_ms = 0u;
+  char track_src[16]{};
+  char track_key[96]{};
+  char hud_title[96]{};
+};
+bool GetGuestRadioTrack(GuestRadioTrack& out);
+
+// Live 3D PA radio source observed from guest CRadioSystem + 564/+608/+624/+628.
+struct GuestRadio3dSource {
+  bool valid = false;
+  bool active = false;
+  float pos[3]{};
+  float min_dist = 0.0f;
+  float max_dist = 0.0f;
+};
+bool GetGuestRadio3dSource(GuestRadio3dSource& out);
+
+// Authoritative collision impact observed from TU2 CCollisionAudio (slots 9 & 16).
+struct GuestCollisionEvent {
+  float pos[3]{};
+  float rel_speed_mps = 0.0f;
+  uint32_t collision_type = 0u;
+  uint8_t is_car_on_car = 0u;
+  uint8_t is_break = 0u;
+  uint8_t from_slot16 = 0u;
+  uint8_t pad = 0u;
+};
+size_t DrainGuestCollisionEvents(GuestCollisionEvent* out, size_t max_count);
+bool IsGuestCollisionAudioHookActive();
+
 // True once CAudioThread has muted guest driving/music categories (0..16, 20)
 // while Native Audio is active, leaving retail GameUI/VO/SatNav live.
 bool IsGuestVoPassthroughActive();
+
+// Arms or disarms --lavender_audio_dump_wav PCM recording (defaults to true so ad-hoc runs
+// capture immediately; fh2_render_test disarms before frame 0 when a script has `audiocapture`).
+void SetAudioDumpWavArmed(bool armed);
+bool IsAudioDumpWavArmed();
+
+// True when FmodFrameSource is currently in Mode::kNative / kHandingBack (not kGuest fallback).
+bool IsFmodOutputInNativeMode();
+
+// Finalizes any active --lavender_audio_dump_wav capture cleanly (patches RIFF/data headers).
+void FinalizeAudioDumpWav();
+
+// Latest audio render block stereo RMS (linear 0..1) tapped from FmodFrameSource.
+void GetRecentAudioBlockRms(float& out_l, float& out_r);
+
+// Lock-free 10-second (480,000 frames @ 48 kHz) guest/Xenos FMOD stereo float32 ringbuffer
+// for paired playtest session audio captures (zero audio-thread blocking).
+void SetXenosAudioRingEnabled(bool enabled);
+bool IsXenosAudioRingEnabled();
+uint32_t CopyRecentXenosPcm(float* out_interleaved_lr, uint32_t max_frames,
+                            uint32_t* out_sample_rate);
+void ResetXenosAudioRing();
 
 }  // namespace lavender_shift::guest_native
 

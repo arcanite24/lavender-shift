@@ -50,6 +50,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <numeric>
 #include <string>
@@ -65,6 +67,7 @@
 
 #include "guest_native/guest_native.h"
 #include "diagnostics.h"
+#include "diagnostics/stereo_ring_buffer.h"
 
 REXCVAR_DEFINE_BOOL(lavender_native_audio_output, true, "Lavender Shift",
                     "Play FMOD's output ring on the host instead of running the game's "
@@ -80,6 +83,10 @@ REXCVAR_DEFINE_UINT32(lavender_xaudio2_idle_ms, 1000, "Lavender Shift",
                       "running after the game last called the XAudio2 API")
     .range(0, 60000)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(lavender_audio_dump_wav, "", "Audio",
+                      "Optional path to dump synchronized 48 kHz 16-bit stereo PCM WAV of the "
+                      "final host/guest audio render output (BS.775 downmixed when 5.1)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
 REXCVAR_DECLARE(bool, lavender_guest_native);
 
@@ -235,11 +242,133 @@ struct State {
   NativeFmvAudioFn native_engine_fn = nullptr;
   void* native_engine_user = nullptr;
   std::atomic<bool> native_engine_active{false};
+
+  // Synchronized 48 kHz stereo PCM WAV dump & live stereo RMS monitor.
+  std::mutex wav_mutex;
+  std::ofstream wav_ofs;
+  std::string wav_path;
+  bool wav_opened = false;
+  std::atomic<bool> wav_armed{true};
+  std::atomic<bool> wav_finalized{false};
+  std::atomic<bool> fmod_output_native_mode{false};
+  uint64_t wav_data_bytes = 0;
+  std::atomic<float> recent_rms_l{0.0f};
+  std::atomic<float> recent_rms_r{0.0f};
+
+  // Lock-free 10 s Xenos/guest FMOD stereo float32 ringbuffer (480,000 frames @ 48 kHz).
+  std::once_flag xenos_ring_once;
+  std::unique_ptr<diagnostics::StereoFloatRingBuffer> xenos_ring;
+  std::atomic<bool> xenos_ring_ready{false};
+  std::atomic<bool> xenos_ring_enabled{false};
 };
 
 State& S() {
   static State* state = new State;  // never destroyed: guest threads outlive statics
   return *state;
+}
+
+void WriteWavHeaderPlaceholder(std::ofstream& ofs) {
+  uint8_t hdr[44]{};
+  std::memcpy(hdr + 0, "RIFF", 4);
+  std::memcpy(hdr + 8, "WAVEfmt ", 8);
+  const uint32_t fmt_size = 16u;
+  const uint16_t audio_fmt = 1u;  // PCM
+  const uint16_t channels = 2u;
+  const uint32_t sample_rate = kOutputRate;
+  const uint16_t bits_per_sample = 16u;
+  const uint16_t block_align = channels * (bits_per_sample / 8u);
+  const uint32_t byte_rate = sample_rate * block_align;
+  std::memcpy(hdr + 16, &fmt_size, 4);
+  std::memcpy(hdr + 20, &audio_fmt, 2);
+  std::memcpy(hdr + 22, &channels, 2);
+  std::memcpy(hdr + 24, &sample_rate, 4);
+  std::memcpy(hdr + 28, &byte_rate, 4);
+  std::memcpy(hdr + 32, &block_align, 2);
+  std::memcpy(hdr + 34, &bits_per_sample, 2);
+  std::memcpy(hdr + 36, "data", 4);
+  ofs.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+}
+
+void FinalizeAudioDumpWavLocked(State& s) {
+  if (!s.wav_opened || !s.wav_ofs.is_open()) return;
+  const uint32_t data_sz =
+      s.wav_data_bytes > 0xFFFFF000ull ? 0xFFFFF000u : static_cast<uint32_t>(s.wav_data_bytes);
+  const uint32_t riff_sz = 36u + data_sz;
+  s.wav_ofs.seekp(4, std::ios::beg);
+  s.wav_ofs.write(reinterpret_cast<const char*>(&riff_sz), 4);
+  s.wav_ofs.seekp(40, std::ios::beg);
+  s.wav_ofs.write(reinterpret_cast<const char*>(&data_sz), 4);
+  s.wav_ofs.flush();
+  s.wav_ofs.close();
+  s.wav_opened = false;
+}
+
+void TapRenderedAudioFrame(const uint32_t* frame) {
+  if (!frame) return;
+  State& s = S();
+  constexpr float kBs775 = 0.7071067811865475f;  // sqrt(0.5)
+  double sum_l2 = 0.0;
+  double sum_r2 = 0.0;
+  int16_t pcm[kBlock * 2u];
+  for (uint32_t i = 0; i < kBlock; ++i) {
+    const float fl_raw = std::bit_cast<float>(std::byteswap(frame[i]));
+    const float fr_raw = std::bit_cast<float>(std::byteswap(frame[kBlock + i]));
+    const float fc = std::bit_cast<float>(std::byteswap(frame[2u * kBlock + i]));
+    const float fls = std::bit_cast<float>(std::byteswap(frame[4u * kBlock + i]));
+    const float frs = std::bit_cast<float>(std::byteswap(frame[5u * kBlock + i]));
+    const float l = std::clamp(fl_raw + kBs775 * fc + kBs775 * fls, -1.0f, 1.0f);
+    const float r = std::clamp(fr_raw + kBs775 * fc + kBs775 * frs, -1.0f, 1.0f);
+    sum_l2 += double(l) * double(l);
+    sum_r2 += double(r) * double(r);
+    pcm[i * 2u] = static_cast<int16_t>(std::lrint(l * 32767.0f));
+    pcm[i * 2u + 1u] = static_cast<int16_t>(std::lrint(r * 32767.0f));
+  }
+  s.recent_rms_l.store(static_cast<float>(std::sqrt(sum_l2 / double(kBlock))),
+                       std::memory_order_relaxed);
+  s.recent_rms_r.store(static_cast<float>(std::sqrt(sum_r2 / double(kBlock))),
+                       std::memory_order_relaxed);
+
+  if (s.wav_finalized.load(std::memory_order_acquire)) return;
+  if (!s.wav_armed.load(std::memory_order_acquire)) return;
+  const std::string dump_path = REXCVAR_GET(lavender_audio_dump_wav);
+  if (dump_path.empty()) return;
+
+  std::lock_guard lock(s.wav_mutex);
+  if (s.wav_finalized.load(std::memory_order_acquire)) return;
+  if (!s.wav_opened) {
+    const std::filesystem::path p(dump_path);
+    std::error_code ec;
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+    s.wav_ofs.open(p, std::ios::binary | std::ios::trunc);
+    if (!s.wav_ofs.is_open()) return;
+    WriteWavHeaderPlaceholder(s.wav_ofs);
+    s.wav_path = dump_path;
+    s.wav_data_bytes = 0;
+    s.wav_opened = true;
+  }
+  s.wav_ofs.write(reinterpret_cast<const char*>(pcm), sizeof(pcm));
+  s.wav_data_bytes += sizeof(pcm);
+}
+
+void PushXenosRingFrame(const uint32_t* frame) {
+  if (!frame) return;
+  State& s = S();
+  if (!s.xenos_ring_enabled.load(std::memory_order_acquire) ||
+      !s.xenos_ring_ready.load(std::memory_order_acquire)) {
+    return;
+  }
+  constexpr float kBs775 = 0.7071067811865475f;  // sqrt(0.5)
+  float lr[kBlock * 2u];
+  for (uint32_t i = 0; i < kBlock; ++i) {
+    const float fl_raw = std::bit_cast<float>(std::byteswap(frame[i]));
+    const float fr_raw = std::bit_cast<float>(std::byteswap(frame[kBlock + i]));
+    const float fc = std::bit_cast<float>(std::byteswap(frame[2u * kBlock + i]));
+    const float fls = std::bit_cast<float>(std::byteswap(frame[4u * kBlock + i]));
+    const float frs = std::bit_cast<float>(std::byteswap(frame[5u * kBlock + i]));
+    lr[i * 2u] = std::clamp(fl_raw + kBs775 * fc + kBs775 * fls, -1.0f, 1.0f);
+    lr[i * 2u + 1u] = std::clamp(fr_raw + kBs775 * fc + kBs775 * frs, -1.0f, 1.0f);
+  }
+  s.xenos_ring->PushInterleaved(lr, kBlock);
 }
 
 void TouchApi() { S().last_api_ns.store(NowNs(), std::memory_order_relaxed); }
@@ -264,6 +393,7 @@ void ForceGuestNow() {
                          s.frozen_guest.load(std::memory_order_relaxed);
   s.offset.store((ahead + ring - 1) / ring * ring, std::memory_order_relaxed);
   s.native_active.store(false, std::memory_order_release);
+  s.fmod_output_native_mode.store(false, std::memory_order_release);
 }
 
 void InvalidateFmod(std::string_view reason, bool voice_gone) {
@@ -759,6 +889,7 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
         event = {"guest", handback_reason_};
         ++fallbacks_;
       }
+      s.fmod_output_native_mode.store(mode_ != Mode::kGuest, std::memory_order_release);
       if (mode_ != Mode::kGuest) {
         const bool want_engine =
             (mode_ == Mode::kNative) && s.native_engine_active.load(std::memory_order_acquire);
@@ -775,6 +906,7 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
         if (got_engine && fade_start >= 1.0f && fade_end >= 1.0f) {
           if (IsGuestVoPassthroughActive()) {
             ReadBlock(s.host_counter.load(std::memory_order_relaxed), frame, true);
+            PushXenosRingFrame(frame);
             for (uint32_t i = 0; i < kBlock; ++i) {
               const float fl = std::clamp(Float(frame[i]) + eng_lr[i * 2u], -1.0f, 1.0f);
               const float fr = std::clamp(Float(frame[kBlock + i]) + eng_lr[i * 2u + 1u], -1.0f, 1.0f);
@@ -782,6 +914,12 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
               frame[kBlock + i] = std::byteswap(std::bit_cast<uint32_t>(fr));
             }
           } else {
+            if (s.xenos_ring_enabled.load(std::memory_order_acquire) &&
+                s.xenos_ring_ready.load(std::memory_order_acquire)) {
+              uint32_t xenos_tmp[kFrameWords];
+              ReadBlock(s.host_counter.load(std::memory_order_relaxed), xenos_tmp, true);
+              PushXenosRingFrame(xenos_tmp);
+            }
             for (uint32_t i = 0; i < kBlock; ++i) {
               frame[i] = std::byteswap(std::bit_cast<uint32_t>(std::clamp(eng_lr[i * 2u], -1.0f, 1.0f)));
               frame[kBlock + i] =
@@ -793,6 +931,7 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
           s.host_counter.fetch_add(kBlock, std::memory_order_acq_rel);
         } else {
           ReadBlock(s.host_counter.load(std::memory_order_relaxed), frame, true);
+          PushXenosRingFrame(frame);
           if (got_engine && (fade_start > 0.0f || fade_end > 0.0f)) {
             const float inv_n = 1.0f / float(kBlock);
             for (uint32_t i = 0; i < kBlock; ++i) {
@@ -823,7 +962,10 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
       }
     }
     if (event.mode) LogMode(event);
-    if (built) MaybeLog();
+    if (built) {
+      TapRenderedAudioFrame(frame);
+      MaybeLog();
+    }
     return built;
   }
 
@@ -844,6 +986,8 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
   }
 
   void ObserveGuestFrame(const uint32_t* frame) override {
+    TapRenderedAudioFrame(frame);
+    PushXenosRingFrame(frame);
     std::lock_guard lock(shadow_mutex_);
     if (!shadow_pending_) return;
     shadow_pending_ = false;
@@ -1191,6 +1335,64 @@ void SetNativeAudioEngineSource(NativeFmvAudioFn fn, void* user) {
 
 bool IsNativeAudioEngineActive() {
   return S().native_engine_active.load(std::memory_order_acquire);
+}
+
+void SetAudioDumpWavArmed(bool armed) {
+  S().wav_armed.store(armed, std::memory_order_release);
+}
+
+bool IsAudioDumpWavArmed() {
+  return S().wav_armed.load(std::memory_order_acquire);
+}
+
+bool IsFmodOutputInNativeMode() {
+  return S().fmod_output_native_mode.load(std::memory_order_acquire);
+}
+
+void FinalizeAudioDumpWav() {
+  State& s = S();
+  if (s.wav_finalized.exchange(true, std::memory_order_acq_rel)) return;
+  std::lock_guard lock(s.wav_mutex);
+  FinalizeAudioDumpWavLocked(s);
+}
+
+void GetRecentAudioBlockRms(float& out_l, float& out_r) {
+  State& s = S();
+  out_l = s.recent_rms_l.load(std::memory_order_relaxed);
+  out_r = s.recent_rms_r.load(std::memory_order_relaxed);
+}
+
+void SetXenosAudioRingEnabled(bool enabled) {
+  State& s = S();
+  if (enabled) {
+    std::call_once(s.xenos_ring_once, [&s] {
+      s.xenos_ring = std::make_unique<diagnostics::StereoFloatRingBuffer>(kOutputRate * 10u);
+      s.xenos_ring_ready.store(true, std::memory_order_release);
+    });
+  }
+  s.xenos_ring_enabled.store(enabled, std::memory_order_release);
+}
+
+bool IsXenosAudioRingEnabled() {
+  return S().xenos_ring_enabled.load(std::memory_order_acquire);
+}
+
+uint32_t CopyRecentXenosPcm(float* out_interleaved_lr, uint32_t max_frames,
+                            uint32_t* out_sample_rate) {
+  if (out_sample_rate) *out_sample_rate = kOutputRate;
+  State& s = S();
+  if (!out_interleaved_lr || max_frames == 0u ||
+      !s.xenos_ring_ready.load(std::memory_order_acquire)) {
+    return 0u;
+  }
+  return s.xenos_ring->CopyRecent(out_interleaved_lr, max_frames);
+}
+
+void ResetXenosAudioRing() {
+  State& s = S();
+  if (s.xenos_ring_ready.load(std::memory_order_acquire)) {
+    s.xenos_ring->Reset();
+  }
 }
 
 }  // namespace lavender_shift::guest_native
