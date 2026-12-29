@@ -35,6 +35,8 @@ endif()
 option(LAVENDER_SHIFT_HOST_TESTS_ONLY
     "Configure only host-side tests without generated game code" OFF)
 
+set(LAVENDER_SHIFT_STAGE_FILE_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/LavenderStageFile.cmake")
+
 # SDK version
 # Set REXSDK_VERSION to pin a specific SDK version.
 # Otherwise, the version of the SDK that generated this file is used.
@@ -208,6 +210,27 @@ macro(rexglue_setup_target target_name)
             PREFIX "icons")
     endif()
     rexglue_configure_target(${target_name} ${ARGN})
+    if(REXSDK_DIR)
+        set(_lavender_runtime rexruntime)
+        set(_lavender_gpu rexgpu-fh1)
+        set(_lavender_stage_depends ${target_name} rexruntime rexgpu-fh1)
+    else()
+        set(_lavender_runtime rex::runtime)
+        set(_lavender_gpu rex::gpu-fh1)
+        set(_lavender_stage_depends ${target_name})
+    endif()
+    add_custom_target(${target_name}_stage_rexruntime ALL
+        COMMAND ${CMAKE_COMMAND}
+            -DSOURCE=$<TARGET_FILE:${_lavender_runtime}>
+            -DDESTINATION=$<TARGET_FILE_DIR:${target_name}>/$<TARGET_FILE_NAME:${_lavender_runtime}>
+            -P ${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}
+        COMMAND ${CMAKE_COMMAND}
+            -DSOURCE=$<TARGET_FILE:${_lavender_gpu}>
+            -DDESTINATION=$<TARGET_FILE_DIR:${target_name}>/$<TARGET_FILE_NAME:${_lavender_gpu}>
+            -P ${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}
+        DEPENDS ${_lavender_stage_depends}
+        COMMENT "Staging the current ReXGlue runtime and graphics backend beside ${target_name}"
+        VERBATIM)
 endmacro()
 
 # A cross build (Android) runs the generator built for this PC: the SDK's

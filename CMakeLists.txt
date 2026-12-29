@@ -38,6 +38,12 @@ if(LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
     if(WIN32)
         set(LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
             "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_render/shift_forzatech_render.dll")
+    elseif(APPLE)
+        set(LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_render/libshift_forzatech_render.dylib")
+    elseif(ANDROID)
+        set(LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/out/android-arm64-forzatech/libs/forzatech_render/libshift_forzatech_render.so")
     else()
         set(LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL
             "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_render/libshift_forzatech_render.so")
@@ -53,6 +59,12 @@ if(LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR AND
     if(WIN32)
         set(LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
             "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_audio/shift_forzatech_audio.dll")
+    elseif(APPLE)
+        set(LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_audio/libshift_forzatech_audio.dylib")
+    elseif(ANDROID)
+        set(LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/out/android-arm64-forzatech/libs/forzatech_audio/libshift_forzatech_audio.so")
     else()
         set(LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL
             "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/build/libs/forzatech_audio/libshift_forzatech_audio.so")
@@ -197,12 +209,15 @@ if(LAVENDER_SHIFT_HAS_FORZATECH_RENDER)
     target_compile_definitions(lavender_shift PRIVATE
         LAVENDER_SHIFT_HAS_FORZATECH_RENDER=1
         LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL="${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}")
-    if(WIN32 AND EXISTS "${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}")
+    if(EXISTS "${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}")
+        get_filename_component(_lavender_ft_dll_name "${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}" NAME)
         add_custom_target(lavender_shift_stage_forzatech_render ALL
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}" "$<TARGET_FILE_DIR:lavender_shift>"
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}"
+                "-DDESTINATION=$<TARGET_FILE_DIR:lavender_shift>/${_lavender_ft_dll_name}"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
             DEPENDS lavender_shift "${LAVENDER_SHIFT_FORZATECH_RENDER_DEFAULT_DLL}"
-            COMMENT "Staging shift_forzatech_render.dll beside lavender_shift"
+            COMMENT "Staging ${_lavender_ft_dll_name} beside lavender_shift"
             VERBATIM)
     endif()
 endif()
@@ -212,12 +227,15 @@ if(LAVENDER_SHIFT_HAS_FORZATECH_AUDIO)
     target_compile_definitions(lavender_shift PRIVATE
         LAVENDER_SHIFT_HAS_FORZATECH_AUDIO=1
         LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL="${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}")
-    if(WIN32 AND EXISTS "${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}")
+    if(EXISTS "${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}")
+        get_filename_component(_lavender_ft_audio_dll_name "${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}" NAME)
         add_custom_target(lavender_shift_stage_forzatech_audio ALL
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}" "$<TARGET_FILE_DIR:lavender_shift>"
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}"
+                "-DDESTINATION=$<TARGET_FILE_DIR:lavender_shift>/${_lavender_ft_audio_dll_name}"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
             DEPENDS lavender_shift "${LAVENDER_SHIFT_FORZATECH_AUDIO_DEFAULT_DLL}"
-            COMMENT "Staging shift_forzatech_audio.dll beside lavender_shift"
+            COMMENT "Staging ${_lavender_ft_audio_dll_name} beside lavender_shift"
             VERBATIM)
     endif()
 endif()
@@ -432,8 +450,10 @@ if(NOT ANDROID)
     target_link_libraries(fh2_ui4_bridge_tests PRIVATE rex::runtime)
     if(WIN32)
         add_custom_command(TARGET fh2_ui4_bridge_tests POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:rex::runtime>" "$<TARGET_FILE_DIR:fh2_ui4_bridge_tests>"
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:fh2_ui4_bridge_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
             COMMENT "Staging rexruntime.dll beside fh2_ui4_bridge_tests"
             VERBATIM)
     endif()
