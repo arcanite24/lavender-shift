@@ -42,8 +42,10 @@
 #include "oracle_trace.h"
 #include "wide_view.h"
 #include "ui/bug_report_capture.h"
+#include "diagnostics/cpu_profiler.h"
 #include "diagnostics/session_recorder.h"
 #include "ui/bug_report_capture.h"
+#include "ui/cpu_profiler_overlay.h"
 #include "ui/debug_hud_panel.h"
 #include "ui/photo_export.h"
 #include "cvar_cycle.h"
@@ -481,7 +483,29 @@ void LavenderShiftApp::OnPostSetup() {
        .capture_audio_bookmark = [this] { CaptureAudioBookmark(); }});
   if (imgui_drawer()) {
     session_overlay_ = std::make_unique<lavender_shift::ui::SessionOverlayDialog>(imgui_drawer());
+    cpu_profiler_overlay_ = lavender_shift::ui::CreateCpuProfilerOverlay(imgui_drawer());
   }
+  rex::ui::RegisterBind(
+      "bind_cpu_profiler_dump", "Ctrl+Shift+F3",
+      "Dump live CPU Profiler JSON/CSV spike report to <user>/logs/", [this] {
+        lavender_shift::diagnostics::RequestCpuProfilerDump("hotkey");
+        PostToast("CPU PROFILER", "Spike report queued", "Writing JSON/CSV to logs/");
+      });
+  rex::ui::RegisterBind(
+      "bind_cpu_profiler", "Shift+F3",
+      "Toggle live CPU Profiler Mode (zero overhead when off)", [this] {
+        const bool next = !lavender_shift::diagnostics::IsCpuProfilerEnabled();
+        lavender_shift::diagnostics::SetCpuProfilerEnabled(next);
+        if (next) {
+          PostToast("CPU PROFILER", "ON (Shift+F3)", "Tracking per-stage CPU + world spikes");
+        } else {
+          const std::string dumped = lavender_shift::diagnostics::LastCpuProfilerDumpPath();
+          const std::string fname =
+              dumped.empty() ? "No frames captured"
+                             : std::filesystem::path(dumped).filename().string();
+          PostToast("CPU PROFILER", "OFF", fname);
+        }
+      });
   lavender_shift::diagnostics::session_recorder::InstallSessionRecorder(
       user_root_,
       runtime() ? static_cast<rex::input::InputSystem*>(runtime()->input_system()) : nullptr,
@@ -730,7 +754,11 @@ void LavenderShiftApp::OnShutdown() {
   rex::ui::UnregisterBind("bind_toggle_renderer");
   rex::ui::UnregisterBind("bind_bug_report_pair");
   rex::ui::UnregisterBind("bind_bug_report_deep");
+  rex::ui::UnregisterBind("bind_cpu_profiler");
+  rex::ui::UnregisterBind("bind_cpu_profiler_dump");
+  lavender_shift::diagnostics::FlushCpuProfilerOnShutdown();
   lavender_shift::diagnostics::session_recorder::UninstallSessionRecorder();
+  cpu_profiler_overlay_.reset();
   session_overlay_.reset();
   lavender_shift::ui::UninstallDebugHudPanel();
   lavender_shift::ui::WaitForBugReportCapture();

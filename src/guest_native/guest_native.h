@@ -75,6 +75,8 @@ struct Replacement {
   // run `original` on the real registers and memory and leave its results, and
   // updates `stats.verified`, `declined` and `mismatched` itself.
   void (*verify)(Replacement& self, PPCFunc* original, PPCContext& ctx, uint8_t* base) = nullptr;
+  // Optional CPU profiler stage tag (0 = uninstrumented, or 1 + uint8_t(diagnostics::CpuStage)).
+  uint8_t cpu_prof_stage = 0;
   Stats stats;
   // 0 unchecked, 1 guest code matches, -1 it does not (original only).
   std::atomic<int> code_state{0};

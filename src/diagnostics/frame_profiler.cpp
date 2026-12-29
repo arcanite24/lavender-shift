@@ -1,6 +1,7 @@
 #include "diagnostics/frame_profiler.h"
 
 #include "diagnostics.h"
+#include "diagnostics/cpu_profiler.h"
 #include "hitch_sampler.h"
 
 #include <algorithm>
@@ -8,12 +9,14 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -72,6 +75,8 @@ struct FrameRecord {
   float xenos_record_busy_ms = 0.0f;
   float xenos_submit_busy_ms = 0.0f;
   float gpu_fence_wait_ms = 0.0f;
+  float native_record_stall_ms = 0.0f;
+  float gpu_wait_only_ms = 0.0f;
   float title_fence_wait_ms = 0.0f;
   float crit_region_ms = 0.0f;
   float file_io_ms = 0.0f;
@@ -136,14 +141,21 @@ class FrameProfilerState {
   void Install() {
     if (installed_.exchange(true, std::memory_order_acq_rel)) return;
     start_ns_ = SteadyNowNs();
+    InstallCpuProfiler();
     rex::ui::RegisterDebugOverlaySection("frame_profiler", [this] { DrawOverlay(); });
   }
 
   void Uninstall() {
     if (!installed_.exchange(false, std::memory_order_acq_rel)) return;
     rex::ui::UnregisterDebugOverlaySection("frame_profiler");
+    UninstallCpuProfiler();
     rex::perf::SetAllThreadCpuTracking(false);
-    std::lock_guard<std::mutex> lk(dump_thread_mutex_);
+    {
+      std::lock_guard<std::mutex> lk(dump_thread_mutex_);
+      dump_stop_ = true;
+      pending_dump_.reset();
+    }
+    dump_cv_.notify_one();
     if (dump_thread_.joinable()) dump_thread_.join();
   }
 
@@ -158,8 +170,9 @@ class FrameProfilerState {
   void RecordFrame(uint64_t frame_seq, float capture_guest_ms, bool native_active) {
     const int64_t now_ns = SteadyNowNs();
     const bool trace_on = REXCVAR_GET(lavender_perf_trace);
+    const bool cpu_prof_on = IsCpuProfilerEnabled();
     const bool overlay_on = (now_ns <= overlay_active_until_ns_.load(std::memory_order_relaxed));
-    rex::perf::SetAllThreadCpuTracking(trace_on || overlay_on);
+    rex::perf::SetAllThreadCpuTracking(trace_on || overlay_on || cpu_prof_on);
 
     float frame_ms = 0.0f;
     if (last_frame_ns_ > 0) {
@@ -182,16 +195,26 @@ class FrameProfilerState {
       const int64_t ns = rex::perf::GetSnapshotCounter(id);
       return (ns > 0) ? float(double(ns) / 1e6) : 0.0f;
     };
+    auto delta_total_ms = [&](rex::perf::CounterId id, int64_t& prev) -> float {
+      const int64_t cur = rex::perf::GetTotalCounter(id);
+      const int64_t d = (has_delta_baseline_ && cur >= prev) ? (cur - prev) : 0;
+      prev = cur;
+      return float(double(d) / 1e6);
+    };
     rec.present_ms = snap_ms(rex::perf::CounterId::kPresentDeltaNs);
     rec.xenos_decode_cpu_ms = snap_ms(rex::perf::CounterId::kGpuDecoderCpuNs);
     rec.xenos_record_busy_ms = snap_ms(rex::perf::CounterId::kGpuRecorderBusyNs);
     rec.xenos_submit_busy_ms = snap_ms(rex::perf::CounterId::kGpuSubmissionBusyNs);
-    rec.gpu_fence_wait_ms = snap_ms(rex::perf::CounterId::kGpuThreadFenceWaitNs);
+    // Align additive wait/IO counters to the current ObserveVdSwap frame window using monotonic
+    // totals so ResetFrameCounters() lag never assigns a previous frame's I/O to this hitch.
+    rec.gpu_fence_wait_ms =
+        delta_total_ms(rex::perf::CounterId::kGpuThreadFenceWaitNs, prev_gpu_fence_wait_ns_);
     rec.title_fence_wait_ms = snap_ms(rex::perf::CounterId::kTitleGpuFenceWaitNs);
     rec.crit_region_ms = snap_ms(rex::perf::CounterId::kCriticalRegionBlockedNs);
-    rec.file_io_ms = snap_ms(rex::perf::CounterId::kFileReadNs) +
-                     snap_ms(rex::perf::CounterId::kFileOpenNs);
-    rec.lzx_ms = snap_ms(rex::perf::CounterId::kTitleLzxNs);
+    rec.file_io_ms = delta_total_ms(rex::perf::CounterId::kFileReadNs, prev_file_read_ns_) +
+                     delta_total_ms(rex::perf::CounterId::kFileOpenNs, prev_file_open_ns_);
+    rec.lzx_ms = delta_total_ms(rex::perf::CounterId::kTitleLzxNs, prev_lzx_ns_);
+    has_delta_baseline_ = true;
     rec.process_cpu_ms = snap_ms(rex::perf::CounterId::kProcessCpuNs);
 
     rec.draw_calls = rex::perf::GetSnapshotCounter(rex::perf::CounterId::kDrawCalls);
@@ -250,26 +273,62 @@ class FrameProfilerState {
     if (rec.total_gpu_ms <= 0.0f && rec.native_scene_gpu_ms > 0.0f) {
       rec.total_gpu_ms = rec.native_scene_gpu_ms;
     }
+    // Separate AwaitWorkerIdle (blocked on native ForzaTech recording) from WaitForFences.
+    if (rec.native_active && rec.gpu_fence_wait_ms > 0.0f && rec.native_cpu_total_ms > 4.0f &&
+        rec.native_cpu_total_ms >= rec.gpu_fence_wait_ms * 0.5f) {
+      rec.native_record_stall_ms = rec.gpu_fence_wait_ms;
+    } else {
+      rec.gpu_wait_only_ms = rec.gpu_fence_wait_ms;
+    }
     const float nat_ref = (bracket_native_gpu > 0.0f) ? bracket_native_gpu : rec.native_scene_gpu_ms;
     rec.xenos_hud_gpu_ms = std::max(0.0f, rec.total_gpu_ms - nat_ref - rec.present_gpu_ms);
 
-    if (trace_on || overlay_on) {
+    if (trace_on || overlay_on || cpu_prof_on) {
       rex::perf::NamedThreadCpuSample raw[64]{};
       const size_t n = rex::perf::GetNamedThreadCpuSnapshot(raw, 64);
-      std::vector<ThreadSample> sorted;
-      sorted.reserve(n);
+      std::array<ThreadSample, 64> sorted{};
+      size_t sorted_n = 0u;
       for (size_t i = 0; i < n; ++i) {
         if (raw[i].frame_cpu_ns <= 0) continue;
-        ThreadSample ts{};
+        ThreadSample& ts = sorted[sorted_n++];
         std::memcpy(ts.name, raw[i].name, sizeof(ts.name));
         ts.tid = raw[i].tid;
         ts.cpu_ms = float(double(raw[i].frame_cpu_ns) / 1e6);
-        sorted.push_back(ts);
       }
-      std::sort(sorted.begin(), sorted.end(),
-                [](const ThreadSample& a, const ThreadSample& b) { return a.cpu_ms > b.cpu_ms; });
-      rec.thread_count = uint32_t(std::min(sorted.size(), kMaxTopThreads));
+      const size_t keep = std::min(sorted_n, kMaxTopThreads);
+      if (keep > 0u) {
+        std::partial_sort(
+            sorted.begin(), sorted.begin() + ptrdiff_t(keep), sorted.begin() + ptrdiff_t(sorted_n),
+            [](const ThreadSample& a, const ThreadSample& b) { return a.cpu_ms > b.cpu_ms; });
+      }
+      rec.thread_count = uint32_t(keep);
       for (uint32_t i = 0; i < rec.thread_count; ++i) rec.threads[i] = sorted[i];
+    }
+
+    if (cpu_prof_on) {
+      CpuProfileFrame cpf{};
+      cpf.frame_seq = rec.frame_seq;
+      cpf.timestamp_us = rec.timestamp_us;
+      cpf.native_active = rec.native_active;
+      cpf.total_frame_ms = rec.frame_ms;
+      cpf.present_ms = rec.present_ms;
+      cpf.streaming_io_ms = rec.file_io_ms + rec.lzx_ms;
+      cpf.capture_guest_ms = rec.capture_guest_ms;
+      cpf.mutex_wait_ms = rec.mutex_wait_ms;
+      cpf.livery_sync_ms = rec.livery_sync_ms;
+      cpf.tod_lut_ms = rec.tod_lut_ms;
+      cpf.stream_poll_ms = rec.stream_poll_ms;
+      cpf.car_drain_ms = rec.car_drain_ms;
+      cpf.world_life_ms = rec.world_life_ms;
+      cpf.hud_build_ms = rec.hud_build_ms;
+      cpf.vk_record_ms = rec.vk_record_ms;
+      cpf.total_native_cpu_ms = rec.native_cpu_total_ms;
+      cpf.draw_count = uint32_t(std::max<int64_t>(0, rec.draw_calls));
+      if (rec.thread_count > 0u) {
+        std::memcpy(cpf.top_thread_name, rec.threads[0].name, sizeof(cpf.top_thread_name));
+        cpf.top_thread_ms = rec.threads[0].cpu_ms;
+      }
+      RecordCpuProfilerFrame(cpf);
     }
 
     const double threshold_ms = REXCVAR_GET(lavender_hitch_threshold_ms);
@@ -299,7 +358,11 @@ class FrameProfilerState {
       ++ring_head_;
       ++frames_seen_;
       if (is_hitch) {
-        ++hitch_count_;
+        if (rec.native_active) {
+          ++hitch_count_;
+        } else {
+          ++boot_loading_hitch_count_;
+        }
         last_hitch_.valid = true;
         last_hitch_.frame_seq = frame_seq;
         last_hitch_.recorded_ns = now_ns;
@@ -333,6 +396,7 @@ class FrameProfilerState {
           last_hitch_log_ns_ = now_ns;
           RecordEvent("perf.hitch",
                       {{"frame_seq", std::to_string(frame_seq)},
+                       {"phase", rec.native_active ? "gameplay" : "boot_loading"},
                        {"frame_ms", fmt::format("{:.2f}", rec.frame_ms)},
                        {"culprit", rec.culprit},
                        {"total_gpu_ms", fmt::format("{:.2f}", rec.total_gpu_ms)},
@@ -341,12 +405,14 @@ class FrameProfilerState {
                        {"top_gpu_pass", top_pass_name},
                        {"top_gpu_pass_ms", fmt::format("{:.2f}", top_pass_ms)},
                        {"native_cpu_ms", fmt::format("{:.2f}", rec.native_cpu_total_ms)},
+                       {"native_record_stall_ms", fmt::format("{:.2f}", rec.native_record_stall_ms)},
+                       {"gpu_fence_wait_ms", fmt::format("{:.2f}", rec.gpu_wait_only_ms)},
                        {"xenos_submit_ms", fmt::format("{:.2f}", rec.xenos_submit_busy_ms)},
                        {"crit_region_ms", fmt::format("{:.2f}", rec.crit_region_ms)},
                        {"io_lzx_ms", fmt::format("{:.2f}", rec.file_io_ms + rec.lzx_ms)},
                        {"top_thread", last_hitch_.top_thread},
                        {"stack", rec.hitch_stack}});
-          if (trace_on && now_ns - last_trace_dump_ns_ >= 2'000'000'000ll) {
+          if (trace_on && now_ns - last_trace_dump_ns_ >= 5'000'000'000ll) {
             last_trace_dump_ns_ = now_ns;
             trigger_auto_dump = true;
           }
@@ -357,6 +423,13 @@ class FrameProfilerState {
   }
 
   void RequestDump(const char* reason) {
+    const std::string tag = reason ? std::string(reason) : "trace";
+    const bool is_auto = (tag == "hitch");
+    {
+      std::lock_guard<std::mutex> dlk(dump_thread_mutex_);
+      if (dump_stop_) return;
+      if (is_auto && (dump_busy_ || pending_dump_.has_value())) return;
+    }
     std::vector<FrameRecord> snap;
     uint64_t tail_seq = 0;
     {
@@ -369,13 +442,15 @@ class FrameProfilerState {
       tail_seq = snap.back().frame_seq;
     }
     const std::filesystem::path dir = LogsDir() / "traces";
-    std::string tag = reason ? std::string(reason) : "trace";
-    std::lock_guard<std::mutex> dlk(dump_thread_mutex_);
-    if (dump_thread_.joinable()) dump_thread_.join();
-    dump_thread_ = std::thread([this, dir, tag = std::move(tag), tail_seq,
-                                snap = std::move(snap)]() {
-      WritePerfettoJson(dir, tag, tail_seq, snap);
-    });
+    {
+      std::lock_guard<std::mutex> dlk(dump_thread_mutex_);
+      if (dump_stop_) return;
+      if (!dump_thread_.joinable()) {
+        dump_thread_ = std::thread([this]() { DumpWorkerLoop(); });
+      }
+      pending_dump_ = DumpJob{dir, tag, tail_seq, std::move(snap)};
+    }
+    dump_cv_.notify_one();
   }
 
   std::string LastDumpPath() const {
@@ -397,6 +472,7 @@ class FrameProfilerState {
     {
       std::lock_guard<std::mutex> lk(ring_mutex_);
       out.total_hitches = hitch_count_;
+      out.boot_loading_hitches = boot_loading_hitch_count_;
       out.hitch_log_count = uint32_t(std::min<size_t>(hitch_log_.size(), 8u));
       for (uint32_t i = 0; i < out.hitch_log_count; ++i) out.hitch_log[i] = hitch_log_[i];
       if (ring_head_ > 0u) {
@@ -420,6 +496,8 @@ class FrameProfilerState {
         out.latest.xenos_record_busy_ms = f.xenos_record_busy_ms;
         out.latest.xenos_submit_busy_ms = f.xenos_submit_busy_ms;
         out.latest.gpu_fence_wait_ms = f.gpu_fence_wait_ms;
+        out.latest.native_record_stall_ms = f.native_record_stall_ms;
+        out.latest.gpu_wait_only_ms = f.gpu_wait_only_ms;
         out.latest.title_fence_wait_ms = f.title_fence_wait_ms;
         out.latest.crit_region_ms = f.crit_region_ms;
         out.latest.file_io_ms = f.file_io_ms;
@@ -464,12 +542,16 @@ class FrameProfilerState {
     if (r.car_drain_ms > 5.0f) return "native_car_upload";
     if (r.world_life_ms > 5.0f) return "native_world_life";
     if (r.vk_record_ms > 6.0f) return "native_vk_record";
+    if (r.native_record_stall_ms > 6.0f || r.native_cpu_total_ms > 8.0f) {
+      return "native_record_stall";
+    }
     if (r.crit_region_ms > 6.0f) return "critical_region";
     if (r.file_io_ms + r.lzx_ms > 6.0f) return "file_io_lzx";
+    if (r.gpu_wait_only_ms > 8.0f) return "gpu_fence_wait";
     if (r.xenos_decode_cpu_ms > 8.0f) return "xenos_decode";
     if (r.xenos_record_busy_ms > 8.0f) return "xenos_record";
     if (r.xenos_submit_busy_ms > 8.0f) return "xenos_submit";
-    if (r.gpu_fence_wait_ms > 8.0f || double(r.total_gpu_ms) > threshold_ms * 0.65) {
+    if (double(r.total_gpu_ms) > threshold_ms * 0.65) {
       if (r.native_scene_gpu_ms >= r.xenos_hud_gpu_ms && !top_pass.empty()) {
         return "native_gpu:" + top_pass;
       }
@@ -586,6 +668,7 @@ class FrameProfilerState {
     FrameRecord latest{};
     HitchStickyInfo hitch{};
     uint64_t total_hitches = 0;
+    uint64_t boot_loading_hitches = 0;
     bool have_frame = false;
     {
       std::lock_guard<std::mutex> lk(ring_mutex_);
@@ -595,13 +678,15 @@ class FrameProfilerState {
       }
       hitch = last_hitch_;
       total_hitches = hitch_count_;
+      boot_loading_hitches = boot_loading_hitch_count_;
     }
     ImGui::Separator();
     const bool trace_on = REXCVAR_GET(lavender_perf_trace);
     ImGui::TextColored(trace_on ? ImVec4(0.35f, 0.90f, 1.0f, 1.0f)
                                 : ImVec4(0.80f, 0.85f, 0.92f, 1.0f),
-                       "Frame Profiler & Hitch Detector (Hitches: %llu)",
-                       static_cast<unsigned long long>(total_hitches));
+                       "Frame Profiler & Hitch Detector (Gameplay: %llu, Boot/Load: %llu)",
+                       static_cast<unsigned long long>(total_hitches),
+                       static_cast<unsigned long long>(boot_loading_hitches));
     if (hitch.valid) {
       const double age_s = double(now_ns - hitch.recorded_ns) / 1e9;
       const ImVec4 col =
@@ -636,6 +721,11 @@ class FrameProfilerState {
   int64_t start_ns_ = 0;
   int64_t last_frame_ns_ = 0;
   uint64_t frames_seen_ = 0;
+  bool has_delta_baseline_ = false;
+  int64_t prev_gpu_fence_wait_ns_ = 0;
+  int64_t prev_file_read_ns_ = 0;
+  int64_t prev_file_open_ns_ = 0;
+  int64_t prev_lzx_ns_ = 0;
 
   std::mutex native_mutex_;
   NativeRecordSample latest_native_{};
@@ -646,13 +736,40 @@ class FrameProfilerState {
   std::array<FrameRecord, kRingCapacity> ring_{};
   size_t ring_head_ = 0;
   uint64_t hitch_count_ = 0;
+  uint64_t boot_loading_hitch_count_ = 0;
   int64_t last_hitch_log_ns_ = 0;
   int64_t last_trace_dump_ns_ = 0;
   HitchStickyInfo last_hitch_{};
   std::deque<ProfilerHitchEntry> hitch_log_;
 
+  struct DumpJob {
+    std::filesystem::path dir;
+    std::string tag;
+    uint64_t tail_seq = 0;
+    std::vector<FrameRecord> snap;
+  };
+
+  void DumpWorkerLoop() {
+    std::unique_lock<std::mutex> lk(dump_thread_mutex_);
+    for (;;) {
+      dump_cv_.wait(lk, [this]() { return dump_stop_ || pending_dump_.has_value(); });
+      if (dump_stop_) return;
+      DumpJob job = std::move(*pending_dump_);
+      pending_dump_.reset();
+      dump_busy_ = true;
+      lk.unlock();
+      WritePerfettoJson(job.dir, job.tag, job.tail_seq, job.snap);
+      lk.lock();
+      dump_busy_ = false;
+    }
+  }
+
   std::mutex dump_thread_mutex_;
+  std::condition_variable dump_cv_;
   std::thread dump_thread_;
+  std::optional<DumpJob> pending_dump_;
+  bool dump_busy_ = false;
+  bool dump_stop_ = false;
   mutable std::mutex dump_path_mutex_;
   std::string last_dump_path_;
 };

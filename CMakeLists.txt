@@ -79,6 +79,7 @@ set(LAVENDER_SHIFT_SOURCES
     src/main.cpp
     src/lavender_shift_app.cpp
     src/diagnostics.cpp
+    src/diagnostics/cpu_profiler.cpp
     src/diagnostics/frame_profiler.cpp
     src/diagnostics/session_recorder_core.cpp
     src/diagnostics/session_recorder.cpp
@@ -131,6 +132,7 @@ set(LAVENDER_SHIFT_SOURCES
     src/ui/photo_export.cpp
     src/ui/png_writer.cpp
     src/ui/bug_report_capture.cpp
+    src/ui/cpu_profiler_overlay.cpp
     src/ui/debug_hud_panel.cpp
     src/ui/session_overlay.cpp
     src/config/host_config.cpp
@@ -332,6 +334,7 @@ if(NOT ANDROID)
         fh2_car_l4_tests
         fh2_l8_promotion_tests
         fh2_ui4_bridge_tests
+        cpu_profiler_tests
         session_recorder_tests
     )
 
@@ -458,6 +461,23 @@ if(NOT ANDROID)
             VERBATIM)
     endif()
     add_test(NAME fh2_ui4_bridge_tests COMMAND fh2_ui4_bridge_tests)
+
+    add_executable(cpu_profiler_tests
+        tests/diagnostics/cpu_profiler_test.cpp
+        src/diagnostics/cpu_profiler.cpp
+    )
+    target_include_directories(cpu_profiler_tests PRIVATE src)
+    target_link_libraries(cpu_profiler_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET cpu_profiler_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:cpu_profiler_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside cpu_profiler_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME cpu_profiler_tests COMMAND cpu_profiler_tests)
 
     add_executable(session_recorder_tests
         tests/diagnostics/session_recorder_test.cpp

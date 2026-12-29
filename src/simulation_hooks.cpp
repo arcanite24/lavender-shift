@@ -29,6 +29,7 @@
 #include "trainer.h"
 #include "wide_view.h"
 #include "diagnostics.h"
+#include "diagnostics/cpu_profiler.h"
 #include "ui/music.h"
 
 REXCVAR_DEFINE_BOOL(lavender_simulation_log, false, "Lavender Shift",
@@ -78,6 +79,18 @@ void LavenderClearParticleMgrComp(PPCRegister& r3) {
 }
 
 void LavenderObserveSimulationDelta(PPCRegister& f31) {
+  {
+    thread_local int64_t title_cpu_ns = 0;
+    const int64_t cpu_ns = rex::perf::CurrentThreadCpuTimeNs();
+    if (title_cpu_ns && cpu_ns >= title_cpu_ns) {
+      const int64_t delta_ns = cpu_ns - title_cpu_ns;
+      if (lavender_shift::diagnostics::IsCpuProfilerEnabled()) {
+        lavender_shift::diagnostics::AddCpuStageNs(
+            lavender_shift::diagnostics::CpuStage::kSimStep, delta_ns);
+      }
+    }
+    title_cpu_ns = cpu_ns;
+  }
   const double seconds = f31.f64;
   if (!std::isfinite(seconds) || seconds < 0.0 || seconds > 0.25) {
     PROFILE_SIMULATION_DELTA_INVALID();

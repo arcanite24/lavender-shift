@@ -12,6 +12,7 @@
 #include <rex/system/xmemory.h>
 
 #include "diagnostics.h"
+#include "diagnostics/cpu_profiler.h"
 
 REXCVAR_DEFINE_BOOL(lavender_guest_native, true, "Lavender Shift",
                     "Run hand-written native replacements of hot guest functions; "
@@ -222,6 +223,20 @@ size_t CheckAllGuestCode(uint8_t* base) {
 }
 
 void Dispatch(Replacement& replacement, PPCFunc* original, PPCContext& ctx, uint8_t* base) {
+  const bool prof_active =
+      (replacement.cpu_prof_stage != 0u) && diagnostics::IsCpuProfilerEnabled();
+  const int64_t prof_t0 = prof_active ? diagnostics::CpuProfilerSteadyNowNs() : 0;
+  struct ScopedDispatchTimer {
+    uint8_t stage_tag;
+    int64_t t0;
+    ~ScopedDispatchTimer() noexcept {
+      if (stage_tag != 0u) {
+        diagnostics::AddCpuStageNs(static_cast<diagnostics::CpuStage>(stage_tag - 1u),
+                                   diagnostics::CpuProfilerSteadyNowNs() - t0);
+      }
+    }
+  } prof_guard{prof_active ? replacement.cpu_prof_stage : uint8_t(0u), prof_t0};
+
   // The code check comes first so a switched-off replacement is still
   // listed, with its original calls, in the summary.
   if (!REXCVAR_GET(lavender_guest_native) || !CheckGuestCode(replacement, base) ||

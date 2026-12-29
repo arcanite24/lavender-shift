@@ -69,6 +69,7 @@
 
 #include "guest_native/guest_native.h"
 #include "diagnostics.h"
+#include "diagnostics/cpu_profiler.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
 // Off by default: Pinyon measured it only on the Steam Deck (#1071).
@@ -1373,6 +1374,7 @@ Replacement cull_replacement = {
     .native = CullNative,
     .written = nullptr,
     .verify = VerifyCull,
+    .cpu_prof_stage = static_cast<uint8_t>(diagnostics::CpuStage::kSceneCull) + 1u,
 };
 
 bool SkipAsset(PPCContext&, uint8_t*) { return true; }
@@ -1409,6 +1411,7 @@ Replacement model_cull_replacement = {
     .native = ModelCullNative,
     .written = nullptr,
     .verify = VerifyModelCull,
+    .cpu_prof_stage = static_cast<uint8_t>(diagnostics::CpuStage::kSceneCull) + 1u,
 };
 
 Replacement model_push_recorder = {
@@ -1472,6 +1475,8 @@ LAVENDER_GUEST_NATIVE(824517C8, ::lavender_shift::guest_native::probe_recorder)
 // after sub_82423C78 populates it and before later cubemap/shadow/mirror passes reuse it.
 extern "C" REX_FUNC(__imp__sub_82449A58);
 extern "C" REX_FUNC(sub_82449A58) {
+  ::lavender_shift::diagnostics::ScopedCpuStageTimer cpu_prof_timer(
+      ::lavender_shift::diagnostics::CpuStage::kSceneCull);
   const uint32_t self = ctx.r3.u32;
   const uint32_t pass_id = ctx.r5.u32;
   const uint32_t sub_pass = ctx.r6.u32;
