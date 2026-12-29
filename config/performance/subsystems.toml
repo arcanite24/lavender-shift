@@ -1,0 +1,41 @@
+# FH2 TU v2 guest subsystems for tools/subsystem-cpu.py. A sample belongs to
+# the first group, in file order, with one of its roots anywhere on the
+# stack; the rest are reported as "other" by guest thread. Every address
+# below is verified from config/fh2-symbols.toml (USA disc + TU v2).
+# Put narrower groups first so crowd / audio / submission split out before
+# the broader simulation root.
+
+[[group]]
+name = "crowd"
+note = "trackside procedural crowd update (config/fh2-symbols.toml: crowd.update_begin)"
+tu2 = ["82F95788", "82F95EC4", "82F961F0"]
+
+[[group]]
+name = "FMOD mixer"
+note = "FMOD XAudio2 output / DSP path (config/fh2-symbols.toml: fmod.* / xaudio2.*)"
+tu2 = ["830EA0F8", "830EA2C0", "830B1B30", "8319A310", "8319A498"]
+
+[[group]]
+name = "game audio logic"
+note = "CAudio category volume & dynamics updates (config/fh2-symbols.toml: audio.set_category_volume)"
+tu2 = ["82D34798"]
+
+[[group]]
+name = "UI4 / HUD"
+note = "Anark UI4 message dispatch & HUD tick (config/fh2-symbols.toml: ui.post_message, hud_status.*)"
+tu2 = ["826A3510", "8279FAC0", "8265F0D0", "8265F950"]
+
+[[group]]
+name = "scene submission"
+note = "render pass-9 submit, draw-context upload, and D3D command emission (config/fh2-symbols.toml: render.*, d3d.*, gpu.vdswap_call)"
+tu2 = ["82449A58", "82423C78", "824268E8", "82426268", "82425E50", "82B728B8"]
+
+[[group]]
+name = "vehicle dynamics"
+note = "CCarDynamics / CRigidBody updates (config/fh2-symbols.toml: car.dynamics_ctor, car.rigid_body_*)"
+tu2 = ["82EC4468", "82E9BF10", "82ED3E18"]
+
+[[group]]
+name = "simulation"
+note = "main simulation step (config/fh2-symbols.toml: simulation.coherent_pose_step, simulation.delta_store)"
+tu2 = ["823FDD80", "823FDEF4"]

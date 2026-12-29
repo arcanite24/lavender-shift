@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Reject a recomp experiment build that escaped its generated snapshot or IPO scope."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+SHARD_PREFIXES = ("lavender_shift_recomp.", "pinyon_shift_recomp.")
+
+
+def check(build: Path, generated: Path, ipo: bool, pgo: str = "off") -> int:
+    commands = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
+    shards = [
+        c for c in commands
+        if Path(c["file"]).name.startswith(SHARD_PREFIXES)
+    ]
+    if not shards:
+        raise ValueError("No translated shards found")
+    for item in shards:
+        source = Path(item["file"]).resolve()
+        if not source.is_relative_to(generated.resolve()):
+            raise ValueError(f"Source escaped snapshot: {source}")
+        command = item["command"]
+        if ("-flto=thin" in command) != ipo:
+            raise ValueError(f"Unexpected ThinLTO setting: {source}")
+        if "-msse4.1" not in command or "-fasync-exceptions" not in command:
+            raise ValueError(f"Missing CPU/exception contract: {source}")
+        if pgo == "generate":
+            valid_profile = "-fprofile-generate" in command and "-fprofile-update=atomic" in command
+        elif pgo == "use":
+            valid_profile = "-fprofile-use=" in command and "-fprofile-generate" not in command
+        else:
+            valid_profile = "-fprofile-" not in command
+        if not valid_profile:
+            raise ValueError(f"Unexpected PGO mode: {source}")
+    for item in commands:
+        command = item["command"].replace("\\", "/")
+        if "CMakeFiles/rexruntime.dir/" in command and "-flto" in command:
+            raise ValueError("Recomp-only IPO unexpectedly affects runtime")
+        if "CMakeFiles/rexruntime.dir/" in command and "-fprofile-" in command:
+            raise ValueError("Recomp-only PGO unexpectedly affects runtime")
+    if "Generating dependency-tracked recompiled code" in (build / "build.ninja").read_text(encoding="utf-8"):
+        raise ValueError("Build can invoke codegen; snapshot is not frozen")
+    return len(shards)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    parser.add_argument("generated", type=Path)
+    parser.add_argument("--ipo", action="store_true")
+    parser.add_argument("--pgo", choices=("off", "generate", "use"), default="off")
+    args = parser.parse_args(argv)
+    print(f"PASS: {check(args.build, args.generated, args.ipo, args.pgo)} isolated shards")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0">
+  <Profiles>
+    <SystemCollector Id="LavenderCpuCollector"
+                     Name="Lavender Shift CPU collector">
+      <BufferSize Value="1024" />
+      <Buffers Value="512" />
+    </SystemCollector>
+    <EventCollector Id="LavenderCriticalPathCollector"
+                    Name="Lavender Shift critical path">
+      <BufferSize Value="64" />
+      <Buffers Value="16" />
+    </EventCollector>
+    <SystemProvider Id="LavenderCpuProvider">
+      <Keywords>
+        <Keyword Value="Loader" />
+        <Keyword Value="ProcessThread" />
+        <Keyword Value="SampledProfile" />
+        <Keyword Value="CSwitch" />
+        <Keyword Value="ReadyThread" />
+      </Keywords>
+      <Stacks>
+        <Stack Value="SampledProfile" />
+        <Stack Value="CSwitch" />
+        <Stack Value="ReadyThread" />
+      </Stacks>
+    </SystemProvider>
+    <!-- ShiftGlue SDK rex::perf::TraceCriticalPath provider GUID -->
+    <EventProvider Id="LavenderCriticalPathProvider"
+                   Name="f36ab1a6-80bb-4482-b1b9-92a6ec870258"
+                   Level="5" />
+    <Profile Id="LavenderCriticalPath.Verbose.File"
+             Name="LavenderCriticalPath"
+             Description="Lavender Shift source-frame correlation markers"
+             LoggingMode="File"
+             DetailLevel="Verbose">
+      <Collectors>
+        <EventCollectorId Value="LavenderCriticalPathCollector">
+          <EventProviders>
+            <EventProviderId Value="LavenderCriticalPathProvider" />
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+    <Profile Id="LavenderCpuHotspots.Verbose.File"
+             Name="LavenderCpuHotspots"
+             Description="Lavender Shift sampled CPU, waits, and source frames"
+             LoggingMode="File"
+             DetailLevel="Verbose">
+      <Collectors>
+        <SystemCollectorId Value="LavenderCpuCollector">
+          <SystemProviderId Value="LavenderCpuProvider" />
+        </SystemCollectorId>
+        <EventCollectorId Value="LavenderCriticalPathCollector">
+          <EventProviders>
+            <EventProviderId Value="LavenderCriticalPathProvider" />
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>
