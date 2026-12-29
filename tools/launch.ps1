@@ -7,7 +7,9 @@ param(
     # Extra cvars, e.g. '--log_level=debug'.
     [string[]]$GameArguments = @(),
     # Start without writing the ahead-of-time pipelines (cold-cache tests).
-    [switch]$SkipShaderPreparation
+    [switch]$SkipShaderPreparation,
+    # Record a self-serve playtest session and auto-run analyze-playtest-session.py on exit.
+    [switch]$RecordSession
 )
 
 # Starts the Stage 0 reference build against the extracted game:
@@ -38,10 +40,18 @@ if (Get-Process -Name 'lavender_shift' -ErrorAction SilentlyContinue) {
 # screen (ShiftGlue keeps FH1's behavior by default). The read pointer is
 # published inside bursts so the ring-room wait in src/ring_wait.cpp can
 # sleep instead of spinning (docs/STAGE0.md, "Ring-room wait").
+$sessionDir = ''
 $arguments = @("--game_data_root=$disc", "--update_data_root=$update",
     "--user_data_root=$UserRoot", '--xex_apply_patches=true', '--gpu_backend=vulkan',
     '--xam_xstudio_request_unsupported=true', '--gpu_read_pointer_publish_dwords=1024') +
     $GameArguments
+if ($RecordSession) {
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+    $sessionDir = Join-Path $UserRoot "sessions/fh2_$stamp"
+    $sessionDir = (New-Item -ItemType Directory -Force -Path $sessionDir).FullName
+    $arguments += @('--lavender_session_record=true', "--lavender_session_dir=$sessionDir")
+    Write-Host "Recording playtest session to: $sessionDir"
+}
 # Start-Process joins the arguments with spaces as they are, so one with a
 # space (a sync folder in "Google Drive") is quoted for the game's command
 # line parser: backslashes before the closing quote are doubled.
@@ -49,4 +59,20 @@ $arguments = @($arguments | ForEach-Object {
     if ($_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' } else { $_ }
 })
 Write-Host "$exe $($arguments -join ' ')"
-Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory (Split-Path $exe) -PassThru
+if ($RecordSession) {
+    Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory (Split-Path $exe) -Wait -PassThru | Out-Null
+    $analyzer = Join-Path (Split-Path -Parent $root) 'shift-engine/tools/analyze-playtest-session.py'
+    if (Test-Path -LiteralPath $analyzer) {
+        Write-Host "Analyzing session with $analyzer ..."
+        & python $analyzer $sessionDir
+        $report = Join-Path $sessionDir 'SESSION_REPORT.md'
+        if (Test-Path -LiteralPath $report) {
+            $uri = 'file:///' + ($report -replace '\\', '/')
+            Write-Host "Session report ready: $uri"
+        }
+    } else {
+        Write-Warning "Analyzer not found at $analyzer"
+    }
+} else {
+    Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory (Split-Path $exe) -PassThru
+}

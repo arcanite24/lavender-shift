@@ -1,0 +1,41 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Global Parity Suite 07: Paired Live Audio Parity Scenario (Xenos Guest FMOD vs Native Audio).
+# Exercises:
+#   1. Idle -> WOT accel / redline sweep through gears
+#   2. Lift-off decel / gearshift / exhaust backfire
+#   3. Tire skid + offroad verge surface switch + collision/smash
+#   4. Opponent/traffic 3D panning + world ambience/reverb
+#   5. Radio track/station cycle (D-Pad Right = 0008)
+#   6. Pause menu UI/VO trigger (Start = 0010 -> B = 2000)
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 12
+audiocapture 840
+capture 860 audio_01_idle
+# 1. Full throttle accel / redline sweep through gears + traffic/opponents
+input 900 0000 0 255 0 0 0 0
+capture 1140 audio_02_accel_redline
+# 2. Lift-off decel + gearshift/backfire + hard steering skid onto offroad verge
+input 1180 0000 0 0 0 0 0 0
+input 1220 0000 220 0 -24000 0 0 0
+capture 1300 audio_03_skid_offroad
+# 3. Re-accelerate + radio station cycle (D-Pad Right = 0008)
+input 1340 0000 0 255 12000 0 0 0
+input 1420 0008 0 255 0 0 0 0
+input 1428 0000 0 255 0 0 0 0
+capture 1520 audio_04_radio_switch
+# 4. Brake + Pause menu UI/VO trigger + resume
+input 1580 0000 255 0 0 0 0 0
+input 1660 0000 0 0 0 0 0 0
+input 1680 0010 0 0 0 0 0 0
+input 1688 0000 0 0 0 0 0 0
+capture 1760 audio_05_pause_ui
+input 1800 2000 0 0 0 0 0 0
+input 1808 0000 0 0 0 0 0 0
+capture 1900 audio_06_resume
+stop 1960

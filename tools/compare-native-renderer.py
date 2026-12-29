@@ -46,6 +46,16 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
+from parity_gates import (
+    PARITY_GATES_V2,
+    compute_ldr_flip_mean,
+    evaluate_bundle_levels_1_to_3,
+    evaluate_visual_and_runtime_gates,
+    parse_jsonl_hitches,
+    run_visual_negative_controls,
+    score_semantic_regions,
+)
+
 
 # ---------------------------------------------------------------------------
 # Color space & exact CIEDE2000 (vectorized ISO/CIE 11664-6:2014)
@@ -466,7 +476,15 @@ def save_split_and_side_by_side(ref: np.ndarray, test: np.ndarray, out_dir: Path
 # 3D Scene Pair Scorer (v2)
 # ---------------------------------------------------------------------------
 
-def score_pair(ref: np.ndarray, test: np.ndarray, out_dir: Path | None, stem: str) -> dict[str, Any]:
+def score_pair(
+    ref: np.ndarray,
+    test: np.ndarray,
+    out_dir: Path | None,
+    stem: str,
+    *,
+    guest_state: dict[str, Any] | None = None,
+    explicit_masks: dict[str, np.ndarray] | None = None,
+) -> dict[str, Any]:
     if ref.shape != test.shape:
         test_img = Image.fromarray(test.astype(np.uint8)).resize((ref.shape[1], ref.shape[0]), Image.BILINEAR)
         test = np.asarray(test_img, dtype=np.float32)
@@ -551,6 +569,16 @@ def score_pair(ref: np.ndarray, test: np.ndarray, out_dir: Path | None, stem: st
     )
 
     hotspots = extract_hotspots(ref, test, de00_map, ssim_map, ga, gb, shift_mag)
+    flip_mean = compute_ldr_flip_mean(ref, test)
+    semantic_regions = score_semantic_regions(
+        ref,
+        test,
+        de00_map,
+        ssim_map,
+        stem,
+        guest_state=guest_state,
+        explicit_masks=explicit_masks,
+    )
 
     if out_dir is not None:
         save_split_and_side_by_side(ref, test, out_dir, stem)
@@ -563,6 +591,7 @@ def score_pair(ref: np.ndarray, test: np.ndarray, out_dir: Path | None, stem: st
         "legacy_loss_v1": round(float(legacy_loss_v1), 5),
         "ms_ssim": round(msssim_val, 5),
         "ssim": round(ssim_val, 5),
+        "flip_mean": round(flip_mean, 5),
         "p05_tile_ssim": round(p05_tile_ssim, 5),
         "worst_tile_ssim": round(tiles["worst_tile_ssim"], 5),
         "worst_tile_xy": tiles["worst_tile_xy"],
@@ -594,6 +623,7 @@ def score_pair(ref: np.ndarray, test: np.ndarray, out_dir: Path | None, stem: st
             "clip": round(t_clip, 4),
         },
         "bands": bands,
+        "semantic_regions": semantic_regions,
         "hotspots": hotspots,
     }
 
@@ -737,6 +767,20 @@ def score_temporal_bursts(pairs: dict[str, tuple[np.ndarray, np.ndarray]]) -> di
         for i in range(1, len(items)):
             xr0, nr0 = pairs[items[i - 1][1]]
             xr1, nr1 = pairs[items[i][1]]
+            if xr1.shape != xr0.shape:
+                xr1 = np.asarray(
+                    Image.fromarray(np.clip(xr1, 0, 255).astype(np.uint8)).resize(
+                        (xr0.shape[1], xr0.shape[0]), Image.BILINEAR
+                    ),
+                    dtype=np.float32,
+                )
+            if nr1.shape != nr0.shape:
+                nr1 = np.asarray(
+                    Image.fromarray(np.clip(nr1, 0, 255).astype(np.uint8)).resize(
+                        (nr0.shape[1], nr0.shape[0]), Image.BILINEAR
+                    ),
+                    dtype=np.float32,
+                )
             dx = np.mean(np.abs(xr1 - xr0), axis=-1)
             dn = np.mean(np.abs(nr1 - nr0), axis=-1)
             x_mads.append(float(np.mean(dx)))
@@ -748,6 +792,7 @@ def score_temporal_bursts(pairs: dict[str, tuple[np.ndarray, np.ndarray]]) -> di
         x_mad = float(statistics.mean(x_mads))
         n_mad = float(statistics.mean(n_mads))
         excess = max(0.0, n_mad - x_mad)
+        flicker_ratio = (n_mad + 0.5) / (x_mad + 0.5)
         ff_pct = float(statistics.mean(firefly_pcts))
         t_loss = (excess / (excess + 6.0)) * 0.55 + (ff_pct / (ff_pct + 0.01)) * 0.45
         burst_reports.append(
@@ -757,17 +802,19 @@ def score_temporal_bursts(pairs: dict[str, tuple[np.ndarray, np.ndarray]]) -> di
                 "xenos_temporal_mad": round(x_mad, 3),
                 "native_temporal_mad": round(n_mad, 3),
                 "excess_flicker_mad": round(excess, 3),
+                "flicker_ratio": round(flicker_ratio, 4),
                 "firefly_spike_pct": round(ff_pct * 100.0, 4),
                 "temporal_loss": round(float(t_loss), 5),
             }
         )
 
     if not burst_reports:
-        return {"burst_count": 0, "temporal_loss": None, "bursts": []}
+        return {"burst_count": 0, "temporal_loss": None, "max_flicker_ratio": 1.0, "bursts": []}
     return {
         "burst_count": len(burst_reports),
         "temporal_loss": round(float(statistics.mean(b["temporal_loss"] for b in burst_reports)), 5),
         "max_excess_flicker_mad": round(max(b["excess_flicker_mad"] for b in burst_reports), 3),
+        "max_flicker_ratio": round(max(b["flicker_ratio"] for b in burst_reports), 4),
         "max_firefly_spike_pct": round(max(b["firefly_spike_pct"] for b in burst_reports), 4),
         "bursts": burst_reports,
     }
@@ -807,6 +854,7 @@ def audit_run_integrity(
     per_frame: list[dict[str, Any]],
     is_hud_mode: bool,
     is_lockstep: bool,
+    unprimed_lockstep_frames: list[str] | None = None,
 ) -> dict[str, Any]:
     """Anti-gaming integrity audit: rejects silent Xenos fallbacks, ABI mismatches, black frames & stalls."""
     failures: list[str] = []
@@ -874,6 +922,10 @@ def audit_run_integrity(
             if f.get("active_px_xenos", 0) > 500 and f.get("active_px_native", 0) == 0:
                 black_frames.append(stem)
 
+    if unprimed_lockstep_frames:
+        failures.append(
+            f"unprimed_single_frame_lockstep (expected side-by-side 2xW lockstep capture, got single frame): {unprimed_lockstep_frames}"
+        )
     if identical_frames:
         failures.append(f"trivially identical Xenos/Native frames (possible fallback): {identical_frames}")
     if black_frames:
@@ -881,6 +933,7 @@ def audit_run_integrity(
     if white_wall_frames:
         warnings.append(f"excess white-clipping detected: {white_wall_frames}")
 
+    details["unprimed_lockstep_frames"] = list(unprimed_lockstep_frames or [])
     details["identical_frames"] = identical_frames
     details["black_frames"] = black_frames
     details["white_wall_warnings"] = white_wall_frames
@@ -1013,8 +1066,29 @@ def run_self_test() -> int:
     ig = audit_run_integrity(None, [r0], is_hud_mode=False, is_lockstep=True)
     assert not ig["integrity_ok"], ig
 
-    print("[self-test] ALL 9 compare-native-renderer v2 tests PASSED!")
+    # 10. Visual & structural Negative Control suite NC-V0..NC-V6
+    nc_ok, nc_notes = run_visual_negative_controls(score_pair, score_hud_pair, score_temporal_bursts)
+    for note in nc_notes:
+        print(f"[self-test] {note}")
+    assert nc_ok, f"Visual negative controls NC-V1..V6 FAILED: {nc_notes}"
+
+    print("[self-test] ALL 9 metric tests + NC-V0..NC-V6 negative controls PASSED!")
     return 0
+
+
+def _load_bundle_for_stem(bundle_root: Path | None, stem: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+    if bundle_root is None or not bundle_root.is_dir():
+        return None, None, False
+    bdir = bundle_root / stem
+    if not bdir.is_dir():
+        return None, None, False
+    g_path = bdir / "guest_state.json"
+    n_path = bdir / "native_manifest.json"
+    x_path = bdir / "xenos.fh1frame"
+    guest = json.loads(g_path.read_text(encoding="utf-8")) if g_path.is_file() else None
+    native = json.loads(n_path.read_text(encoding="utf-8")) if n_path.is_file() else None
+    x_ok = x_path.is_file() and x_path.stat().st_size > 0
+    return guest, native, x_ok
 
 
 def main() -> int:
@@ -1034,8 +1108,11 @@ def main() -> int:
     ap.add_argument("--baseline", type=Path, help="Optional previous parity_report.json to diff against")
     ap.add_argument("--extra-arg", action="append", default=[], help="Extra game argument for all runs")
     ap.add_argument("--native-arg", action="append", default=[], help="Extra game argument for native run only")
+    ap.add_argument("--bundle-dir", type=Path, help="Optional directory containing per-frame Paired Parity Bundles")
+    ap.add_argument("--require-bundles", action="store_true", help="Fail hard if non-burst frames lack paired bundles or xenos.fh1frame")
+    ap.add_argument("--allow-non-strict", action="store_true", help="Allow non-strict-retail flags during bundle Level 1 check")
     ap.add_argument("--timeout", type=int, default=240)
-    ap.add_argument("--strict-integrity", action="store_true", help="Exit non-zero if runtime integrity gates fail")
+    ap.add_argument("--strict-integrity", action="store_true", help="Deprecated alias (strict Level 1-4 + integrity gating is always enforced)")
     args = ap.parse_args()
 
     if args.self_test:
@@ -1050,9 +1127,48 @@ def main() -> int:
     is_lockstep = bool(args.lockstep or args.hud_lockstep or args.lockstep_dir)
     per_frame: list[dict[str, Any]] = []
     raw_pairs: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    bundle_results: list[dict[str, Any]] = []
+    unprimed_lockstep_frames: list[str] = []
     xenos_dir: Path | None = None
     native_dir: Path | None = None
     lockstep_dir: Path | None = None
+
+    def _eval_frame(stem: str, ref_img: np.ndarray, test_img: np.ndarray) -> dict[str, Any]:
+        guest_st, native_mf, xenos_ok = _load_bundle_for_stem(args.bundle_dir, stem)
+        is_burst = bool(_BURST_RE.match(stem))
+        if not is_burst and (guest_st is not None or native_mf is not None or args.require_bundles):
+            if guest_st is None or native_mf is None:
+                bundle_results.append(
+                    {
+                        "level1_passed": False,
+                        "level2_passed": False,
+                        "level3_passed": False,
+                        "passed": False,
+                        "issues": [
+                            {
+                                "level": 2,
+                                "frame": stem,
+                                "category": "missing_bundle",
+                                "defect": "missing_paired_bundle_artifacts",
+                                "message": f"Frame '{stem}' missing paired bundle JSON (guest={guest_st is not None}, native={native_mf is not None}, xenos={xenos_ok})",
+                            }
+                        ],
+                    }
+                )
+            else:
+                bundle_results.append(
+                    evaluate_bundle_levels_1_to_3(
+                        guest_st,
+                        native_mf,
+                        frame_label=stem,
+                        xenos_dump_present=xenos_ok,
+                        require_xenos_dump=bool(args.require_bundles and not is_hud),
+                        enforce_strict_retail=not args.allow_non_strict,
+                    )
+                )
+        if is_hud:
+            return score_hud_pair(ref_img, test_img, args.out_dir, stem)
+        return score_pair(ref_img, test_img, args.out_dir, stem, guest_state=guest_st)
 
     if is_lockstep:
         if args.scenario:
@@ -1078,16 +1194,17 @@ def main() -> int:
             raise SystemExit(f"No lockstep captures found in {lockstep_dir}")
         for stem in sorted(imgs.keys()):
             full = load_rgb_f32(imgs[stem])
-            if full.shape[1] < 4 or (full.shape[1] % 2) != 0:
-                raise SystemExit(f"Lockstep capture {imgs[stem]} width {full.shape[1]} is not even 2*W")
-            half = full.shape[1] // 2
+            fh, fw = int(full.shape[0]), int(full.shape[1])
+            if fw < 4 or (fw % 2) != 0:
+                raise SystemExit(f"Lockstep capture {imgs[stem]} width {fw} is not even 2*W")
+            # Live lockstep compare=3/4/5 emits side-by-side 2560x720 (aspect ~3.56:1);
+            # an unprimed single 1280x720 Xenos frame has aspect ~1.78:1 (< 2.2) or width < 2560.
+            if (fw / max(1, fh)) < 2.2 or (args.scenario is not None and fw < 2560):
+                unprimed_lockstep_frames.append(f"{stem}({fw}x{fh})")
+            half = fw // 2
             ref_img, test_img = full[:, :half, :], full[:, half:, :]
             raw_pairs[stem] = (ref_img, test_img)
-            if is_hud:
-                m = score_hud_pair(ref_img, test_img, args.out_dir, stem)
-            else:
-                m = score_pair(ref_img, test_img, args.out_dir, stem)
-            per_frame.append(m)
+            per_frame.append(_eval_frame(stem, ref_img, test_img))
     elif args.scenario:
         if not args.state_root:
             ap.error("--state-root is required when --scenario is set")
@@ -1114,8 +1231,7 @@ def main() -> int:
             ref_img = load_rgb_f32(x_imgs[stem])
             test_img = load_rgb_f32(n_imgs[stem])
             raw_pairs[stem] = (ref_img, test_img)
-            m = score_hud_pair(ref_img, test_img, args.out_dir, stem) if is_hud else score_pair(ref_img, test_img, args.out_dir, stem)
-            per_frame.append(m)
+            per_frame.append(_eval_frame(stem, ref_img, test_img))
 
     # Separate burst frames from primary scene frames for aggregate scoring so a 5-frame burst doesn't over-weight one road.
     primary_frames = [f for f in per_frame if not _BURST_RE.match(f["frame"])] or per_frame
@@ -1127,7 +1243,13 @@ def main() -> int:
     suite_loss = 0.75 * mean_loss + 0.25 * p90_loss
 
     temporal = score_temporal_bursts(raw_pairs) if not is_hud else {"burst_count": 0, "temporal_loss": None, "bursts": []}
-    integrity = audit_run_integrity(lockstep_dir or native_dir, per_frame, is_hud, is_lockstep)
+    integrity = audit_run_integrity(
+        lockstep_dir or native_dir,
+        per_frame,
+        is_hud,
+        is_lockstep,
+        unprimed_lockstep_frames=unprimed_lockstep_frames,
+    )
 
     if is_hud:
         agg: dict[str, Any] = {
@@ -1153,6 +1275,7 @@ def main() -> int:
             "legacy_loss_v1": round(statistics.mean(f["legacy_loss_v1"] for f in primary_frames), 5),
             "ms_ssim": round(statistics.mean(f["ms_ssim"] for f in primary_frames), 5),
             "ssim": round(statistics.mean(f["ssim"] for f in primary_frames), 5),
+            "flip_mean": round(statistics.mean(f["flip_mean"] for f in primary_frames), 5),
             "p05_tile_ssim": round(statistics.mean(f["p05_tile_ssim"] for f in primary_frames), 5),
             "de00_mean": round(statistics.mean(f["de00_mean"] for f in primary_frames), 3),
             "de00_p95": round(statistics.mean(f["de00_p95"] for f in primary_frames), 3),
@@ -1165,16 +1288,55 @@ def main() -> int:
             "max_clip_white_excess": round(max(f["clip_white_excess"] for f in primary_frames), 5),
         }
 
+    active_run_dir = lockstep_dir or native_dir
+    active_state_dir = Path(str(active_run_dir) + ".state") if active_run_dir else None
+    lockstep_hitches = parse_hitch_stats(Path(str(lockstep_dir) + ".state")) if lockstep_dir else None
+    native_hitches = parse_hitch_stats(Path(str(native_dir) + ".state")) if native_dir else None
+    bundle_frame_seqs: list[int] = []
+    if args.bundle_dir is not None and args.bundle_dir.is_dir():
+        for gsp in sorted(args.bundle_dir.glob("*/guest_state.json")):
+            try:
+                gsd = json.loads(gsp.read_text(encoding="utf-8"))
+                fseq = int(gsd.get("frame_seq", 0) or 0)
+                if fseq > 0:
+                    bundle_frame_seqs.append(fseq)
+            except Exception:
+                pass
+    hitch_boot_cutoff = max(120, min(bundle_frame_seqs)) if bundle_frame_seqs else 120
+    jsonl_hitches = (
+        parse_jsonl_hitches(
+            active_state_dir,
+            boot_cutoff_seq=hitch_boot_cutoff,
+            capture_frame_seqs=bundle_frame_seqs,
+            capture_window=4,
+        )
+        if active_state_dir
+        else None
+    )
+
+    gates = evaluate_visual_and_runtime_gates(
+        primary_frames,
+        temporal,
+        lockstep_hitches or native_hitches,
+        jsonl_hitches,
+        bundle_results,
+        is_hud=is_hud,
+    )
+    overall_passed = bool(integrity["integrity_ok"] and gates["passed"])
+
     report: dict[str, Any] = {
         "schema": "lavender-shift.native-parity-report.v2",
         "mode": "hud_lockstep" if is_hud else ("lockstep" if lockstep_dir else "dual_run"),
+        "passed": overall_passed,
         "integrity": integrity,
+        "gates": gates,
         "aggregate": agg,
         "temporal": temporal,
         "frames": per_frame,
         "xenos_hitches": parse_hitch_stats(Path(str(xenos_dir) + ".state")) if xenos_dir else None,
-        "native_hitches": parse_hitch_stats(Path(str(native_dir) + ".state")) if native_dir else None,
-        "lockstep_hitches": parse_hitch_stats(Path(str(lockstep_dir) + ".state")) if lockstep_dir else None,
+        "native_hitches": native_hitches,
+        "lockstep_hitches": lockstep_hitches,
+        "jsonl_hitches": jsonl_hitches,
     }
 
     if args.baseline and args.baseline.exists():
@@ -1238,12 +1400,16 @@ def main() -> int:
         print(f"\n[INTEGRITY FAIL] {integrity['failures']}")
     elif integrity["warnings"]:
         print(f"\n[INTEGRITY WARN] {integrity['warnings']}")
+    if not gates["passed"]:
+        print(f"\n[PARITY GATES FAIL] {gates['failed_count']} Level 1-4 gate failure(s):")
+        for fg in gates["failed_gates"][:12]:
+            print(f"  - L{fg['level']} [{fg['frame']}] {fg['gate']}: {fg['message']}")
     if "delta_vs_baseline" in report:
         d = report["delta_vs_baseline"]
         sign = "+" if d["delta_loss"] >= 0 else ""
         print(f"\nDelta vs baseline: {d['baseline_loss']:.5f} -> {d['current_loss']:.5f} ({sign}{d['delta_loss']:.5f})")
     print(f"Wrote: {report_path}")
-    if args.strict_integrity and not integrity["integrity_ok"]:
+    if not overall_passed:
         return 2
     return 0
 
