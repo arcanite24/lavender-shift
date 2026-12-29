@@ -16,6 +16,7 @@
 #include <rex/kernel/xam/ui_provider.h>
 #include "ui/frame_inspector.h"
 #include "ui/hostui/host_ui.h"
+#include "ui/session_overlay.h"
 
 // From the generated init header (lavender_shift_pch.h).
 extern const rex::PPCImageInfo PPCImageConfig;
@@ -81,6 +82,9 @@ class LavenderShiftApp : public rex::ReXApp {
   void MountMods();
   void ToggleNativeRenderer();
   void CaptureDualBugReport();
+  void CaptureDeepBookmark();
+  void CaptureAudioBookmark();
+  std::unique_ptr<lavender_shift::ui::SessionOverlayDialog> session_overlay_;
   // A notification from any thread, shown by the host UI.
   void PostToast(std::string heading, std::string title, std::string detail);
   std::unique_ptr<rex::kernel::xam::XamUiProvider> xam_dialogs_;

@@ -67,6 +67,8 @@ set(LAVENDER_SHIFT_SOURCES
     src/lavender_shift_app.cpp
     src/diagnostics.cpp
     src/diagnostics/frame_profiler.cpp
+    src/diagnostics/session_recorder_core.cpp
+    src/diagnostics/session_recorder.cpp
     src/platform/host_platform.cpp
     src/platform/sha256.cpp
     ${LAVENDER_SHIFT_SDK_SOURCE_DIR}/thirdparty/crypto/sha256.cpp
@@ -74,6 +76,9 @@ set(LAVENDER_SHIFT_SOURCES
     src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
     src/native_renderer/guest_output_renderer.cpp
     src/native_renderer/shader_capture.cpp
+    src/native_renderer/ui4_bridge/ui4_texture_registry.cpp
+    src/native_renderer/ui4_bridge/ui4_command_recorder.cpp
+    src/native_renderer/ui4_bridge/ui4_passive_hooks.cpp
     src/native_audio/forzatech_audio_bridge.cpp
     src/fh2_render_test.cpp
     src/stall_dump.cpp
@@ -93,6 +98,7 @@ set(LAVENDER_SHIFT_SOURCES
     src/guest_native/loading_screen.cpp
     src/guest_native/audio_update.cpp
     src/guest_native/ui_update.cpp
+    src/guest_native/ui4_passive_ppc_hooks.cpp
     src/guest_native/scene_cull.cpp
     src/ring_wait.cpp
     src/simulation_hooks.cpp
@@ -113,6 +119,7 @@ set(LAVENDER_SHIFT_SOURCES
     src/ui/png_writer.cpp
     src/ui/bug_report_capture.cpp
     src/ui/debug_hud_panel.cpp
+    src/ui/session_overlay.cpp
     src/config/host_config.cpp
     src/mods/data_patches.cpp
     src/mods/immersive_camera.cpp
@@ -362,6 +369,14 @@ if(NOT ANDROID)
         "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
     add_test(NAME fh2_hud_l6_tests COMMAND fh2_hud_l6_tests)
 
+    add_executable(fh2_world_markers_tests
+        tests/native_renderer/fh2_world_markers_test.cpp
+    )
+    target_include_directories(fh2_world_markers_tests PRIVATE
+        src
+        "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+    add_test(NAME fh2_world_markers_tests COMMAND fh2_world_markers_tests)
+
     add_executable(fh2_audio_l7_tests
         tests/native_audio/fh2_audio_l7_test.cpp
     )
@@ -375,9 +390,30 @@ if(NOT ANDROID)
         tests/native_renderer/fh2_l8_promotion_test.cpp
     )
     target_include_directories(fh2_l8_promotion_tests PRIVATE src)
-    target_compile_definitions(fh2_l8_promotion_tests PRIVATE
-        LAVENDER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME fh2_l8_promotion_tests COMMAND fh2_l8_promotion_tests)
+
+    add_executable(fh2_ui4_bridge_tests
+        tests/native_renderer/ui4_command_recorder_test.cpp
+        src/native_renderer/ui4_bridge/ui4_texture_registry.cpp
+        src/native_renderer/ui4_bridge/ui4_command_recorder.cpp
+        src/native_renderer/ui4_bridge/ui4_passive_hooks.cpp
+    )
+    target_include_directories(fh2_ui4_bridge_tests PRIVATE src)
+    if(LAVENDER_SHIFT_HAS_FORZATECH_RENDER)
+        target_include_directories(fh2_ui4_bridge_tests PRIVATE
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+        target_compile_definitions(fh2_ui4_bridge_tests PRIVATE
+            LAVENDER_SHIFT_HAS_FORZATECH_RENDER=1)
+    endif()
+    target_link_libraries(fh2_ui4_bridge_tests PRIVATE rex::runtime)
+    add_test(NAME fh2_ui4_bridge_tests COMMAND fh2_ui4_bridge_tests)
+
+    add_executable(session_recorder_tests
+        tests/diagnostics/session_recorder_test.cpp
+        src/diagnostics/session_recorder_core.cpp
+    )
+    target_include_directories(session_recorder_tests PRIVATE src)
+    add_test(NAME session_recorder_tests COMMAND session_recorder_tests)
 
     add_custom_target(lavender_tests
         DEPENDS
@@ -390,7 +426,10 @@ if(NOT ANDROID)
             fh2_car_l4_tests
             fh2_vfx_l5_tests
             fh2_hud_l6_tests
+            fh2_world_markers_tests
             fh2_audio_l7_tests
             fh2_l8_promotion_tests
+            fh2_ui4_bridge_tests
+            session_recorder_tests
     )
 endif()

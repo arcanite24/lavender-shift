@@ -42,6 +42,8 @@
 #include "oracle_trace.h"
 #include "wide_view.h"
 #include "ui/bug_report_capture.h"
+#include "diagnostics/session_recorder.h"
+#include "ui/bug_report_capture.h"
 #include "ui/debug_hud_panel.h"
 #include "ui/photo_export.h"
 #include "cvar_cycle.h"
@@ -203,6 +205,30 @@ void LavenderShiftApp::OnPreSetup(rex::RuntimeConfig& config) {
       rex::cvar::SetFlagByName(name, value);
     }
   }
+#if defined(__ANDROID__)
+  // Native ForzaTech benefits from Adreno GMEM tile memory; ShiftGlue's legacy
+  // Xenos-oriented default (TU_DEBUG=sysmem) disabled tiling and tripled scene
+  // GPU time on Adreno 740 (~20 ms -> ~7 ms, eliminating VK_SUBOPTIMAL_KHR
+  // stalls). Keep TU_DEBUG=sysmem available for explicit xenos mode or user
+  // TOML/CLI overrides.
+  const auto cfg_text =
+      host_config_ ? lavender_shift::config::ReadFile(host_config_->path()) : std::nullopt;
+  const bool user_set_sysmem =
+      rex::cvar::GetFlagSource("android_gpu_driver_sysmem") != rex::cvar::Source::kDefault ||
+      (cfg_text &&
+       lavender_shift::config::GetValue(*cfg_text, "android_gpu_driver_sysmem").has_value());
+  std::string effective_renderer = rex::cvar::GetFlagByName("lavender_native_renderer");
+  if (rex::cvar::GetFlagSource("lavender_native_renderer") == rex::cvar::Source::kDefault &&
+      cfg_text) {
+    effective_renderer =
+        lavender_shift::config::GetValue(*cfg_text, "lavender_native_renderer")
+            .value_or(effective_renderer);
+  }
+  if (config.gpu_plugin == "fh1" && effective_renderer != "xenos" && !user_set_sysmem) {
+    rex::cvar::SetFlagByName("android_gpu_driver_sysmem", "false");
+    REXLOG_INFO("Native ForzaTech Android: android_gpu_driver_sysmem=false (GMEM tiling enabled)");
+  }
+#endif
 }
 
 // The settings live with the player's data, in <user>/config, so each user
@@ -450,10 +476,27 @@ void LavenderShiftApp::OnPostSetup() {
       runtime() ? runtime()->graphics_system() : nullptr, &app_context(), window(), {});
   lavender_shift::ui::InstallDebugHudPanel(
       {.toggle_renderer = [this] { ToggleNativeRenderer(); },
-       .capture_dual_pair = [this] { CaptureDualBugReport(); }});
+       .capture_dual_pair = [this] { CaptureDualBugReport(); },
+       .capture_deep_bookmark = [this] { CaptureDeepBookmark(); },
+       .capture_audio_bookmark = [this] { CaptureAudioBookmark(); }});
+  if (imgui_drawer()) {
+    session_overlay_ = std::make_unique<lavender_shift::ui::SessionOverlayDialog>(imgui_drawer());
+  }
+  lavender_shift::diagnostics::session_recorder::InstallSessionRecorder(
+      user_root_,
+      runtime() ? static_cast<rex::input::InputSystem*>(runtime()->input_system()) : nullptr,
+      [this](lavender_shift::diagnostics::session_recorder::BookmarkTriggerKind kind) {
+        using Trigger = lavender_shift::diagnostics::session_recorder::BookmarkTriggerKind;
+        if (kind == Trigger::kDeep) CaptureDeepBookmark();
+        else if (kind == Trigger::kAudioOnly) CaptureAudioBookmark();
+        else CaptureDualBugReport();
+      });
   rex::ui::RegisterBind("bind_toggle_renderer", "F5",
                         "Toggle between Xenos and Shift Engine Native ForzaTech renderer",
                         [this] { ToggleNativeRenderer(); });
+  rex::ui::RegisterBind("bind_bug_report_deep", "Shift+F12",
+                        "Capture deep RE bookmark (pair + manifest + depth + 10s audio)",
+                        [this] { CaptureDeepBookmark(); });
   rex::ui::RegisterBind("bind_bug_report_pair", "F12",
                         "Capture same-frame Xenos + Native ForzaTech bug report pair",
                         [this] { CaptureDualBugReport(); });
@@ -542,14 +585,20 @@ void LavenderShiftApp::OnPostSetup() {
         rex::cvar::SetFlagByName("fh1_frame_dump_frame", "-1");
         REXLOG_INFO("Frame dump: recording the next frame to {}", path);
       });
-  rex::ui::RegisterBind("bind_fullscreen", kFullscreenKeys, "Toggle fullscreen", [this] {
-    const bool fullscreen = !REXCVAR_GET(fullscreen);
-    rex::cvar::SetFlagByName("fullscreen", fullscreen ? "true" : "false");
-    if (host_config_ && host_config_->Load()) {
-      host_config_->Set("fullscreen", fullscreen ? "true" : "false");
-      host_config_->Save();
-    }
-  });
+  rex::ui::RegisterBind("bind_fullscreen", kFullscreenKeys,
+                        "Toggle fullscreen (or capture 10s audio clip while session recording)",
+                        [this] {
+                          if (lavender_shift::diagnostics::session_recorder::IsRecording()) {
+                            CaptureAudioBookmark();
+                            return;
+                          }
+                          const bool fullscreen = !REXCVAR_GET(fullscreen);
+                          rex::cvar::SetFlagByName("fullscreen", fullscreen ? "true" : "false");
+                          if (host_config_ && host_config_->Load()) {
+                            host_config_->Set("fullscreen", fullscreen ? "true" : "false");
+                            host_config_->Save();
+                          }
+                        });
   rex::ui::RegisterBind("bind_hud", kHudKeys, "Hide or show the game's HUD",
                         [] { lavender_shift::graphics::ToggleHud(); });
   if (!kQuitKeys.empty()) {
@@ -680,6 +729,9 @@ void LavenderShiftApp::OnPostSetup() {
 void LavenderShiftApp::OnShutdown() {
   rex::ui::UnregisterBind("bind_toggle_renderer");
   rex::ui::UnregisterBind("bind_bug_report_pair");
+  rex::ui::UnregisterBind("bind_bug_report_deep");
+  lavender_shift::diagnostics::session_recorder::UninstallSessionRecorder();
+  session_overlay_.reset();
   lavender_shift::ui::UninstallDebugHudPanel();
   lavender_shift::ui::WaitForBugReportCapture();
   lavender_shift::fh2_render_test::Stop();
@@ -687,6 +739,7 @@ void LavenderShiftApp::OnShutdown() {
       runtime() ? runtime()->graphics_system() : nullptr);
   lavender_shift::native_renderer::UninstallGuestOutputRenderer(
       runtime() ? runtime()->graphics_system() : nullptr);
+  lavender_shift::guest_native::FinalizeAudioDumpWav();
   lavender_shift::native_audio::forzatech_audio_bridge::Uninstall();
   lavender_shift::native_renderer::forzatech_bridge::Uninstall(
       runtime() ? runtime()->graphics_system() : nullptr);
@@ -754,6 +807,26 @@ void LavenderShiftApp::CaptureDualBugReport() {
   auto* presenter = graphics ? graphics->presenter() : nullptr;
   lavender_shift::ui::SaveBugReportPair(
       presenter, [this](std::string heading, std::string title, std::string detail) {
+        PostToast(std::move(heading), std::move(title), std::move(detail));
+      });
+}
+
+void LavenderShiftApp::CaptureDeepBookmark() {
+  auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+  auto* presenter = graphics ? graphics->presenter() : nullptr;
+  lavender_shift::ui::CaptureSessionBookmark(
+      presenter, lavender_shift::ui::BookmarkCaptureKind::kDeep,
+      [this](std::string heading, std::string title, std::string detail) {
+        PostToast(std::move(heading), std::move(title), std::move(detail));
+      });
+}
+
+void LavenderShiftApp::CaptureAudioBookmark() {
+  auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+  auto* presenter = graphics ? graphics->presenter() : nullptr;
+  lavender_shift::ui::CaptureSessionBookmark(
+      presenter, lavender_shift::ui::BookmarkCaptureKind::kAudioOnly,
+      [this](std::string heading, std::string title, std::string detail) {
         PostToast(std::move(heading), std::move(title), std::move(detail));
       });
 }

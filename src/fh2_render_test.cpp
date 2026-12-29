@@ -41,6 +41,8 @@
 
 #include "diagnostics.h"
 #include "guest_native/guest_native.h"
+#include "native_audio/forzatech_audio_bridge.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
 REXCVAR_DEFINE_STRING(fh2_render_test_script, "", "Lavender Shift",
                       "Path to a deterministic .fh2test render-test script")
@@ -111,6 +113,7 @@ struct HostKeyStep {
   bool poke = false;
   uint32_t poke_address = 0;
   float poke_value = 0.0f;
+  bool audio_capture = false;
 };
 
 rex::ui::VirtualKey ParseHostKey(const std::string& name) {
@@ -180,6 +183,7 @@ struct TestState {
   std::mutex mutex;
   std::condition_variable condition;
   size_t next_capture = 0;
+  size_t last_parity_bundle_capture = SIZE_MAX;
   bool capture_pending = false;
   bool capture_complete = false;
   bool stopping = false;
@@ -213,6 +217,8 @@ struct TestState {
 TestState g_test;
 
 void RequestClose() {
+  guest_native::FinalizeAudioDumpWav();
+  native_audio::forzatech_audio_bridge::FlushAudioStemLog();
   if (auto before_close = std::move(g_test.before_close)) {
     before_close();
   }
@@ -429,6 +435,16 @@ void LoadScript(const std::filesystem::path& path) {
       }
       g_test.captures.push_back(std::move(capture));
       previous_capture_frame = g_test.captures.back().frame;
+    } else if (command == "audiocapture") {
+      std::string frame, extra;
+      if (!(row >> frame) || row >> extra) Fail("script_audiocapture_columns");
+      HostKeyStep step{ParseUnsigned(frame, 10, "audiocapture_frame")};
+      step.audio_capture = true;
+      guest_native::SetAudioDumpWavArmed(false);
+      if (!g_test.host_keys.empty() && step.frame < g_test.host_keys.back().frame) {
+        Fail("script_hostkey_order");
+      }
+      g_test.host_keys.push_back(step);
     } else if (command == "stop") {
       std::string frame, extra;
       if (!(row >> frame) || row >> extra || g_test.stop_frame) {
@@ -837,6 +853,17 @@ bool ObserveOutput(const rex::system::NativeGuestOutputRenderContext& context) {
                               {"output_frame", std::to_string(context.frame_sequence)}});
     auto* window = g_test.window;
     auto* presenter = g_test.presenter;
+    if (step.audio_capture) {
+      guest_native::SetAudioDumpWavArmed(true);
+      diagnostics::RecordEvent(
+          "fh2.render_test.audio_capture",
+          {{"frame", std::to_string(step.frame)},
+           {"output_frame", std::to_string(context.frame_sequence)},
+           {"fmod_mode", guest_native::IsFmodOutputInNativeMode() ? "native" : "guest"},
+           {"native_engine_active",
+            guest_native::IsNativeAudioEngineActive() ? "true" : "false"}});
+      continue;
+    }
     if (!step.snapshot.empty() || step.poke) {
       auto* ks = rex::system::kernel_state();
       auto* memory = ks ? ks->memory() : nullptr;
@@ -950,6 +977,19 @@ bool ObserveOutput(const rex::system::NativeGuestOutputRenderContext& context) {
     g_test.condition.notify_all();
     RequestClose();
     return false;
+  }
+  if (g_test.next_capture < g_test.captures.size() &&
+      g_test.last_parity_bundle_capture != g_test.next_capture) {
+    const auto& next_cap = g_test.captures[g_test.next_capture];
+    const uint64_t lead = g_test.clock_hz ? 2u : 1u;
+    const bool near_cap = g_test.clock_hz ? (frame + lead >= next_cap.frame)
+                                          : (sequence + lead >= next_cap.frame + 1u);
+    if (near_cap) {
+      g_test.last_parity_bundle_capture = g_test.next_capture;
+      if (next_cap.name.rfind("burst_", 0) != 0) {
+        native_renderer::forzatech_bridge::RequestParityBundle(next_cap.name);
+      }
+    }
   }
   if (g_test.next_capture < g_test.captures.size() &&
       (g_test.clock_hz ? frame >= g_test.captures[g_test.next_capture].frame

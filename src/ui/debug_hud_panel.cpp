@@ -1,6 +1,7 @@
 #include "ui/debug_hud_panel.h"
 
 #include "diagnostics/frame_profiler.h"
+#include "diagnostics/session_recorder.h"
 #include "native_audio/forzatech_audio_bridge.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
@@ -673,6 +674,36 @@ class DebugHudState {
     ImGui::SameLine();
     if (ImGui::Button("Capture Pair (F12)###ctl_cp") && cbs.capture_dual_pair) {
       cbs.capture_dual_pair();
+    }
+
+    ImGui::Separator();
+    {
+      diagnostics::session_recorder::SessionBadgeSnapshot rec{};
+      diagnostics::session_recorder::GetBadgeSnapshot(rec);
+      if (rec.recording) ImGui::PushStyleColor(ImGuiCol_Button, ColorVec4(190, 56, 48));
+      if (ImGui::SmallButton(rec.recording ? "Stop REC###ctl_rec" : "Start REC###ctl_rec")) {
+        if (rec.recording) {
+          diagnostics::session_recorder::StopRecording();
+        } else {
+          diagnostics::session_recorder::StartRecording();
+        }
+      }
+      if (rec.recording) ImGui::PopStyleColor();
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Deep BM (Shift+F12)###ctl_dbm") && cbs.capture_deep_bookmark) {
+        cbs.capture_deep_bookmark();
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Audio (F11)###ctl_abm") && cbs.capture_audio_bookmark) {
+        cbs.capture_audio_bookmark();
+      }
+      if (rec.recording) {
+        const int s = std::max(0, int(rec.elapsed_sec));
+        ImGui::TextColored(ColorVec4(250, 130, 118),
+                           "REC %02d:%02d | %u BMs | %llu missing | %u hitches", s / 60, s % 60,
+                           rec.bookmark_count, static_cast<unsigned long long>(rec.missing_count),
+                           rec.hitch_count);
+      }
     }
 
     ImGui::Separator();
