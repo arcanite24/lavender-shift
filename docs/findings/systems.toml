@@ -313,3 +313,58 @@ what = """FH2 TU v2 expands the scene object before the component registry point
 how = """Generated PPC inspection of sub_827432B0, sub_8289AC98, sub_824B0970, sub_82497EF8, and sub_82ABEFF0 alongside oracle_trace.cpp."""
 confidence = """confirmed"""
 source = """src/native_renderer/forzatech_bridge/forzatech_bridge.cpp; config/fh2-symbols.toml"""
+
+[[finding]]
+group = """Audio"""
+name = """CRadioSystem track/station fields and AudioEngineConfig.xml scalars"""
+v2 = """CRadioSystem (vt 0x8214BA94): +8 station std::map _Myhead (+12 _Mysize, RB-tree node+0/+4/+8, +12 string key, +40 CRadioStation*, +45 _Isnil), +84 voice handle, +88 voice state, +100 u32 start_pos_ms, +104 playing CRadioSong*, +160 CRadioStation*, +164 cur_station, +168 off_index (3), +176 first_3d_pa (4), +192 active event CRadioSong* (+196 player music, +200 prev), +296 interstitial/DJ CRadioTrack* (+8 key, +36 track_id), +328 fade volume, +347 suppressed, +360 track selector, +720 f32 running radio clock (s); CRadioStation: +84 music CRadioSong RB-tree, +208 interstitial pool (+4/+8/+24), +292 f32 start_offset_s, +296 f32 start_clock_s, +300 selected CRadioSong*, +304 off-station track*, +308 started CRadioSong*; CRadioSong (vt 0x8214BA38): +4/+32 BE std::string attrs, +60 BE std::string fmodname, +88..+100 weights, +104 end_ms, +108 start_ms, +112 loop_end_ms, +120 FMOD index, +128 play count; g_radio_hud_info 0x8344C7F8 (+32 title, +60 artist, +88 station, +96 active)"""
+what = """Extends verified TU2 radio structures to expose the active station RB-tree (std::map, walked via sub_82FC1270), active CRadioStation* (+160), authoritative music CRadioSong* (CRadioStation+308/+300 and CRadioSystem+104/+196, vtable 0x8214BA38, +60 fmodname), and exact sub_82D60F50 live playback clock formula ((CRadioSystem+720 - CRadioStation+296) + CRadioStation+292) * 1000.0f. Clarified that CRadioSystem+296 is the interstitial/DJ track pool (sub_82D60240/sub_82D60E18/sub_82D5FB30), NOT the music song pointer (which caused a 2.11s lag in suite_07_audio_parity before 0x8344C7F8 updated). Retail AudioEngineConfig.xml defines gamePlayerEngine=0.45, gameOpponentEngine=0.25, gameTire=0.25, gameCarWind=1.0, gameAmbient=1.0, gameMusic=0.4, VolumeCompensateScalar=1.3 (+2.28 dB), allCarEQCutoff=250, allCarEQResonance=1.0, loadBalanceExhaust=-1, loadBalanceIntake=-1, loadBalanceAmbient=-2, plus active compressor and saturator stages."""
+how = """Generated TU2 PPC audit of sub_82D64EF8, sub_82D5DB28, sub_82D5DC18, sub_82FC1270, sub_82D5FB30, sub_82D5D440, sub_82D5D4B0, sub_82D5FE00, sub_82D60240, sub_82D60E18, sub_82D5F288, sub_82D5F218, sub_82D5F150, sub_82D5D0B8, sub_82D5D158, sub_82D5C348, sub_82D5D7E0, sub_82D5D918, sub_82D5F9A0, sub_82D60F50, sub_82D616D0, sub_82D61A98, sub_8295C438, and direct read of disc media/audio/AudioEngineConfig.xml."""
+confidence = """confirmed"""
+source = """config/fh2-symbols.toml"""
+
+[[finding]]
+group = """Audio"""
+name = """stereo exhaust routing and TrashDSP Band3 focus-engine chain"""
+v2 = """sub_82D4CA50 (stereo exhaust setSpeakerLevels router)"""
+what = """Unlike FH1 mono exhaust banks (e.g. 4N1_Miata_Exh.fsb), FH2 uses stereo exhaust banks (e.g. 10N3_Gallardo_Exh.fsb, ch=2) routed on one stereo FMOD channel through six setSpeakerLevels calls carrying both ExhaustL (ch0) and ExhaustR (ch1) at ExhaustL's view level even when maxExhaustR=0. Post-TrashDSP EngineAmbient also passes through TrashDSP Band3 outputgain (-5.0 dB on AUD_R8Plus_13_ET.xml). Using the retail focus chain without FH1's synthetic pre/post scales and idle boost closes the AUD_R8Plus_13 deficit to 0.986 dB |dLUFS| (0.136 dB mid band, 85.28% suite_07 score)."""
+how = """TU2 PPC inspection of sub_82D4CA50 and AUD_R8Plus_13_ET.xml cross-checked against live suite_07_audio_parity captures (4060C8B3)."""
+confidence = """confirmed"""
+source = """config/fh2-symbols.toml; shift-engine libs/audio/"""
+
+[[finding]]
+group = """Vehicle"""
+name = """CCar continuous active-aero animation controller layout"""
+v2 = """CCar + 11676 (0x2D9C): +0/+4 vector<96B>, +16/+20 vector<44B> controllers -> +28/+32 vector<84B> sub-clips (+0 f32 min, +4 f32 max, +12 f32 cur); sub_82522980 -> sub_8251CFB0 -> sub_8251CEC0"""
+fh1_v4 = """CCar + 11676 (identical byte-for-byte layout)"""
+what = """Verified identical to FH1: CCar+11676 holds the active-aero/continuous animation controller block immediately after ICarAudio* (+11672). sub_8251CFB0 iterates two vectors: (1) +0..+4 vector<96B> discrete clip entries (sub_8251CE00: ctrl+76 CAnimClip*, clip+28 MSVC BE name, clip+100 f32 duration, ctrl+80 f64 current_time; normalized time passed to sub_824FA7E0 which writes car+15605 headlights_suppressed, so +0..+4 must NOT be blindly OR'd into active_aero_deploy); (2) +16..+20 vector<44B> continuous controllers (sub_8251CEC0: +28..+32 vector<84B> sub-clips computing fdivs (cur - min) / (max - min) with upper clamp 1.0f via fsel). Root cause of flat AUD_R8Plus_13 winga on native is shift-engine Showroom::load_from_bakes (showroom_bake_assembly.cpp:665) hardcoding has_rear_wing_anim=false so cars lacking winga_arm/piston/lower/suspension subparts get anim_part=0."""
+how = """Generated TU2 PPC audit of sub_82522980 (recomp.0.cpp:10590), sub_8251CFB0 (recomp.51.cpp:10651-10760), sub_8251CEC0 (recomp.50.cpp:11254-11354), sub_8251CE00 (recomp.54.cpp:11297-11410), and sub_824FA7E0 (recomp.52.cpp:8485-8542); cross-checked shift-engine showroom_bake_assembly.cpp:665 & showroom_bake_wheels.cpp:217."""
+confidence = """confirmed"""
+source = """src/native_renderer/forzatech_bridge/fh2_car_l4.h; config/fh2-symbols.toml"""
+
+[[finding]]
+group = """Vehicle"""
+name = """CCar discrete active-aero CarAnimationEvents state machine (AUD_R8Plus_13 winga)"""
+v2 = """CCar + 11676 + 0..+4 vector<96B CPartAnimState>: +0 Name (28B BE str), +28 DefaultState (28B), +56/+60 vector<48B State>, +72 State* cur_state, +76 Trigger* (+0 Target, +28 AnimName, +100 f32 Duration), +80 f64 cur_time, +88 u8 hold, +89 u8 playing"""
+what = """Live suite_01/suite_02 active_aero logs proved AUD_R8Plus_13 (car_id=2010) has ctrls=0 clips=0 in CCar+11676 +16..+20 (continuous vector). Extracting AUD_R8Plus_13.zip caranimationevents.xml and scanning every car on disc proved discrete active aero lives exclusively in CCar+11676 +0..+4 (96B entries). Exhaustive disc scan found exactly 4 <Part Name> values across all FH2 cars: RearWing (Off/DownforceOne/DownforceThree/Air-Brake/Brake), RearLowerWing (Off/DownforceTwo), EngineVent (Closed/Open), and headlight (Closed/Open). AUD_R8Plus_13 defines RearWing Off -> DownforceOne at SpeedMPH >= 60 (1.0s) and DownforceOne -> Off at SpeedMPH < 30 (1.0s). Filtering strictly to RearWing/RearLowerWing prevents pop-up headlights or engine vents from ever deploying the wing."""
+how = """Generated TU2 PPC audit of sub_82542B28 (recomp.41.cpp:12065), sub_825414C0 (recomp.11.cpp:12465), sub_82534E08 (recomp.48.cpp:12215), sub_82525F58 (recomp.40.cpp:10983), sub_82512888 (recomp.40.cpp:10418), sub_8251CE00 (recomp.54.cpp:11297), and sub_82F63A48 (recomp.43.cpp:114107); exhaustive LZX extraction of caranimationevents.xml across disc media/cars/*.zip."""
+confidence = """confirmed"""
+source = """src/native_renderer/forzatech_bridge/fh2_car_l4.h; src/native_renderer/forzatech_bridge/forzatech_bridge.cpp; config/fh2-symbols.toml"""
+
+[[finding]]
+group = """Vehicle"""
+name = """CCar authoritative damped steering wheel angle chain"""
+v2 = """CCar + 15728 (0x3D70 f32 angle rad), + 15732 (0x3D74 f32 Kinect spring vel), + 15736 (0x3D78 f32 offset rad); sub_82531280 -> sub_825365B8 -> ICarPresentation(0x822519AC)::vt[+184] 0x82F62D98 -> sub_82F60DA0 -> CCarPresentation + 5212 (0x145C)"""
+what = """Replaces the guessed front_steer_rad * 2.4f overwrite with TU2's authoritative damped steering wheel angle. Every physics tick sub_82531280 updates car+15728 (gamepad mode uses 230.0 deg from 0x83351D24 scaled by steer_in and slew-limited at 17.4532928 rad/s [1000 deg/s] and 20.0*dt; wheel mode uses 900.0 deg from 0x83351D20; Kinect mode integrates velocity at car+15732) and clamps to +/-pi/2 (1.57079637f from 0x8334ECA4). sub_82531280 also writes angle offset car+15736 from sub_82FEB4F0()+96. sub_825365B8 forwards car+15736 + car+15728 to vt[+184] (0x82F62D98 -> sub_82F60DA0), storing it at pres+5212 (and sub_825062A8 passes the same sum to dyn->vt[+1096]). Debunked neighbors: car+15708 -> pres+5152..5164 is gauge needle power/boost (0.13410221 W->HP factor), car+15712 is damage/clean-lap float, car+15452 is dirt (model+988)."""
+how = """Generated TU2 PPC audit of sub_82531280 (recomp.16.cpp:12735-13110), sub_825365B8 (recomp.0.cpp:11715-11749), sub_825062A8 (recomp.61.cpp:10326-10343), sub_82F62D98 (recomp.63.cpp:113829), and sub_82F60DA0 (recomp.6.cpp:116547-116550); vtable 0x822519AC and float globals verified directly in default_tu2_ghidra.pe."""
+confidence = """confirmed"""
+source = """src/native_renderer/forzatech_bridge/fh2_car_l4.h; src/native_renderer/forzatech_bridge/forzatech_bridge.cpp; config/fh2-symbols.toml"""
+
+[[finding]]
+group = """UI4"""
+name = """DigitalGaugeTexture RTT kind preservation and sub_82481978 rt_sub=7 note"""
+v2 = """sub_82481978 (recomp.61.cpp:4500-4573); RegisterGuestTextureIfNeeded -> ClassifyFh2Ui4RttKind"""
+what = """RegisterGuestTextureIfNeeded previously fell through to SHIFT_UI4_TEX_RTT_PRESENTATION for DigitalGauge paths, overwriting ObserveSetViewportPost's SHIFT_UI4_TEX_RTT_DIGITAL_GAUGE registration on subsequent SetTexture calls. Extracted ClassifyFh2Ui4RttKind so car DigitalGaugeTexture (512x288) stays SHIFT_UI4_TEX_RTT_DIGITAL_GAUGE while DigitalGaugeTextureUI (1024x576) stays SHIFT_UI4_TEX_RTT_PRESENTATION. Also confirmed in sub_82481978 that vt[216] sets rt_sub=2 for pass_id>=5 and vt[220] is called with r5=7 (live Odin log promoted res=0x2E729960 512x288 pass_mode=1 rt_sub=7 cmd=0). Odin cockpit capture still shows a solid white center DIS box with a dark outline box at upper-right (16:00 clock & 000,035.3 odo crisp), while Desktop compare=3 shows garbled glyphs under the tach."""
+how = """Generated TU2 PPC audit of sub_82481978 (recomp.61.cpp:4399-4589), live odin_cert_final.log:1740, and zoomed crops of odin_cockpit.png vs cam_2_cockpit.png."""
+confidence = """confirmed"""
+source = """src/native_renderer/ui4_bridge/ui4_texture_registry.cpp; src/guest_native/ui4_passive_ppc_hooks.cpp; tests/native_renderer/ui4_command_recorder_test.cpp"""

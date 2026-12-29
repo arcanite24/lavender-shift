@@ -200,3 +200,40 @@ what = """Provides the per-frame VdSwap observation hook and Stage 2/3 guest CPU
 how = """Generated PPC disassembly inspection of sub_82B72530 and XDK D3D9 functions referencing device +11068 / +12563."""
 confidence = """confirmed"""
 source = """src/native_renderer/forzatech_bridge/forzatech_bridge.cpp; src/graphics_hooks.cpp"""
+
+[[finding]]
+group = """HUD"""
+name = """Xenos 0-based D3DRS compare/blend state mapping in UI4 recorder"""
+v2 = """D3DRS offsets: 40 ZENABLE, 44 ZFUNC, 48 ZWRITEENABLE, 56 CULLMODE, 60 ALPHABLENDENABLE, 64 SEPARATEALPHABLENDENABLE, 72 SRCBLEND, 76 DESTBLEND, 80 BLENDOP, 96 ALPHATESTENABLE, 100 ALPHAREF, 104 ALPHAFUNC, 108 STENCILENABLE"""
+fh1_v4 = """identical XDK D3DRS layout"""
+what = """Xenos stores CompareFunction values (ZFUNC +44, ALPHAFUNC +104) 0-based (converted to 1-based D3D9 via (v & 7) + 1) and BLENDOP (+80) using Xenos blend-op encoding (mapped to D3D9 via XenosBlendOpToD3d9). Offsets +64, +84, +88, +208, and +308 are not primary blend/cull/blendop slots and must not clobber primary state."""
+how = """Generated TU2 PPC audit of immediate SetRenderState values cross-checked against xenos.h and verified by ui4_command_recorder_test.cpp negative controls."""
+confidence = """confirmed"""
+source = """src/native_renderer/ui4_bridge/ui4_command_recorder.cpp; tests/native_renderer/ui4_command_recorder_test.cpp"""
+
+[[finding]]
+group = """World markers and car trim"""
+name = """Sumo_Marker distance scaling and Normal.xml car trim constants"""
+v2 = """GPU/asset only: Sumo_Marker.fxobj VS 07800d79da19 (Anthem/bin.zip), Shared.zip/ShaderSettings/Normal.xml, TrackSettings.xml:186"""
+what = """Sumo_Marker.fxobj scales the entire local mesh vector (both width and stem height, plus head radius) by dscale = saturate(0.0002 * dist) using c255=(0.0002, 0.0, 2048.0, 19.0); scaling only stem height leaves close-range marker heads oversized (27.3x area at burst_drive range vs matching at 108.46 m tod_noon). Retail Normal.xml defines <black>=(0.20,0.20,0.20), <plastic2> PaintColor=(1,1,1) PaintScale=0.75 SpecularAmount=2.0 SpecularPower=8.0 SpecularColor=(0.4,0.4,0.4), <chrome> CubeScale=0.80 ChromeMaxReflectionShadowAmt=0.50, reflective <emblem>, and <carbon_fiber> 0.05..0.10. TrackSettings.xml filmicTone (white=11.0, shoulder=0.20, toeDenom=0.35, exp=3.0) overrides TimeOfDay.xml."""
+how = """Extracted from disc archives with shift-re-tool and verified live in burst_drive_f00 and tod_noon captures."""
+confidence = """confirmed"""
+source = """docs/findings/rendering.toml; shift-engine apps/carview/render/world_markers_overlay.cpp"""
+
+[[finding]]
+group = """Post effects"""
+name = """TU2 live FH1FRM01 5-tap motion blur, shadow mask, and composite constants"""
+v2 = """GPU only: drive_dump_f00 (frame 1270): #695 PS 468B:0717b60f97 (s13 shadow mask), #2807 PS 612B:38b1e37ace / VS 96B:f2c38b29d2 (half-res velocity), #2809 PS 120B:91b690ef35 (2-tap vertical depth filter), #2842/#2843 PS 888B:603e31a79a / VS 444B:d81f172cfd (composite)"""
+what = """FH2 uses per-pixel half-res velocity (#2807, 640x360 A8R8G8B8, 22 prev*inv(curr) matrices at c32..c119, soft rolloff v_len+(v_len*0.83770)/(1+(v_len*16.66667)^4), encoded with *5.0+0.49804 and obj_id!=0 in alpha) followed by a 2-tap vertical depth-aware filter (#2809) — NO 16x16 TileMax or 3x3 NeighborMax dilation. The final composite (#2842/#2843, split into two 1280x360 eDRAM bands) applies 5 equal-weight (0.20) jittered linear taps (c42.x=0.25, c42.z=0.70) with strict foreground/background object-ID equality guard, bloom (s2 320x192), Hable filmic (vc34..vc38 matching TrackSettings.xml), 3D LUT (s7 16^3 ColorGradingLookup.dds), auto-exposure (s17 32x32 R32F = 0.04006 vs Native 0.040469), and DesaturateAmount=0.90. Draw #695 renders a 4-tap PCF sun shadow mask into s13 (1280x720 A8R8G8B8). Terrain draws #1461/#1463/#1534 match Native sky/ground/sun lighting constants to 5 decimals (c196, c197, c250, c251)."""
+how = """Live FH1FRM01 capture at drive_dump_f00 (87.3 MB, 2,925 predicated draws) inspected via inspect-fh1-pixel.py and XenosRecomp."""
+confidence = """confirmed"""
+source = """tools/re/inspect-fh1-pixel.py; shift-engine apps/carview/shaders/post.frag"""
+
+[[finding]]
+group = """HUD"""
+name = """CUserInterface4 DigitalGauge offscreen RTT pass routing (rt_sub == 2)"""
+v2 = """g_ui4=0x83422200 (vt 0x820036D4: +208=0x82FEDD20, +212=0x82481978, +216=0x82FFEDE0, +220=0x82FF0F88, +224=0x82FFDB08, +228=0x82FEDC98, +232=0x83000D70); loop 0x824906F0; helper 0x823F2480; SetRenderTargetInformation 0x82DD8DD0 (+1124 rt_mode, +1128 rt_sub); vector at ui4+120..124 (16B: +0 id>=5, +4 CTextureResource*, +8 is_car)"""
+what = """In CUserInterface4::RenderPass (0x82481978), offscreen DigitalGauge RTT passes (pass_id >= 5, registered via sub_82FFEDE0 starting from ui4+116=5) pass r5=2 to vt[+216] and set the viewport to the target texture size (512x288 for car DigitalGaugeTexture with is_car=1, 1024x576 for DigitalGaugeTextureUI with is_car=0). Live ui4_frames.jsonl (2,197 frames) proved CFixedFunctionRendererX360::BeginRender observes ff+1128=7 during loading and 1 during freeroam even on the 512x288 DigitalGaugeTexture pass (res=0x2E7D45A0), so viewport (0,0,512,288)/(0,0,1024,576) matched against g_ui4+120..124 is the authoritative promotion trigger (90/90 gauge draws, 0/27,035 main draws). Previously ObserveSetRtInfo was an empty stub and Ui4CommandRecorder hardcoded rt_target_id=0 and pass_mode=0, causing the 3 Audi R8 DigitalGauge LCD widgets (12:00 clock, white bracket square, 000,052.5/000.0 odometer) to render straight into (0..512, 0..288) on the 1280x720 main HUD canvas instead of offscreen RTT. With promotion active, 159 RTT passes route into the 512x288 offscreen RTT and bind cleanly onto the 3D R8 instrument cluster."""
+how = """Generated TU2 PPC trace of sub_824906F0, sub_82481978, sub_82516850, sub_8252C890, sub_827AA5C8, sub_827A4910, sub_82DD8DD0, and sub_823F2480; Ghidra TU2 vtable dump of 0x820036D4; live 4K compare=0 + compare=5 + ui4_frames.jsonl capture (fh2_cockpit_rtt_fix)."""
+confidence = """confirmed"""
+source = """src/native_renderer/ui4_bridge/ui4_command_recorder.cpp; src/guest_native/ui4_passive_ppc_hooks.cpp; tests/native_renderer/ui4_command_recorder_test.cpp"""
