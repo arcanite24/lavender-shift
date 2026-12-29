@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "policy": "fail_on_unrecognized_warning_and_missing_expected_warning",
+  "warnings": [
+    {
+      "id": "bdz-outside-function-82C5C560",
+      "pattern": "^bdz at 82C5C560 branches outside function to 82C5C794$",
+      "reason": "FH2 TU2 counterpart of FH1 v4's accepted bdz at 82B969C0 branching to the inferred function boundary."
+    },
+    {
+      "id": "bdz-outside-function-82C5C564",
+      "pattern": "^bdz at 82C5C564 branches outside function to 82C5C794$",
+      "reason": "FH2 TU2 counterpart of FH1 v4's accepted bdz at 82B969C4 branching to the inferred function boundary."
+    }
+  ]
+}

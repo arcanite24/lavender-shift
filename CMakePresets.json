@@ -14,9 +14,12 @@
             "cacheVariables": {
                 "CMAKE_C_COMPILER": "clang",
                 "CMAKE_CXX_COMPILER": "clang++",
-                "CMAKE_C_FLAGS": "-ffp-contract=off -march=x86-64-v3",
-                "CMAKE_CXX_FLAGS": "-ffp-contract=off -march=x86-64-v3",
-                "REXGLUE_USE_VULKAN": "ON"
+                "CMAKE_C_FLAGS": "-msse4.1 -ffp-contract=off",
+                "CMAKE_CXX_FLAGS": "-msse4.1 -ffp-contract=off",
+                "LAVENDER_SHIFT_CPU_BASELINE": "sse4.1",
+                "REXGLUE_USE_VULKAN": "ON",
+                "LAVENDER_SHIFT_GENERATED_ROOT": "${sourceDir}/.local/generated",
+                "LAVENDER_SHIFT_GENERATED_DIR": "${sourceDir}/.local/generated/default"
             },
             "condition": {
                 "type": "equals",
@@ -32,8 +35,11 @@
             "cacheVariables": {
                 "CMAKE_C_COMPILER": "clang-20",
                 "CMAKE_CXX_COMPILER": "clang++-20",
-                "CMAKE_C_FLAGS": "-ffp-contract=off -march=x86-64-v3",
-                "CMAKE_CXX_FLAGS": "-ffp-contract=off -march=x86-64-v3"
+                "CMAKE_C_FLAGS": "-msse4.1 -ffp-contract=off",
+                "CMAKE_CXX_FLAGS": "-msse4.1 -ffp-contract=off",
+                "LAVENDER_SHIFT_CPU_BASELINE": "sse4.1",
+                "LAVENDER_SHIFT_GENERATED_ROOT": "${sourceDir}/.local/generated",
+                "LAVENDER_SHIFT_GENERATED_DIR": "${sourceDir}/.local/generated/default"
             },
             "condition": {
                 "type": "equals",
@@ -49,12 +55,15 @@
             "cacheVariables": {
                 "CMAKE_C_COMPILER": "clang",
                 "CMAKE_CXX_COMPILER": "clang++",
-                "CMAKE_C_FLAGS": "-ffp-contract=off",
-                "CMAKE_CXX_FLAGS": "-ffp-contract=off",
+                "CMAKE_C_FLAGS": "-msse4.1 -ffp-contract=off",
+                "CMAKE_CXX_FLAGS": "-msse4.1 -ffp-contract=off",
                 "CMAKE_OSX_ARCHITECTURES": "x86_64",
                 "CMAKE_OSX_DEPLOYMENT_TARGET": "13.3",
+                "LAVENDER_SHIFT_CPU_BASELINE": "sse4.1",
                 "REXSDK_DIR": "${sourceDir}/thirdparty/shiftglue-sdk",
-                "REXGLUE_USE_VULKAN": "ON"
+                "REXGLUE_USE_VULKAN": "ON",
+                "LAVENDER_SHIFT_GENERATED_ROOT": "${sourceDir}/.local/generated",
+                "LAVENDER_SHIFT_GENERATED_DIR": "${sourceDir}/.local/generated/default"
             },
             "condition": {
                 "type": "equals",
@@ -68,7 +77,8 @@
             "inherits": "windows-base",
             "cacheVariables": {
                 "CMAKE_C_FLAGS": "-march=armv8-a",
-                "CMAKE_CXX_FLAGS": "-march=armv8-a"
+                "CMAKE_CXX_FLAGS": "-march=armv8-a",
+                "LAVENDER_SHIFT_CPU_BASELINE": "armv8-a"
             }
         },
         {
@@ -77,7 +87,8 @@
             "inherits": "linux-base",
             "cacheVariables": {
                 "CMAKE_C_FLAGS": "-march=armv8-a",
-                "CMAKE_CXX_FLAGS": "-march=armv8-a"
+                "CMAKE_CXX_FLAGS": "-march=armv8-a",
+                "LAVENDER_SHIFT_CPU_BASELINE": "armv8-a"
             }
         },
         {
@@ -85,7 +96,10 @@
             "hidden": true,
             "inherits": "mac-base",
             "cacheVariables": {
-                "CMAKE_OSX_ARCHITECTURES": "arm64"
+                "CMAKE_C_FLAGS": "-ffp-contract=off",
+                "CMAKE_CXX_FLAGS": "-ffp-contract=off",
+                "CMAKE_OSX_ARCHITECTURES": "arm64",
+                "LAVENDER_SHIFT_CPU_BASELINE": "armv8-a"
             }
         },
         {
@@ -101,7 +115,48 @@
             "displayName": "Windows AMD64 Release",
             "inherits": "windows-base",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG"
+            }
+        },
+        {
+            "name": "win-amd64-fma",
+            "displayName": "Windows AMD64 Release, FMA3 CPU baseline",
+            "inherits": "windows-base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS": "-msse4.1 -mfma -ffp-contract=off",
+                "CMAKE_CXX_FLAGS": "-msse4.1 -mfma -ffp-contract=off",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "LAVENDER_SHIFT_CPU_BASELINE": "fma"
+            }
+        },
+        {
+            "name": "win-amd64-v3",
+            "displayName": "Windows AMD64 Release, x86-64-v3 CPU baseline",
+            "inherits": "windows-base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS": "-msse4.1 -mfma -ffp-contract=off -march=x86-64-v3",
+                "CMAKE_CXX_FLAGS": "-msse4.1 -mfma -ffp-contract=off -march=x86-64-v3",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "LAVENDER_SHIFT_CPU_BASELINE": "v3"
+            }
+        },
+        {
+            "name": "win-amd64-abipoison",
+            "displayName": "Windows AMD64 Release, ABI poison checking build",
+            "inherits": "windows-base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "LAVENDER_SHIFT_RECOMP_ABI_POISON": "ON",
+                "LAVENDER_SHIFT_GENERATED_ROOT": "${sourceDir}/.local/generated-abipoison",
+                "LAVENDER_SHIFT_GENERATED_DIR": "${sourceDir}/.local/generated-abipoison/default"
             }
         },
         {
@@ -117,7 +172,35 @@
             "displayName": "Linux AMD64 Release",
             "inherits": "linux-base",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG"
+            }
+        },
+        {
+            "name": "linux-amd64-fma",
+            "displayName": "Linux AMD64 Release, FMA3 CPU baseline",
+            "inherits": "linux-base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS": "-msse4.1 -mfma -ffp-contract=off",
+                "CMAKE_CXX_FLAGS": "-msse4.1 -mfma -ffp-contract=off",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "LAVENDER_SHIFT_CPU_BASELINE": "fma"
+            }
+        },
+        {
+            "name": "linux-amd64-v3",
+            "displayName": "Linux AMD64 Release, x86-64-v3 CPU baseline (Steam Deck)",
+            "inherits": "linux-base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS": "-msse4.1 -mfma -ffp-contract=off -march=x86-64-v3",
+                "CMAKE_CXX_FLAGS": "-msse4.1 -mfma -ffp-contract=off -march=x86-64-v3",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "LAVENDER_SHIFT_CPU_BASELINE": "v3"
             }
         },
         {
@@ -149,7 +232,9 @@
             "displayName": "Windows ARM64 Release",
             "inherits": "windows-arm64-base",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG"
             }
         },
         {
@@ -173,7 +258,9 @@
             "displayName": "Linux ARM64 Release",
             "inherits": "linux-arm64-base",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG"
             }
         },
         {
@@ -197,7 +284,9 @@
             "displayName": "macOS AMD64 Release",
             "inherits": "mac-base",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG"
             }
         },
         {
@@ -221,7 +310,9 @@
             "displayName": "macOS ARM64 Release",
             "inherits": "mac-arm64-base",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG"
             }
         },
         {
@@ -245,8 +336,11 @@
                 "CMAKE_C_FLAGS": "-ffp-contract=off",
                 "CMAKE_CXX_FLAGS": "-ffp-contract=off",
                 "CMAKE_SHARED_LINKER_FLAGS": "-Wl,-z,max-page-size=16384",
+                "LAVENDER_SHIFT_CPU_BASELINE": "armv8-a",
                 "REXSDK_DIR": "${sourceDir}/thirdparty/shiftglue-sdk",
-                "REXGLUE_USE_VULKAN": "ON"
+                "REXGLUE_USE_VULKAN": "ON",
+                "LAVENDER_SHIFT_GENERATED_ROOT": "${sourceDir}/.local/generated",
+                "LAVENDER_SHIFT_GENERATED_DIR": "${sourceDir}/.local/generated/default"
             }
         },
         {
@@ -254,7 +348,9 @@
             "displayName": "Android ARM64 Release",
             "inherits": "android-base",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG"
             }
         },
         {
@@ -276,6 +372,18 @@
             "configurePreset": "win-amd64-release"
         },
         {
+            "name": "win-amd64-fma",
+            "configurePreset": "win-amd64-fma"
+        },
+        {
+            "name": "win-amd64-v3",
+            "configurePreset": "win-amd64-v3"
+        },
+        {
+            "name": "win-amd64-abipoison",
+            "configurePreset": "win-amd64-abipoison"
+        },
+        {
             "name": "win-amd64-relwithdebinfo",
             "configurePreset": "win-amd64-relwithdebinfo"
         },
@@ -286,6 +394,14 @@
         {
             "name": "linux-amd64-release",
             "configurePreset": "linux-amd64-release"
+        },
+        {
+            "name": "linux-amd64-fma",
+            "configurePreset": "linux-amd64-fma"
+        },
+        {
+            "name": "linux-amd64-v3",
+            "configurePreset": "linux-amd64-v3"
         },
         {
             "name": "linux-amd64-relwithdebinfo",

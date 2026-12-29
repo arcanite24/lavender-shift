@@ -8,11 +8,16 @@ this repository's source; the launcher fetches pinned build tools and
 ShiftGlue, extracts the player's files, generates the translation and
 compiles the game on the player's machine.
 
-Scope of the first release: Windows 10 2004+ x64, Vulkan, the Stage 0
-build. Linux, macOS, Android and mods come later. From 0.2.0 a release
-also carries `LavenderShift-<version>-macos-arm64.tar.gz` for Apple silicon,
-set up from Terminal with `tools/lavender_mac.py setup`
-([MACOS.md](MACOS.md)); a Mac launcher window is not planned yet.
+Scope and release history: `0.0.1` shipped Windows 10 2004+ x64 (Vulkan,
+Stage 0). `0.1.0` added prebuilt ShiftGlue kits, trimmed LLVM repacks,
+and Android APK builds from the Windows launcher ([ANDROID.md](ANDROID.md)).
+`0.2.0` added `LavenderShift-<version>-macos-arm64.tar.gz` for Apple
+silicon, set up from Terminal with `tools/lavender_mac.py setup`
+([MACOS.md](MACOS.md)); a Mac launcher window is not planned yet. Current
+`main` promotes **Native ForzaTech** (Vulkan 1.3 Render ABI v30 + FMOD
+Audio ABI v10 + passive FH2 TU2 UI4 bridge) alongside Wave 0/1/2 CI,
+diagnostics, build-knob, symbol-codegen, and parity-oracle tooling
+([CHANGELOG.md](../CHANGELOG.md)).
 
 ## What Pinyon already has and Lavender reuses
 
@@ -39,7 +44,8 @@ set up from Terminal with `tools/lavender_mac.py setup`
 | RL-10 | **Prebuilt pieces** (Pinyon Shift's TP-1 to TP-4): a trimmed LLVM (`tools/repack-toolchain.py`), the ShiftGlue kit (`tools/build-shiftglue-kit.ps1`: generator, runtime and GPU DLLs, CMake package, C++ runtime, built with the game's x86-64-v3 flags), pinned in the payload by `tools/apply-prebuilt-pins.py` from `package-release.ps1 -PrebuiltAssets`; with the kit, the launcher's Microsoft license box lets xwin fetch the C++ libraries and Windows SDK in place of the Build Tools | a packaged install with the pins sets up without Git, a ShiftGlue build or the Build Tools, and plays | done 2026-11-10 on multivac (`D:\lavender-tp-test`, assets from a local folder, license accepted): whole setup 6.1 min (was about 12 min from source), codegen 103 s, game configure 10 s and build 110 s (was 5.4 min with the SDK sub-build), no generator build; reaches the title screen. Kit 24 MB (built in 4 min), LLVM repack 89 MB (253 MB unpacked), sysroot 786 MB from Microsoft. Pinyon's kit can't be reused: other ShiftGlue revision and CPU baseline. Host objects not ported (one host file reads generated headers). The workflow publishes the kit only when `LAVENDER_SHIFT_PUBLISH_WINDOWS_KIT` is set (NGX loader, docs/LEGAL.md) |
 | RL-11 | **Android from the launcher** (0.1.0, after Pinyon Shift's TP-5 and its Android panel): the release's prebuilt Android shell (`lavender_android.py shell`, the `prebuilt-android` job), `doctor --install` downloading the pinned NDK and platform-tools without a JDK, the bundled Turnip driver from its pinned release, the launcher's Android panel (`MainWindow.Android.cs`: Build APK, Share on Wi-Fi, Install over USB, Save a copy) and the app's setup screen (`SetupActivity`) receiving the share | a player's install builds the package with only the NDK, and the package installs and plays from both install paths | done 2026-11-11 on multivac and the Odin 2 Portal, with the shell pinned from a local file and no Android SDK, JDK or Git on the PATH: shell built in 5.8 min (43 MB), doctor fetched NDK r29 and platform-tools in 35 s, the player build compiled 143 steps (the game's code only) in 8 min, 48 MB package with Turnip; USB install and push-data, the icon routes through the setup screen to the game, Turnip loads from the package, gameplay 17 s after start; the share paired and copied over adb reverse. Not tested: UDP discovery and the Windows firewall prompt on a real Wi-Fi share, a full 7 GB copy over Wi-Fi, the APK download page on a device, the CI job itself (a dry run of the workflow covers it) |
 | RL-8 | **Release candidate**: clean-machine run (blindvac, a fresh Windows user), a 30-minute play session, known issues written down | the user approves publishing | blindvac run 2026-11-10 (i5-8250U, UHD 620, no Visual Studio, Git or .NET): setup from the release ZIP through the launcher in 16.7 min with the prebuilt kit and fetched Microsoft libraries, 9.9 GB installed, title and opening drive reached with the keyboard after three fixes below; 30-minute session and approval open |
-| RL-9 | **Publish**: create the public GitHub repository, push, publish 0.0.1 | user's call; nothing is published before it | repository public at github.com/arcanite24/lavender-shift since 2026-11-10 (ShiftGlue pin pushed); release v0.0.1 is a draft until the maintainer publishes it |
+| RL-9 | **Publish**: create the public GitHub repository, push, publish releases | user's call; nothing is published before it | repository public at github.com/arcanite24/lavender-shift since 2026-11-10; `v0.0.1`, `v0.1.0`, and `v0.2.0` tagged; next release will ship Native ForzaTech (ABI v30/v10), Wave 0/1/2 CI/build/symbol/parity tooling, and `CHANGELOG.md` |
+| RL-12 | **Native ForzaTech & Wave 0/1/2 readiness**: Render ABI v30 + Audio ABI v10 bridge, passive UI4 + DigitalGauge RTT, CI host tests (`LAVENDER_SHIFT_HOST_TESTS_ONLY`), retry DLL staging, live CPU profiler, session recorder, parity harnesses (visual, audio, UI4 oracle, zero-Xenos), build knobs (`sse4.1`/`fma`/`v3`, IPO/PGO/BOLT, ABI poison/probe), codegen warning gate, FH2 symbol codegen (`src/mod/fh2_symbols.inc`), and findings/markdown CI gates | CI checks + host tests + parity harnesses green | in progress on `main`: Wave 0 and Wave 1 landed; Wave 2 build/symbol/validator/docs/tooling landing now |
 
 ## Decisions taken
 

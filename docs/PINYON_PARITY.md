@@ -2,7 +2,8 @@
 
 This plan lists what Pinyon Shift (FH1) gives players and what it does for
 performance, and sorts each piece by what Lavender needs before it can
-have it. It was assessed on 2026-11-09.
+have it. Originally assessed on 2026-11-09; refreshed on 2026-12-29 to
+reflect Native ForzaTech promotion and Wave 0/1/2 infrastructure.
 
 There are three kinds of work:
 
@@ -27,14 +28,16 @@ There are three kinds of work:
 
 | Area | Lavender today |
 | --- | --- |
-| Boot and play | The title, the opening drive and free roam on Windows/Vulkan; no race yet |
-| Settings menu | F6 or Back+Start. DISPLAY: fullscreen, aspect, vsync, one FRAME RATE (30 to 144, the display's rate, unlocked), FRAME GENERATION, output scaling, sharpening, HDR. GRAPHICS: presets (CONSOLE, LOW-SPEC, PERFORMANCE, QUALITY), resolution scale, MSAA, anisotropic, trilinear, texture detail and size, post AA, AA on the HUD, HUD UPDATES. All live ([STAGE0](STAGE0.md#settings-menu)) |
-| Shaders | AOT pipelines built from the player's disc before launch ([STAGE0](STAGE0.md#shader-pipelines)) |
-| Pacing | Each frame presented once by vsync ([STAGE0](STAGE0.md#frame-pacing)); ring-room wait hook ([STAGE0](STAGE0.md#ring-room-wait)) |
-| Renderer | ShiftGlue's FH1 executor, at SDK defaults. Pinyon's GPU work is mostly in already: native EDRAM surfaces, rows on demand, folded clears, specialised EDRAM passes, resolve-to-texture, recorder memos, D3D shader cache, async submission and pipeline binds |
-| Codegen | All of Pinyon's generic options: CR/CTR/XER locals, fibers, the CRT, rodata folding, host-local saves and LR, direct calls |
-| Input | Keyboard through `mnk_mode`, pads through the SDK |
-| Missing entirely | Audio settings, controls pages, gameplay switches, profile and save tools, achievements, mods, launcher and setup, crash reporting |
+| Boot and play | Windows (Vulkan), macOS (Apple silicon), and Android (ARM64 60 fps): title, opening drive, free roam, festival hubs, showroom, and race parity suites |
+| Renderer & audio | **Native ForzaTech** (`shift_forzatech_render.dll` Render ABI v30 + `shift_forzatech_audio.dll` Audio ABI v10) is the promoted primary 3D and audio backend, with passive FH2 TU2 UI4 bridge and DigitalGauge RTT. ShiftGlue's Xenos executor stays active for frontend/menus, World Map, Photo Mode, Stage 3 hybrid overlays, and lockstep `compare=1..5` oracle verification |
+| Settings menu | F6, Back+Start, or Pause > PC SETTINGS. DISPLAY: monitor, window size, fullscreen, aspect/wider view, vsync, one FRAME RATE (30 to 144, display, unlocked), FRAME GENERATION (FSR 3/DLSS/LSFG), output scaling, sharpening, HDR & calibration, FOV, HUD hide/scale/safe zone, CAMERA editor & immersive camera. GRAPHICS: presets, resolution scale, MSAA, anisotropic, trilinear, texture detail/size, post AA, bloom/motion blur/DoF, shadows, reflection updates, HUD UPDATES. AUDIO: master volume, mute, 6-category live sound mix, Your Music. CONTROLS, GAMEPLAY, CHEATS, PROFILE (save backups). All live ([STAGE0](STAGE0.md#settings-menu)) |
+| Shaders | Native ForzaTech Vulkan 1.3 shaders + AOT Xenos pipelines built from the player's disc before launch ([STAGE0](STAGE0.md#shader-pipelines)) |
+| Pacing | Each frame presented once by vsync ([STAGE0](STAGE0.md#frame-pacing)); ring-room wait hook ([STAGE0](STAGE0.md#ring-room-wait)); coherent post-step sim pose boundary (`0x823FDD80`) |
+| Codegen & build | All of Pinyon's generic options (CR/CTR/XER locals, fibers, CRT, rodata folding, host-local saves/LR, direct calls) plus 19 physics functions, CPU baselines (`sse4.1`/`fma`/`v3`), IPO/PGO/BOLT, ABI poison/probe isolation, `/Brepro`, Linux 2 MiB code pages, `REXGLUE_OUTPUT_DIRECTORY` isolation, and codegen warning verification (`config/accepted-codegen-warnings.json`) |
+| Diagnostics & parity | Live CPU profiler (`Shift+F3`), frame profiler, playtest session recorder & bookmarks, crash reporter, stall dump, hitch sampler, v2 visual/audio parity harnesses with negative controls, UI4 multi-frame oracle, zero-Xenos lifecycle verifier, and CI host tests (`LAVENDER_SHIFT_HOST_TESTS_ONLY=ON`) |
+| Symbols & RE | Generated FH2 TU2 symbol table (`tools/generate-fh2-symbols.py` -> `src/mod/fh2_symbols.inc`), `docs/findings/*.toml` validated by `tools/check-findings.py`, Markdown link validation, and `tools/re/{ghidra,zword}-*.py` wrappers |
+| Input | Keyboard/mouse through `mnk_mode`, remappable pads and racing wheels through CONTROLS, bundled `gamecontrollerdb.txt` |
+| Still open | Native C/C++ mod ABI (`mod_host.cpp`), free camera / travel trainer actions, DualSense adaptive feed, telemetry out, and achievements screen |
 
 ## Mapped FH2 sites
 
@@ -260,8 +263,41 @@ are means over the drive).
 | LP-5.6 | Ported, verified, off by default | `src/guest_native/scene_cull.cpp` (`lavender_native_scene_cull`, `lavender_lod_distance_scale`). Verify mode found FH2's cascades take items without flag bit 24; after that fix no mismatch in 505,911 pass-cull and 355,778 procedural-model calls. Per call 2.56 against 4.67 µs (pass cull) and 1.25 against 2.66 µs (models), but process CPU rose: 5.00, 4.99, 5.02 cores on against 4.57, 4.53, 4.66 off at the same draw rate, with the render thread 0.268 against 0.284 cores. LOD scale 2: 9 % fewer draws, 4.77 cores, visibly coarser buildings, so in no preset (findings: Scene culling) |
 | LP-5.7 | Done, default FULL | `src/guest_native/ui_update.cpp`, GRAPHICS > HUD UPDATES (FULL, HALF). At HALF 1,856 of 4,285 updates skipped, the minimap draws; 4.71 cores against 4.74-4.88 at FULL, within noise (findings: HUD) |
 
-Not started: LP-3.1 (needs a race). The launcher (LP-1.13) shipped with
-0.0.1 (docs/RELEASE_BACKLOG.md); its rows are not tracked here.
+Not started: LP-3.1 (step backpressure), native C/C++ mod ABI host,
+DualSense feed, telemetry out, and achievements screen. The launcher
+(LP-1.13) shipped with 0.0.1 ([RELEASE_BACKLOG.md](RELEASE_BACKLOG.md));
+Android shipped with 0.1.0 ([ANDROID.md](ANDROID.md)) and macOS Apple
+silicon with 0.2.0 ([MACOS.md](MACOS.md)).
+
+## Wave 0 / 1 / 2 Native ForzaTech & Infrastructure Parity
+
+Beyond LP-0..LP-5, Lavender Shift now matches Pinyon Shift's Native
+ForzaTech and verification architecture:
+
+- **Wave 0 (Build, Staging & CI Foundation):** ShiftGlue aligned to
+  `ef074092`, `LAVENDER_SHIFT_HOST_TESTS_ONLY=ON` C++ host test job in CI
+  with `-UNDEBUG`, retry-safe DLL staging (`cmake/LavenderStageFile.cmake`),
+  `stage_rexruntime`, cross-platform ForzaTech staging paths, and
+  `AGENTS.md` / `CLAUDE.md` / `.gitattributes`.
+- **Wave 1 (Native ForzaTech Render ABI v30, Audio ABI v10 & Diagnostics):**
+  Guest-authoritative Render ABI v30 bridge (Next-Gen tier, strict retail
+  zeroing, lighting, world OIDs, car L4, VFX L5, HUD L6, world markers,
+  hot-path throttling, 32K readable-page cache), Audio ABI v10 bridge (L7
+  telemetry, stereo exhaust, CRadioSystem clock/song tracking, Xenos PCM
+  ring), passive FH2 TU2 UI4 bridge + DigitalGauge RTT, live CPU profiler
+  (`Shift+F3`), playtest session recorder & bookmarks, v2 visual/audio
+  parity harnesses, UI4 multi-frame oracle, and zero-Xenos lifecycle
+  verifier.
+- **Wave 2 (Build Knobs, Symbol Codegen & CI Gates):** Build-time knobs in
+  `cmake/rexglue.cmake` and `CMakePresets.json` (`sse4.1`/`fma`/`v3`,
+  IPO/PGO/BOLT, ABI poison/probe, plain stack, FP strict, `/Brepro`, Linux
+  2 MiB huge-page alignment, `REXGLUE_OUTPUT_DIRECTORY` isolation),
+  codegen warning gate (`config/accepted-codegen-warnings.json`,
+  `tools/verify-codegen-log.py`, `tools/verify-codegen-log.ps1`), FH2
+  symbol codegen (`tools/generate-fh2-symbols.py` ->
+  `src/mod/fh2_symbols.inc`), `tools/re/zword-{mcp,workspace}.py`
+  wrappers, `tools/check-findings.py`, `tools/check-markdown-links.py`,
+  and `CHANGELOG.md`.
 
 ## Not carried
 

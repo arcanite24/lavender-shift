@@ -1,18 +1,31 @@
-# From `rexglue init` (ShiftGlue 101ad468), edited: output under .local/generated,
-# and codegen applies the title-update patches (--xex_apply_patches=true).
+# From `rexglue init` (ShiftGlue 101ad468), extended with Lavender Shift's
+# build-time performance and verification knobs: output under .local/generated,
+# title-update patches applied (--xex_apply_patches=true), CPU baseline checks,
+# IPO/PGO/BOLT, ABI poison/probe isolation, and SDK artifact isolation.
 
-# Android (docs/ANDROID.md), as in Pinyon Shift: every handheld the build
-# targets is ARMv8.2 or later, so atomics compile to LSE instructions, in the
-# SDK and its libraries too. Every library in the package is position
-# independent, and the 0xE0000000 physical view assumes 4 KB pages (a 16 KB
-# page kernel refuses the build at start instead of paying a run-time offset
-# on every access).
+set(LAVENDER_SHIFT_CPU_BASELINE "sse4.1" CACHE STRING
+    "Minimum AMD64 CPU feature baseline used by the host and source-built SDK")
+set_property(CACHE LAVENDER_SHIFT_CPU_BASELINE PROPERTY STRINGS "sse4.1" "fma" "v3")
+
+# Android (docs/ANDROID.md) and Linux ARM64: every handheld the build targets
+# is ARMv8.2 or later, so atomics compile to LSE instructions, in the SDK and
+# its libraries too. Every Android library in the package is position
+# independent.
 if(ANDROID)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+if(ANDROID OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$"))
     set(LAVENDER_SHIFT_ANDROID_MARCH "armv8.2-a" CACHE STRING
-        "-march for every Android target, the SDK and its libraries included")
+        "-march for every Android and Linux ARM64 target, the SDK and its libraries included")
     add_compile_options(-march=${LAVENDER_SHIFT_ANDROID_MARCH})
     set(REXGLUE_ARM64_MARCH ${LAVENDER_SHIFT_ANDROID_MARCH})
+endif()
+
+# The 0xE0000000 physical view starts 4 KB into the physical heap. On 4 KB-page
+# kernels the runtime maps it there and generated code adds nothing to a guest
+# access; a build with this option refuses to start on a 16 KB-page kernel
+# instead of paying a run-time offset on every access.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")
     option(LAVENDER_SHIFT_PHYSICAL_HEAP_4K_PAGES
         "Assume 4 KB memory pages: no run-time host offset on 0xE0000000 guest accesses" ON)
     if(LAVENDER_SHIFT_PHYSICAL_HEAP_4K_PAGES)
@@ -22,10 +35,8 @@ endif()
 
 # Release optimization for this project's targets (the translated game, the
 # facades and our sources), as the SDK sets it for its own directory. The
-# targets otherwise take it only from CMAKE_CXX_FLAGS_RELEASE, and multivac's
-# build cache of 2026-11-16 had that empty: the game compiled at -O0, free
-# roam CPU-bound at about 45 fps and the title's PressStart.wmv decoded at
-# 7-10 fps on a Ryzen 7 5800X.
+# targets otherwise take it only from CMAKE_CXX_FLAGS_RELEASE, and an empty
+# cache value would compile at -O0.
 if(NOT MSVC)
     add_compile_options($<$<CONFIG:Release>:-O3> $<$<CONFIG:Release>:-DNDEBUG>)
 endif()
@@ -34,6 +45,110 @@ endif()
 # the host-side tests, which need neither.
 option(LAVENDER_SHIFT_HOST_TESTS_ONLY
     "Configure only host-side tests without generated game code" OFF)
+option(LAVENDER_SHIFT_FROZEN_CODEGEN
+    "Use an existing generated snapshot without invoking the code generator" OFF)
+
+# Recomp IPO & PGO build knobs (off by default).
+option(LAVENDER_SHIFT_RECOMP_IPO
+    "Enable interprocedural optimization for generated game code and host" OFF)
+set(LAVENDER_SHIFT_RECOMP_PGO "OFF" CACHE STRING "Recomp PGO mode: OFF, GENERATE, USE")
+set_property(CACHE LAVENDER_SHIFT_RECOMP_PGO PROPERTY STRINGS OFF GENERATE USE)
+set(LAVENDER_SHIFT_RECOMP_PROFILE "" CACHE FILEPATH "Merged LLVM profile for PGO USE")
+if(NOT LAVENDER_SHIFT_RECOMP_PGO MATCHES "^(OFF|GENERATE|USE)$")
+    message(FATAL_ERROR "Invalid recomp PGO mode: '${LAVENDER_SHIFT_RECOMP_PGO}' (expected OFF, GENERATE, or USE)")
+endif()
+if(NOT LAVENDER_SHIFT_RECOMP_PGO STREQUAL "OFF" AND
+   NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "Recomp PGO currently requires Clang")
+endif()
+if(LAVENDER_SHIFT_RECOMP_PGO STREQUAL "USE" AND
+   NOT EXISTS "${LAVENDER_SHIFT_RECOMP_PROFILE}")
+    message(FATAL_ERROR "PGO USE requires an existing merged LLVM profile")
+endif()
+
+function(lavender_shift_apply_recomp_profile target_name)
+    if(LAVENDER_SHIFT_RECOMP_PGO STREQUAL "GENERATE")
+        target_compile_options(${target_name} PRIVATE -fprofile-generate -fprofile-update=atomic)
+        target_link_options(${target_name} PRIVATE -fprofile-generate)
+    elseif(LAVENDER_SHIFT_RECOMP_PGO STREQUAL "USE")
+        target_compile_options(${target_name} PRIVATE "-fprofile-use=${LAVENDER_SHIFT_RECOMP_PROFILE}")
+        target_link_options(${target_name} PRIVATE "-fprofile-use=${LAVENDER_SHIFT_RECOMP_PROFILE}")
+    endif()
+endfunction()
+
+if(LAVENDER_SHIFT_RECOMP_IPO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _lavender_ipo_supported OUTPUT _lavender_ipo_error LANGUAGES CXX)
+    if(NOT _lavender_ipo_supported)
+        message(FATAL_ERROR "Recomp IPO is unavailable: ${_lavender_ipo_error}")
+    endif()
+endif()
+
+# Validate AMD64 CPU feature baseline flags and deterministic linking.
+set(_lavender_is_amd64 FALSE)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT ANDROID AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+    set(_lavender_is_amd64 TRUE)
+endif()
+if(_lavender_is_amd64)
+    if(NOT LAVENDER_SHIFT_CPU_BASELINE MATCHES "^(sse4\\.1|fma|v3)$")
+        message(FATAL_ERROR
+            "Lavender Shift supports the audited SSE4.1 AMD64 baseline, its FMA3 "
+            "variant and the x86-64-v3 variant (LAVENDER_SHIFT_CPU_BASELINE sse4.1, fma or v3)")
+    endif()
+    if(NOT CMAKE_C_FLAGS MATCHES "(^| )-msse4\\.1($| )" OR
+       NOT CMAKE_CXX_FLAGS MATCHES "(^| )-msse4\\.1($| )")
+        message(FATAL_ERROR
+            "The AMD64 source build must explicitly compile C and C++ with "
+            "-msse4.1; use the checked-in CMake presets")
+    endif()
+    if(LAVENDER_SHIFT_CPU_BASELINE STREQUAL "fma")
+        foreach(_flags IN ITEMS CMAKE_C_FLAGS CMAKE_CXX_FLAGS)
+            if(NOT ${_flags} MATCHES "(^| )-mfma($| )" OR
+               NOT ${_flags} MATCHES "(^| )-ffp-contract=off($| )")
+                message(FATAL_ERROR
+                    "The fma baseline must compile with -msse4.1 -mfma -ffp-contract=off")
+            endif()
+            if(${_flags} MATCHES "(^| )-march=")
+                message(FATAL_ERROR "-march needs LAVENDER_SHIFT_CPU_BASELINE=v3")
+            endif()
+        endforeach()
+        add_compile_definitions(LAVENDER_SHIFT_CPU_BASELINE_FMA=1)
+    elseif(LAVENDER_SHIFT_CPU_BASELINE STREQUAL "v3")
+        foreach(_flags IN ITEMS CMAKE_C_FLAGS CMAKE_CXX_FLAGS)
+            if(NOT ${_flags} MATCHES "(^| )-mfma($| )" OR
+               NOT ${_flags} MATCHES "(^| )-ffp-contract=off($| )" OR
+               NOT ${_flags} MATCHES "(^| )-march=x86-64-v3($| )")
+                message(FATAL_ERROR
+                    "The v3 baseline must compile with -msse4.1 -mfma -ffp-contract=off "
+                    "-march=x86-64-v3")
+            endif()
+        endforeach()
+        add_compile_definitions(LAVENDER_SHIFT_CPU_BASELINE_FMA=1 LAVENDER_SHIFT_CPU_BASELINE_V3=1)
+    elseif(CMAKE_C_FLAGS MATCHES "(^| )-mfma($| )" OR CMAKE_CXX_FLAGS MATCHES "(^| )-mfma($| )")
+        message(FATAL_ERROR "-mfma needs LAVENDER_SHIFT_CPU_BASELINE=fma or v3")
+    endif()
+    if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # LLD otherwise writes the wall clock into each PE/COFF image; /Brepro
+        # makes identical source and generated trees produce byte-identical links.
+        add_link_options("LINKER:/Brepro")
+    endif()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    # Align code segments modulo 2 MiB so the kernel can back generated code
+    # with 2 MiB huge pages (code_huge_pages), reducing iTLB misses.
+    add_link_options("LINKER:-z,max-page-size=0x200000")
+    option(LAVENDER_SHIFT_EMIT_RELOCS "Link the Linux game with --emit-relocs for BOLT" OFF)
+    find_program(LAVENDER_SHIFT_LLVM_BOLT NAMES llvm-bolt llvm-bolt-20
+        DOC "llvm-bolt for the post-link layout pass (LAVENDER_SHIFT_BOLT)")
+    option(LAVENDER_SHIFT_BOLT "Rewrite the Linux game's code layout with llvm-bolt" OFF)
+    if(LAVENDER_SHIFT_BOLT AND NOT LAVENDER_SHIFT_LLVM_BOLT)
+        message(FATAL_ERROR "LAVENDER_SHIFT_BOLT needs llvm-bolt: set LAVENDER_SHIFT_LLVM_BOLT")
+    endif()
+    if(LAVENDER_SHIFT_EMIT_RELOCS OR LAVENDER_SHIFT_BOLT)
+        add_link_options("LINKER:--emit-relocs")
+    endif()
+endif()
 
 set(LAVENDER_SHIFT_STAGE_FILE_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/LavenderStageFile.cmake")
 
@@ -46,10 +161,15 @@ set(REXSDK_VERSION "" CACHE STRING "Override SDK version (leave empty for defaul
 set(REXSDK_DIR "" CACHE PATH "Path to rexglue-sdk source tree")
 set(LAVENDER_SHIFT_SHIFTGLUE_KIT "" CACHE PATH "Unpacked prebuilt ShiftGlue kit")
 if(REXSDK_DIR)
-    add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
+    # Isolate consumer runtime/GPU artifacts inside this build directory so the
+    # SDK's standalone out/ build cannot be overwritten by a host relink.
+    set(REXGLUE_OUTPUT_DIRECTORY
+        "${CMAKE_CURRENT_BINARY_DIR}/rexglue-artifacts"
+        CACHE PATH "ReXGlue artifacts for the Lavender Shift host build" FORCE)
+    add_subdirectory("${REXSDK_DIR}" rexglue-sdk EXCLUDE_FROM_ALL)
     # Calls inside the runtime libraries bind locally instead of through the
     # PLT, as libmain's do (Pinyon Shift's NN-3.6).
-    if(ANDROID)
+    if(ANDROID OR (UNIX AND NOT APPLE))
         foreach(_lavender_runtime IN ITEMS rexruntime rexgpu-fh1)
             if(TARGET ${_lavender_runtime})
                 target_link_options(${_lavender_runtime} PRIVATE -Wl,-Bsymbolic-functions)
@@ -122,6 +242,45 @@ if(NOT DEFINED REXGLUE_HOST_TARGET)
     set(REXGLUE_HOST_TARGET ${PROJECT_NAME})
 endif()
 
+# Checking & profiling build modes (ABI poison / call-count probe).
+option(LAVENDER_SHIFT_RECOMP_ABI_POISON
+    "Checking build: PowerPC ABI preservation checks and register poisoning around guest calls" OFF)
+option(LAVENDER_SHIFT_RECOMP_PROBE
+    "Probe build: per-function call counts and indirect call targets (probe.json)" OFF)
+if(LAVENDER_SHIFT_RECOMP_ABI_POISON AND LAVENDER_SHIFT_RECOMP_PROBE)
+    message(FATAL_ERROR
+        "LAVENDER_SHIFT_RECOMP_ABI_POISON and LAVENDER_SHIFT_RECOMP_PROBE are mutually exclusive")
+endif()
+
+set(LAVENDER_SHIFT_CODEGEN_EXTRA_ARGS --xex_apply_patches=true)
+if(LAVENDER_SHIFT_RECOMP_ABI_POISON)
+    set(_lavender_default_generated ".local/generated-abipoison")
+    add_compile_definitions(LAVENDER_SHIFT_RECOMP_ABI_POISON=1)
+    list(APPEND LAVENDER_SHIFT_CODEGEN_EXTRA_ARGS --abi-poison)
+    set(_lavender_codegen_log_suffix "-abipoison")
+elseif(LAVENDER_SHIFT_RECOMP_PROBE)
+    set(_lavender_default_generated ".local/generated-probe")
+    add_compile_definitions(LAVENDER_SHIFT_RECOMP_PROBE=1)
+    list(APPEND LAVENDER_SHIFT_CODEGEN_EXTRA_ARGS --probes)
+    set(_lavender_codegen_log_suffix "-probe")
+else()
+    set(_lavender_default_generated ".local/generated")
+    set(_lavender_codegen_log_suffix "")
+endif()
+
+set(LAVENDER_SHIFT_MANIFEST
+    "${CMAKE_CURRENT_SOURCE_DIR}/lavender_shift_manifest.toml"
+    CACHE FILEPATH "ReXGlue manifest used by the codegen convenience target")
+set(LAVENDER_SHIFT_GENERATED_ROOT
+    "${CMAKE_CURRENT_SOURCE_DIR}/${_lavender_default_generated}"
+    CACHE PATH "Root containing the user-local generated main and module trees")
+set(LAVENDER_SHIFT_GENERATED_DIR
+    "${LAVENDER_SHIFT_GENERATED_ROOT}/default"
+    CACHE PATH "Generated main-XEX source tree")
+set(LAVENDER_SHIFT_CODEGEN_LOG
+    "${CMAKE_CURRENT_SOURCE_DIR}/.local/logs/codegen${_lavender_codegen_log_suffix}.log"
+    CACHE FILEPATH "ReXGlue code-generation log")
+
 set(REXGLUE_RECOMP_DEBUG_INFO "line-tables-only" CACHE STRING
     "Debug info level for generated code: line-tables-only, full, or none")
 
@@ -132,9 +291,18 @@ set(REXGLUE_RECOMP_DEBUG_INFO "line-tables-only" CACHE STRING
 # SDK's own sources do: guest memory is read through casts of byte pointers.
 option(LAVENDER_RECOMP_SEH
     "Compile the generated units for asynchronous (SEH) exceptions" OFF)
+option(LAVENDER_SHIFT_RECOMP_FP_STRICT
+    "Compile the generated units with -ffp-model=strict (no FP motion across MXCSR writes)" OFF)
+option(LAVENDER_SHIFT_RECOMP_NO_STRICT_ALIASING
+    "Compile the generated units with -fno-strict-aliasing" ON)
+option(LAVENDER_SHIFT_RECOMP_PLAIN_STACK
+    "Compile guest stack accesses as plain (non-volatile) loads and stores" OFF)
+set(LAVENDER_SHIFT_RECOMP_EXTRA_OPTIONS "" CACHE STRING
+    "Extra compile options for the generated units, appended last")
+
 set(REXGLUE_RECOMP_OPTIONS "")
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    list(APPEND REXGLUE_RECOMP_OPTIONS -fno-strict-aliasing)
+if(LAVENDER_SHIFT_RECOMP_PLAIN_STACK)
+    list(APPEND REXGLUE_RECOMP_OPTIONS -DREX_PLAIN_STACK)
 endif()
 if(WIN32 AND LAVENDER_RECOMP_SEH)
     if(MSVC)
@@ -143,6 +311,12 @@ if(WIN32 AND LAVENDER_RECOMP_SEH)
         list(APPEND REXGLUE_RECOMP_OPTIONS -fasync-exceptions)
     endif()
 endif()
+if(LAVENDER_SHIFT_RECOMP_FP_STRICT AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    list(APPEND REXGLUE_RECOMP_OPTIONS -ffp-model=strict)
+endif()
+if(LAVENDER_SHIFT_RECOMP_NO_STRICT_ALIASING AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    list(APPEND REXGLUE_RECOMP_OPTIONS -fno-strict-aliasing)
+endif()
 if(REXGLUE_RECOMP_DEBUG_INFO STREQUAL "none")
     list(APPEND REXGLUE_RECOMP_OPTIONS
         $<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-g0>)
@@ -150,18 +324,19 @@ elseif(REXGLUE_RECOMP_DEBUG_INFO STREQUAL "line-tables-only")
     list(APPEND REXGLUE_RECOMP_OPTIONS
         $<$<CXX_COMPILER_ID:Clang,AppleClang>:-gline-tables-only>)
 endif()
+list(APPEND REXGLUE_RECOMP_OPTIONS ${LAVENDER_SHIFT_RECOMP_EXTRA_OPTIONS})
 
 if(NOT LAVENDER_SHIFT_HOST_TESTS_ONLY)
 # Include entrypoint generated code if codegen has been run.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.local/generated/default/sources.cmake")
-    include(.local/generated/default/sources.cmake)
+if(EXISTS "${LAVENDER_SHIFT_GENERATED_DIR}/sources.cmake")
+    include("${LAVENDER_SHIFT_GENERATED_DIR}/sources.cmake")
     set(REXGLUE_ENTRYPOINT_GENERATED_SOURCES ${GENERATED_SOURCES})
     # The runtime registers the entrypoint image through PPCFuncMappings
     # (lavender_shift_init.cpp); nothing calls the generated
     # lavender_shift_RegisterFunctions, whose 4.5 MB unit was the slowest
     # in the build (29 minutes on an M4 Pro). Pinyon Shift leaves it out too.
     list(FILTER REXGLUE_ENTRYPOINT_GENERATED_SOURCES EXCLUDE REGEX "/lavender_shift_register\\.cpp$")
-    set(REXGLUE_ENTRYPOINT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.local/generated/default")
+    set(REXGLUE_ENTRYPOINT_INCLUDE_DIR "${LAVENDER_SHIFT_GENERATED_DIR}")
 
     # Carried on the sources so they hold for whichever target compiles them.
     set_source_files_properties(${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
@@ -180,9 +355,17 @@ endfunction()
 # Call after add_executable() in your CMakeLists.txt.
 # Usage: rexglue_setup_target(<target> [GPU_PLUGINS fh1])
 macro(rexglue_setup_target target_name)
+    if(LAVENDER_SHIFT_RECOMP_PGO STREQUAL "GENERATE")
+        target_compile_definitions(${target_name} PRIVATE LAVENDER_SHIFT_PGO_GENERATE=1)
+    endif()
     if(REXGLUE_ENTRYPOINT_GENERATED_SOURCES)
         add_library(${target_name}_recomp OBJECT
             ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES})
+        lavender_shift_apply_recomp_profile(${target_name}_recomp)
+        if(LAVENDER_SHIFT_RECOMP_IPO)
+            set_property(TARGET ${target_name}_recomp
+                PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+        endif()
         target_include_directories(${target_name}_recomp PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -196,6 +379,11 @@ macro(rexglue_setup_target target_name)
         target_link_libraries(${target_name} PRIVATE
             ${target_name}_recomp)
     endif()
+    lavender_shift_apply_recomp_profile(${target_name})
+    if(LAVENDER_SHIFT_RECOMP_IPO)
+        set_property(TARGET ${target_name}
+            PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+    endif()
     # Also on the host, so a tree that has never run codegen still generates it.
     add_dependencies(${target_name} lavender_shift_codegen)
     target_include_directories(${target_name} PRIVATE
@@ -204,6 +392,8 @@ macro(rexglue_setup_target target_name)
         ${REXGLUE_ENTRYPOINT_INCLUDE_DIR}
     )
     target_link_libraries(${target_name} PRIVATE rex::runtime)
+    target_compile_definitions(${target_name} PRIVATE
+        LAVENDER_SHIFT_CPU_BASELINE="${LAVENDER_SHIFT_CPU_BASELINE}")
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/metadata/icons")
         rexglue_embed_metadata(${target_name}
             DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/metadata/icons"
@@ -219,13 +409,36 @@ macro(rexglue_setup_target target_name)
         set(_lavender_gpu rex::gpu-fh1)
         set(_lavender_stage_depends ${target_name})
     endif()
+    set(_lavender_runtime_file $<TARGET_FILE:${_lavender_runtime}>)
+    set(_lavender_gpu_file $<TARGET_FILE:${_lavender_gpu}>)
+    if(LAVENDER_SHIFT_BOLT AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+        set(_bolt_dir "${PROJECT_SOURCE_DIR}/config/performance/bolt")
+        set(_bolt_flags -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions
+            -split-all-cold -infer-stale-profile)
+        if(REXSDK_DIR)
+            foreach(_bolt_lib IN ITEMS rexruntime rexgpu-fh1)
+                set(_bolt_out "${CMAKE_CURRENT_BINARY_DIR}/bolt/lib${_bolt_lib}.so")
+                add_custom_command(OUTPUT "${_bolt_out}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/bolt"
+                    COMMAND ${LAVENDER_SHIFT_LLVM_BOLT} $<TARGET_FILE:${_bolt_lib}> -o "${_bolt_out}"
+                        -data=${_bolt_dir}/${_bolt_lib}.yaml ${_bolt_flags}
+                    DEPENDS ${_bolt_lib} "${_bolt_dir}/${_bolt_lib}.yaml"
+                    COMMENT "Rewriting the code layout of ${_bolt_lib} with llvm-bolt"
+                    VERBATIM)
+                add_custom_target(${target_name}_bolt_${_bolt_lib} DEPENDS "${_bolt_out}")
+                list(APPEND _lavender_stage_depends ${target_name}_bolt_${_bolt_lib})
+            endforeach()
+            set(_lavender_runtime_file "${CMAKE_CURRENT_BINARY_DIR}/bolt/librexruntime.so")
+            set(_lavender_gpu_file "${CMAKE_CURRENT_BINARY_DIR}/bolt/librexgpu-fh1.so")
+        endif()
+    endif()
     add_custom_target(${target_name}_stage_rexruntime ALL
         COMMAND ${CMAKE_COMMAND}
-            -DSOURCE=$<TARGET_FILE:${_lavender_runtime}>
+            -DSOURCE=${_lavender_runtime_file}
             -DDESTINATION=$<TARGET_FILE_DIR:${target_name}>/$<TARGET_FILE_NAME:${_lavender_runtime}>
             -P ${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}
         COMMAND ${CMAKE_COMMAND}
-            -DSOURCE=$<TARGET_FILE:${_lavender_gpu}>
+            -DSOURCE=${_lavender_gpu_file}
             -DDESTINATION=$<TARGET_FILE_DIR:${target_name}>/$<TARGET_FILE_NAME:${_lavender_gpu}>
             -P ${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}
         DEPENDS ${_lavender_stage_depends}
@@ -265,20 +478,33 @@ endif()
 # codegen, including one a project assembles itself rather than taking the
 # library rexglue_setup_target() builds. The stamp comes first: the DEPFILE
 # names it.
-add_custom_command(
-    OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/.local/generated/default/codegen.build.stamp"
-           ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
-    COMMAND ${LAVENDER_SHIFT_CODEGEN} codegen ${CMAKE_CURRENT_SOURCE_DIR}/lavender_shift_manifest.toml --xex_apply_patches=true
-    DEPFILE "${CMAKE_CURRENT_SOURCE_DIR}/.local/generated/default/codegen.d"
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    COMMENT "Generating recompiled code for lavender_shift"
-    VERBATIM
-)
-add_custom_target(lavender_shift_codegen
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/.local/generated/default/codegen.build.stamp")
+if(NOT LAVENDER_SHIFT_FROZEN_CODEGEN)
+    add_custom_command(
+        OUTPUT "${LAVENDER_SHIFT_GENERATED_DIR}/codegen.build.stamp"
+               ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/.local/logs"
+        COMMAND ${LAVENDER_SHIFT_CODEGEN}
+            --log-level info
+            --log-file "${LAVENDER_SHIFT_CODEGEN_LOG}"
+            codegen "${LAVENDER_SHIFT_MANIFEST}" ${LAVENDER_SHIFT_CODEGEN_EXTRA_ARGS}
+        DEPENDS "${LAVENDER_SHIFT_MANIFEST}"
+        DEPFILE "${LAVENDER_SHIFT_GENERATED_DIR}/codegen.d"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "Generating recompiled code for lavender_shift"
+        VERBATIM
+    )
+    add_custom_target(lavender_shift_codegen
+        DEPENDS "${LAVENDER_SHIFT_GENERATED_DIR}/codegen.build.stamp")
+else()
+    if(NOT EXISTS "${LAVENDER_SHIFT_GENERATED_DIR}/codegen.build.stamp")
+        message(FATAL_ERROR "Frozen codegen requires a complete generated snapshot")
+    endif()
+    add_custom_target(lavender_shift_codegen)
+endif()
 
 # Include DLL module shared library targets if codegen has generated them
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.local/generated/default/dll_targets.cmake")
-    include(.local/generated/default/dll_targets.cmake)
+if(EXISTS "${LAVENDER_SHIFT_GENERATED_DIR}/dll_targets.cmake")
+    include("${LAVENDER_SHIFT_GENERATED_DIR}/dll_targets.cmake")
 endif()
 endif()  # NOT LAVENDER_SHIFT_HOST_TESTS_ONLY

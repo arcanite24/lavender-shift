@@ -1,8 +1,11 @@
 # Named FH2 TU v2 addresses and offsets that Lavender's code uses. The
 # findings behind each are in docs/findings/; every hook site here is also
 # a [[midasm_hook]] in config/analysis/default.toml.
+# tools/generate-fh2-symbols.py merges this file and config/analysis/default.toml
+# into src/mod/fh2_symbols.inc.
 
-executable = "default.xex"  # USA disc with TU v2 applied
+executable = "default.xex"  # USA disc with TU v2 (0.0.2.12) applied
+sha256 = "A9DEA6F1D1200AF8"  # verified FH2 TU2 (0.0.2.12) patched image SHA-256 prefix
 
 [symbols]
 "simulation.delta_store" = 0x823FDEF4      # f31 = the step's delta, stored at owner+448

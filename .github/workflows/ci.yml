@@ -26,7 +26,13 @@ jobs:
           }
           if ($failed) { exit 1 }
       - name: Python tools compile
-        run: python -m py_compile (Get-ChildItem tools -Filter *.py).FullName
+        run: python -m py_compile (Get-ChildItem tools -Filter *.py).FullName (Get-ChildItem tools/re -Filter *.py).FullName
+      - name: FH2 symbol table up to date
+        run: python tools/generate-fh2-symbols.py --check
+      - name: Findings schema valid
+        run: python tools/check-findings.py
+      - name: Markdown links valid
+        run: python tools/check-markdown-links.py
       - name: Python unit tests
         run: python -m unittest discover -s tools/tests -p "test_*.py"
       - uses: actions/setup-dotnet@v6
