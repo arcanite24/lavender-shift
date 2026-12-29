@@ -70,31 +70,46 @@ class Ui4StreamLatchRing {
 
   // Selects the latched stream for target_frame_seq:
   // 1. Exact frame_index == target_frame_seq (dt == 0).
+  //    In free-running mode (lockstep_exact == false), if the exact slot is empty
+  //    (command_count == 0) between 60 Hz UI4 ticks, retain the newest non-empty
+  //    slot within max_empty_carry_frames so the per-car UI4 HUD never blinks
+  //    out or falls back to a generic dial.
   // 2. Otherwise newest slot with frame_index <= target_frame_seq (never future!).
   // 3. If lockstep_exact == true and only future frames exist (frame_index > target_frame_seq),
   //    rejects them and returns false (zero future-frame leak).
   // 4. If lockstep_exact == false (free-running compare=0), falls back to the newest valid slot
   //    to survive frame-counter wraps or long stalls.
+  static constexpr uint64_t kMaxFreeRunEmptyCarryFrames = 8u;
+  static constexpr uint64_t kMaxLoadingEmptyCarryFrames = 300u;
+
   bool SelectForFrame(uint64_t target_frame_seq, bool lockstep_exact,
-                      StreamHeaderT& out_header, std::vector<uint8_t>& out_bytes) {
+                      StreamHeaderT& out_header, std::vector<uint8_t>& out_bytes,
+                      uint64_t max_empty_carry_frames = kMaxFreeRunEmptyCarryFrames) {
     std::lock_guard<std::mutex> lk(mutex_);
     const LatchedStream* exact = nullptr;
     const LatchedStream* best_le = nullptr;
+    const LatchedStream* best_le_nonempty = nullptr;
     const LatchedStream* best_any = nullptr;
+    const LatchedStream* best_any_nonempty = nullptr;
     bool saw_future = false;
 
     for (const auto& slot : slots_) {
       if (!slot.valid) continue;
+      const bool nonempty = (slot.header.command_count > 0u && !slot.bytes.empty());
       if (!best_any || slot.frame_index > best_any->frame_index) {
         best_any = &slot;
       }
+      if (nonempty && (!best_any_nonempty || slot.frame_index > best_any_nonempty->frame_index)) {
+        best_any_nonempty = &slot;
+      }
       if (slot.frame_index == target_frame_seq) {
         exact = &slot;
-        break;
-      }
-      if (slot.frame_index < target_frame_seq) {
+      } else if (slot.frame_index < target_frame_seq) {
         if (!best_le || slot.frame_index > best_le->frame_index) {
           best_le = &slot;
+        }
+        if (nonempty && (!best_le_nonempty || slot.frame_index > best_le_nonempty->frame_index)) {
+          best_le_nonempty = &slot;
         }
       } else {
         saw_future = true;
@@ -103,13 +118,26 @@ class Ui4StreamLatchRing {
 
     const LatchedStream* chosen = nullptr;
     if (exact) {
-      chosen = exact;
-      ++stats_.exact_hits;
+      if (!lockstep_exact && (exact->header.command_count == 0u || exact->bytes.empty()) &&
+          best_le_nonempty &&
+          (exact->frame_index - best_le_nonempty->frame_index) <= max_empty_carry_frames) {
+        chosen = best_le_nonempty;
+        ++stats_.older_fallbacks;
+      } else {
+        chosen = exact;
+        ++stats_.exact_hits;
+      }
     } else if (best_le) {
-      chosen = best_le;
+      if (!lockstep_exact && (best_le->header.command_count == 0u || best_le->bytes.empty()) &&
+          best_le_nonempty &&
+          (target_frame_seq - best_le_nonempty->frame_index) <= max_empty_carry_frames) {
+        chosen = best_le_nonempty;
+      } else {
+        chosen = best_le;
+      }
       ++stats_.older_fallbacks;
     } else if (!lockstep_exact && best_any) {
-      chosen = best_any;
+      chosen = best_any_nonempty ? best_any_nonempty : best_any;
       ++stats_.latest_fallbacks;
     } else {
       if (saw_future) ++stats_.future_rejected;
@@ -128,6 +156,16 @@ class Ui4StreamLatchRing {
       out_header.command_bytes_size = 0u;
     }
     return true;
+  }
+
+  bool HasFrame(uint64_t target_frame_seq, bool lockstep_exact) const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    for (const auto& slot : slots_) {
+      if (!slot.valid) continue;
+      if (slot.frame_index == target_frame_seq) return true;
+      if (!lockstep_exact && slot.frame_index <= target_frame_seq) return true;
+    }
+    return false;
   }
 
   bool HasAnyPublished() const {

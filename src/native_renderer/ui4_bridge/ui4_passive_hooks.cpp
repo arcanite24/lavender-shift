@@ -6,6 +6,7 @@
 #include <string>
 
 #include <rex/cvar.h>
+#include <rex/logging/macros.h>
 
 REXCVAR_DEFINE_BOOL(
     lavender_ui4_passive_capture, false, "Diagnostics",
@@ -297,6 +298,31 @@ bool Ui4PassiveBridge::IsCaptureOrElideActive() const noexcept {
 
 bool Ui4PassiveBridge::ShouldElideGuestUi4Draw(bool native_executor_ready) const noexcept {
   return native_executor_ready && IsNativeElideEnabled();
+}
+
+bool Ui4PassiveBridge::ShouldElideXenosUi4Draw() noexcept {
+  if (ShouldElideGuestUi4Draw(native_executor_ready_.load(std::memory_order_acquire))) {
+    xenos_ui4_draws_elided_.fetch_add(1u, std::memory_order_relaxed);
+    return true;
+  }
+  xenos_ui4_draws_submitted_.fetch_add(1u, std::memory_order_relaxed);
+  return false;
+}
+
+std::string Ui4PassiveBridge::FormatUi4ElideLogLine(uint32_t frame_index) const {
+  char buf[128];
+  std::snprintf(buf, sizeof(buf), "Ui4Elide (frame=%u): elided=%llu submitted=%llu", frame_index,
+                static_cast<unsigned long long>(xenos_ui4_draws_elided()),
+                static_cast<unsigned long long>(xenos_ui4_draws_submitted()));
+  return std::string(buf);
+}
+
+void Ui4PassiveBridge::MaybeLogElideStats(uint32_t frame_index) const noexcept {
+  if (IsNativeElideEnabled() && native_executor_ready_.load(std::memory_order_acquire) &&
+      (frame_index % 120u) == 0u) {
+    REXLOG_INFO("Ui4Elide (frame={}): elided={} submitted={}", frame_index,
+                xenos_ui4_draws_elided(), xenos_ui4_draws_submitted());
+  }
 }
 
 std::filesystem::path Ui4PassiveBridge::DumpDirectory() const {

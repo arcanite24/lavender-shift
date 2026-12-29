@@ -93,11 +93,26 @@ class Ui4PassiveBridge {
   bool IsNativeElideEnabled() const noexcept;
   bool IsCaptureOrElideActive() const noexcept;
   bool ShouldElideGuestUi4Draw(bool native_executor_ready) const noexcept;
+  void SetNativeExecutorReady(bool ready) noexcept {
+    native_executor_ready_.store(ready, std::memory_order_release);
+  }
+  bool IsNativeExecutorReady() const noexcept {
+    return native_executor_ready_.load(std::memory_order_acquire);
+  }
+  // Called by elidable Xenos UI4 draw hooks using cached native_executor_ready_.
+  bool ShouldElideXenosUi4Draw() noexcept;
+  // Formats/emits the exact H1 Ui4Elide log line parsed by verify-zero-xenos-lifecycle.py:
+  //   "Ui4Elide (frame=<N>): elided=<E> submitted=<S>"
+  std::string FormatUi4ElideLogLine(uint32_t frame_index) const;
+  void MaybeLogElideStats(uint32_t frame_index) const noexcept;
   std::filesystem::path DumpDirectory() const;
 
   // Test-only override: -1 = follow lavender_ui4_native_elide cvar, 0 = force off, 1 = force on.
   void SetNativeElideOverrideForTest(int mode) noexcept {
     elide_test_override_.store(mode, std::memory_order_release);
+  }
+  void SetNativeElideOverrideForTests(int mode) noexcept {
+    SetNativeElideOverrideForTest(mode);
   }
   void RecordGuestUi4DrawElided() noexcept {
     xenos_ui4_draws_elided_.fetch_add(1u, std::memory_order_relaxed);
@@ -127,6 +142,7 @@ class Ui4PassiveBridge {
   Ui4PassiveBridge();
   Ui4TextureRegistry textures_;
   Ui4CommandRecorder recorder_;
+  std::atomic<bool> native_executor_ready_{false};
   std::atomic<int> elide_test_override_{-1};
   std::atomic<uint64_t> xenos_ui4_draws_elided_{0u};
   std::atomic<uint64_t> xenos_ui4_draws_submitted_{0u};

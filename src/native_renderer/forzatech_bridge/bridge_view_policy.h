@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace lavender_shift::native_renderer::forzatech_bridge {
@@ -20,6 +22,16 @@ inline bool ShouldAllowNativeValid3d(bool has_player, bool load_game_ready, bool
   return narrow_view && world_pass9_recent && !host_ui_open;
 }
 
+// Pure 2D-only UI4 swap routing policy: routes to hud_only_diff_mode=1 (black
+// 2D background behind UI4) ONLY when valid_3d is false under UI4 ownership.
+inline bool ShouldAllow2dUi4Only(bool valid_3d, bool ui4_owns_hud, uint32_t compare_mode,
+                                 bool has_submit_ui4_stream, bool has_ui4_frame) {
+  if (valid_3d) return false;
+  return (ui4_owns_hud && compare_mode == 0u) ||
+         (has_submit_ui4_stream &&
+          (compare_mode == 4u || compare_mode == 5u || ui4_owns_hud) && has_ui4_frame);
+}
+
 // Pure HUD-ownership policy deciding when Native composites the Stage 4 HUD.
 // Keeps CLI --compare=3 3D-only for run-global-parity.py suites 01..04 while
 // enabling Stage 4 Native HUD inside user-initiated F12 dual captures.
@@ -38,6 +50,49 @@ inline bool ShouldDrawNativeHud(uint32_t compare_mode, bool dual_capture_active,
          pure_driving_stage4 && !req_has_hud;
 }
 
+// Pure separate-HUD-overlay policy: never allocate/composite the legacy
+// synthesized Stage 4 HUD overlay (`record_hud_overlay`) over the same frame
+// when the guest-authoritative UI4 stream owns the HUD (ui4_native_elide=true
+// with submit_ui4_stream available), preventing double-drawn tach/minimap
+// under temporal upscalers such as SGSR2.
+inline bool ShouldUseSeparateLegacyHudOverlay(bool compare_is_normal, bool host_ui_open,
+                                              bool draw_native_hud,
+                                              bool has_record_hud_overlay_api,
+                                              bool upscaler_or_fg_active,
+                                              bool ui4_owns_hud) {
+  return compare_is_normal && !host_ui_open && draw_native_hud &&
+         has_record_hud_overlay_api && upscaler_or_fg_active && !ui4_owns_hud;
+}
+
+inline bool ShouldRecordSeparateLegacyHudOverlay(bool separate_hud_overlay,
+                                                 bool ui4_stream_submitted) {
+  return separate_hud_overlay && !ui4_stream_submitted;
+}
+
+// Pure ShiftFrameDesc::hud_only_diff_mode policy:
+//   1 = compare=4/5 HUD-only diff pass
+//   2 = suppress legacy synthesized Stage 4 HUD (either because separate_hud_overlay
+//       owns it, or because guest-authoritative UI4 native elision owns the HUD and
+//       must NEVER fall back to game_hud_core's generic dial).
+//   0 = normal legacy Stage 4 HUD inside record_frame.
+inline uint32_t ResolveHudOnlyDiffMode(bool hud_only_diff, bool separate_hud_overlay,
+                                       bool ui4_owns_hud) {
+  if (hud_only_diff) return 1u;
+  if (separate_hud_overlay || ui4_owns_hud) return 2u;
+  return 0u;
+}
+
+// Pure Zero-Xenos UI4 bypass policy: keeps full Xenos bypass (3D + HUD + 2D)
+// active across all game states when native UI4 elision owns the entire frame,
+// while strictly disabling it for lockstep compare=1..5, F12 dual-capture, and
+// parity-bundle captures.
+inline bool ShouldEnableUi4ZeroXenosBypass(bool renderer_is_native, bool renderer_ready,
+                                           bool ui4_elide_enabled, uint32_t compare_mode,
+                                           bool dual_cap_active, bool parity_force) {
+  return renderer_is_native && renderer_ready && ui4_elide_enabled && compare_mode == 0u &&
+         !dual_cap_active && !parity_force;
+}
+
 // Pure Xenos HUD composite suppression policy: prevents stale/pre-elide Xenos
 // HUD resolve textures from double-drawing over Native ShiftFixedFuncUiExecutor
 // when lavender_ui4_native_elide is active in normal native playback (compare=0),
@@ -45,6 +100,32 @@ inline bool ShouldDrawNativeHud(uint32_t compare_mode, bool dual_capture_active,
 inline bool ShouldSkipXenosHudComposite(bool host_ui_open, uint32_t compare_mode,
                                         bool ui4_native_elide_active) {
   return host_ui_open || (compare_mode == 0u && ui4_native_elide_active);
+}
+
+// Pure loading-screen priming hold policy: hold loading transitions behind the
+// retail loading screen while Native streams the destination world in both normal
+// gameplay (compare=0) and 3D lockstep parity (compare=3), while leaving UI4-only
+// (compare=4/5) and bisect (compare=1/2) runs unchanged.
+inline bool ShouldHoldLoadingScreenForPriming(bool renderer_is_native, uint32_t compare_mode,
+                                              bool save_decrypted) {
+  if (!renderer_is_native || !save_decrypted) return false;
+  return compare_mode == 0u || compare_mode == 3u;
+}
+
+// Pure cockpit steering-wheel angle policy (radians, +/-90 deg):
+// Authoritative dynamics.controls.steer ([-1, +1]) provides full lock-to-lock
+// cockpit wheel motion even at highway speed, falling back to front_steer_rad * 2.4f
+// only if steer_in is non-finite.
+inline float ResolveCockpitSteerWheelRad(float steer_in, bool has_front_steer,
+                                         float front_steer_rad) {
+  constexpr float kHalfPi = 1.5707963f;
+  if (std::isfinite(steer_in)) {
+    return std::clamp(steer_in, -1.0f, 1.0f) * kHalfPi;
+  }
+  if (has_front_steer && std::isfinite(front_steer_rad)) {
+    return std::clamp(front_steer_rad * 2.4f, -kHalfPi, kHalfPi);
+  }
+  return 0.0f;
 }
 
 // Pure FMV-ownership termination policy preventing fullscreen splash/intro FMVs

@@ -1,5 +1,7 @@
 #include "native_renderer/ui4_bridge/ui4_command_recorder.h"
 
+#include "diagnostics/cpu_profiler.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -248,6 +250,7 @@ void Ui4CommandRecorder::SetRtInfo(uint32_t rt_mode, uint32_t rt_sub) {
 
 void Ui4CommandRecorder::BeginRender(bool is_cmd, uint32_t rt_mode, uint32_t clear_argb,
                                      uint32_t rt_sub) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   RecordedUi4Command cmd{};
   cmd.opcode = SHIFT_UI4_CMD_BEGIN_PASS;
@@ -318,6 +321,7 @@ bool Ui4CommandRecorder::PromoteActivePassToOffscreenRtt(bool is_cmd, uint64_t r
 }
 
 void Ui4CommandRecorder::EndRender(bool is_cmd) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   RecordedUi4Command cmd{};
   cmd.opcode = SHIFT_UI4_CMD_END_PASS;
@@ -435,6 +439,7 @@ void Ui4CommandRecorder::EndCommandGroup(uint32_t slot_index) {
 }
 
 void Ui4CommandRecorder::PlayCommandGroup(uint32_t slot_index) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   const uint32_t idx = (slot_index != UINT32_MAX)
                            ? (slot_index % SHIFT_UI4_CMD_GROUP_RING_SIZE)
@@ -739,6 +744,7 @@ void Ui4CommandRecorder::DrawIndexedPrimitive(bool is_cmd, uint32_t prim_type, u
                                               size_t vb_size, uint32_t index_count,
                                               const uint8_t* ib_bytes, size_t ib_size,
                                               bool index32) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   EmitFfMeshLocked(is_cmd, true, prim_type, base_vtx, start_idx, prim_count, vertex_count,
                    vb_bytes, vb_size, index_count, ib_bytes, ib_size, index32, false, 0u, 0u);
@@ -747,6 +753,7 @@ void Ui4CommandRecorder::DrawIndexedPrimitive(bool is_cmd, uint32_t prim_type, u
 void Ui4CommandRecorder::DrawPrimitive(bool is_cmd, uint32_t prim_type, uint32_t start_vtx,
                                        uint32_t prim_count, uint32_t vertex_count,
                                        const uint8_t* vb_bytes, size_t vb_size) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   EmitFfMeshLocked(is_cmd, false, prim_type, start_vtx, 0u, prim_count, vertex_count, vb_bytes,
                    vb_size, 0u, nullptr, 0u, false, false, 0u, 0u);
@@ -756,6 +763,7 @@ void Ui4CommandRecorder::DrawMesh(bool is_cmd, uint64_t mesh_id, uint32_t subset
                                   uint32_t vertex_count, const uint8_t* vb_bytes, size_t vb_size,
                                   uint32_t index_count, const uint8_t* ib_bytes, size_t ib_size,
                                   bool index32) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   const uint32_t prim_count = (index_count >= 3u) ? (index_count / 3u) : (vertex_count / 3u);
   const bool indexed = (index_count > 0u && ib_bytes != nullptr && ib_size > 0u);
@@ -765,6 +773,7 @@ void Ui4CommandRecorder::DrawMesh(bool is_cmd, uint64_t mesh_id, uint32_t subset
 }
 
 void Ui4CommandRecorder::DrawText(bool is_cmd, const RecordedTextDraw& info) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   const auto& b = Bank(is_cmd);
   RecordedUi4Command cmd{};
@@ -781,6 +790,7 @@ void Ui4CommandRecorder::DrawText(bool is_cmd, const RecordedTextDraw& info) {
 
 void Ui4CommandRecorder::DrawTextComplete(bool is_cmd, uint32_t predication, const float world[16],
                                           const RecordedTextDraw& info) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   auto& b = Bank(is_cmd);
   std::memcpy(b.world, world, sizeof(float) * 16);
@@ -809,6 +819,7 @@ void Ui4CommandRecorder::OverlayRecordEnd(uint64_t cmdbuf_id) {
 }
 
 void Ui4CommandRecorder::OverlayPlayCommandBuffer(uint64_t cmdbuf_id) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = overlay_cmdbufs_.find(cmdbuf_id);
   if (it == overlay_cmdbufs_.end()) return;
@@ -819,6 +830,7 @@ void Ui4CommandRecorder::OverlayPlayCommandBuffer(uint64_t cmdbuf_id) {
 }
 
 void Ui4CommandRecorder::OverlayDraw(const RecordedOverlayDraw& draw) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   RecordedUi4Command cmd{};
   cmd.opcode = SHIFT_UI4_CMD_DRAW_OVERLAY;
@@ -883,6 +895,7 @@ void Ui4CommandRecorder::RecordOffscreenRtt(uint32_t track_or_kind, const std::s
 }
 
 ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t projection_mode) {
+  diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
   packed_binary_.clear();
   uint32_t emitted_count = 0u;

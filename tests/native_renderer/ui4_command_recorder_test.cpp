@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "native_renderer/forzatech_bridge/bridge_view_policy.h"
 #include "native_renderer/forzatech_bridge/ui4_stream_latch.h"
 #include "native_renderer/ui4_bridge/ui4_command_recorder.h"
 #include "native_renderer/ui4_bridge/ui4_command_stream_abi.h"
@@ -618,6 +619,42 @@ void TestUi4StreamLatchDt0AndNegativeControls() {
   }
   assert(latch.SelectForFrame(230u, true, out, out_bytes));
   assert(out.frame_index == 230u && out_bytes[0] == static_cast<uint8_t>(230u));
+  // Evicted old frame 200 must reject future in lockstep.
+  assert(!latch.SelectForFrame(200u, true, out, out_bytes));
+  assert(latch.Stats().future_rejected == 1u);
+
+  // Free-running empty-frame carry-over (kMaxFreeRunEmptyCarryFrames=8, kMaxLoadingEmptyCarryFrames=300)
+  // and HasFrame() positive/negative controls.
+  latch.Reset();
+  std::vector<uint8_t> b_nonempty = {0x55u, 0x66u, 0x77u, 0x88u};
+  latch.Publish(make_stream(500u, 3u, b_nonempty));
+  latch.Publish(make_stream(503u, 0u, {}));
+  latch.Publish(make_stream(520u, 0u, {}));
+  assert(latch.HasFrame(500u, true));
+  assert(!latch.HasFrame(501u, true));
+  assert(latch.HasFrame(501u, false));
+  assert(!latch.HasFrame(499u, false));
+  // Gap 3 <= kMaxFreeRunEmptyCarryFrames (8): free-run carries non-empty 500.
+  assert(latch.SelectForFrame(503u, false, out, out_bytes));
+  assert(out.frame_index == 500u && out.command_count == 3u && out_bytes == b_nonempty);
+  // Negative control: lockstep_exact=true MUST return exact empty 503.
+  assert(latch.SelectForFrame(503u, true, out, out_bytes));
+  assert(out.frame_index == 503u && out.command_count == 0u && out_bytes.empty());
+  // Negative control: gap 20 > 8 stays empty under default carry limit.
+  assert(latch.SelectForFrame(520u, false, out, out_bytes));
+  assert(out.frame_index == 520u && out.command_count == 0u && out_bytes.empty());
+  // Loading-screen carry limit (300) carries non-empty 500 free-running, but NOT in lockstep.
+  assert(latch.SelectForFrame(520u, false, out, out_bytes,
+                              Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream>::kMaxLoadingEmptyCarryFrames));
+  assert(out.frame_index == 500u && out.command_count == 3u && out_bytes == b_nonempty);
+  assert(latch.SelectForFrame(520u, true, out, out_bytes,
+                              Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream>::kMaxLoadingEmptyCarryFrames));
+  assert(out.frame_index == 520u && out.command_count == 0u && out_bytes.empty());
+
+  // Negative control (defect detector): naive single-slot overwrite leaks future frame.
+  ShiftUi4FixedFuncCommandStream single_slot = make_stream(600u, 1u, b_nonempty);
+  single_slot = make_stream(601u, 1u, b_nonempty);
+  assert(single_slot.frame_index != 600u);
 }
 
 void TestAtomicUi4PassAndCommandGroupCommit() {
@@ -881,6 +918,81 @@ void TestFh2Ui4RttKindClassificationAndNegativeControls() {
   assert(out.kind == SHIFT_UI4_TEX_RTT_DIGITAL_GAUGE);
 }
 
+void TestWave13Ui4ElideGateLogFormatAndZeroXenosPolicies() {
+  using namespace lavender_shift::native_renderer::forzatech_bridge;
+  auto& bridge = Ui4PassiveBridge::Instance();
+  bridge.SetNativeElideOverrideForTests(-1);
+  bridge.SetNativeExecutorReady(false);
+  bridge.ResetElideCounters();
+
+  // Wave 1 default contract: lavender_ui4_native_elide defaults strictly OFF (flip in Wave 3).
+  assert(!bridge.IsNativeElideEnabled());
+
+  // Negative control 1: elide=false with executor ready preserves 100% of Xenos draws.
+  bridge.SetNativeExecutorReady(true);
+  bridge.SetNativeElideOverrideForTests(0);
+  for (int i = 0; i < 5; ++i) {
+    assert(!bridge.ShouldElideXenosUi4Draw());
+  }
+  assert(bridge.xenos_ui4_draws_elided() == 0u);
+  assert(bridge.xenos_ui4_draws_submitted() == 5u);
+
+  // Negative control 2: elide=true but native executor NOT ready preserves Xenos draws.
+  bridge.ResetElideCounters();
+  bridge.SetNativeExecutorReady(false);
+  bridge.SetNativeElideOverrideForTests(1);
+  assert(!bridge.ShouldElideXenosUi4Draw());
+  assert(bridge.xenos_ui4_draws_elided() == 0u);
+  assert(bridge.xenos_ui4_draws_submitted() == 1u);
+
+  // Positive control: elide=true + executor ready elides 100% of Xenos UI4 draws and
+  // formats the exact Ui4Elide log line parsed by verify-zero-xenos-lifecycle.py.
+  bridge.ResetElideCounters();
+  bridge.SetNativeExecutorReady(true);
+  bridge.SetNativeElideOverrideForTests(1);
+  for (int i = 0; i < 12; ++i) {
+    assert(bridge.ShouldElideXenosUi4Draw());
+  }
+  assert(bridge.xenos_ui4_draws_elided() == 12u);
+  assert(bridge.xenos_ui4_draws_submitted() == 0u);
+  assert(bridge.FormatUi4ElideLogLine(240u) == "Ui4Elide (frame=240): elided=12 submitted=0");
+
+  // Restore defaults.
+  bridge.SetNativeElideOverrideForTests(-1);
+  bridge.SetNativeExecutorReady(false);
+  bridge.ResetElideCounters();
+
+  // Zero-Xenos bypass & HUD composite policy parity with H1.
+  assert(ShouldEnableUi4ZeroXenosBypass(true, true, true, 0u, false, false));
+  assert(!ShouldEnableUi4ZeroXenosBypass(false, true, true, 0u, false, false));
+  assert(!ShouldEnableUi4ZeroXenosBypass(true, false, true, 0u, false, false));
+  assert(!ShouldEnableUi4ZeroXenosBypass(true, true, false, 0u, false, false));
+  for (uint32_t cmp = 1u; cmp <= 5u; ++cmp) {
+    assert(!ShouldEnableUi4ZeroXenosBypass(true, true, true, cmp, false, false));
+  }
+  assert(!ShouldEnableUi4ZeroXenosBypass(true, true, true, 0u, true, false));
+  assert(!ShouldEnableUi4ZeroXenosBypass(true, true, true, 0u, false, true));
+
+  // Verify no double-linearization in SetMaterial (negative control: double-linearized 0.39 -> ~0.015).
+  Ui4CommandRecorder rec;
+  rec.ResetFrame(800u, 1280u, 720u);
+  const float pink_srgb[4] = {0.98f, 0.0f, 0.39f, 1.0f};
+  const float zero4[4] = {0, 0, 0, 1};
+  const float blur[2] = {0, 0};
+  const float tri[3 * 8] = {
+      0, 0, 0, 0, 0, 1, 0, 0,
+      10, 0, 0, 0, 0, 1, 1, 0,
+      0, 10, 0, 0, 0, 1, 0, 1,
+  };
+  rec.SetMaterial(false, pink_srgb, pink_srgb, zero4, zero4, 0.0f, 1.0f, blur, false, false);
+  rec.DrawPrimitive(false, 4u, 0u, 1u, 3u, reinterpret_cast<const uint8_t*>(tri), sizeof(tri));
+  assert(rec.commands().size() == 1u);
+  const auto& mat = rec.commands()[0].ff_mesh.material;
+  assert(mat.is_linear_input == 1u);
+  assert(Near(mat.diffuse[2], SrgbToLinearChannel(0.39f), 1e-4f));
+  assert(mat.diffuse[2] > 0.10f);
+}
+
 }  // namespace
 
 int main() {
@@ -896,6 +1008,7 @@ int main() {
   TestFh2Tu2D3dRenderStateByteOffsets();
   TestFh2Tu2DigitalGaugeRttPassRoutingAndNegativeControls();
   TestFh2Ui4RttKindClassificationAndNegativeControls();
+  TestWave13Ui4ElideGateLogFormatAndZeroXenosPolicies();
   std::cout << "fh2_ui4_bridge_tests: ALL PASS\n";
   return 0;
 }

@@ -47,6 +47,7 @@
 
 #include "audio_mix.h"
 #include "diagnostics.h"
+#include "diagnostics/cpu_profiler.h"
 #include "native_audio/fh2_audio_l7.h"
 #include "guest_native/guest_native.h"
 
@@ -55,7 +56,7 @@ extern "C" REX_FUNC(__imp__sub_82D34798);
 extern "C" REX_FUNC(__imp__sub_82D5B560);
 extern "C" REX_FUNC(__imp__sub_82D5BD68);
 
-REXCVAR_DEFINE_UINT32(lavender_audio_update_interval, 2, "Lavender Shift",
+REXCVAR_DEFINE_UINT32(lavender_audio_update_interval, 4, "Lavender Shift",
                       "Run the game's per-frame audio updates (car audio models, the audio "
                       "engine update and two others) on up to one frame in N, carrying the "
                       "skipped frames' time, and only as far as they stay at 30 Hz or more "
@@ -242,7 +243,10 @@ Entry* Find(uint32_t command, uint32_t object, bool insert) {
   e = Entry{};
   e.object = object;
   e.command = command;
-  e.skipped = ~0u;  // the first call runs
+  // Stagger initial phases across commands so car_models (0), slot52 (2), and
+  // slot64 (3) never collide on the same CAudioThread tick as engine (1).
+  static constexpr uint32_t kInitialPhase[4] = {3u, ~0u, 7u, 11u};
+  e.skipped = (command < 4u) ? kInitialPhase[command] : ~0u;
   return &e;
 }
 
@@ -461,7 +465,19 @@ size_t TimedWritten(const PPCContext& ctx, uint8_t* /*base*/, GuestRange* ranges
   return 1;
 }
 
-#define LAVENDER_AUDIO_REPLACEMENT(var, index, label, address, size, hash, written_fn)   Replacement var = {                                                                    .name = label,                                                                     .guest_address = address,                                                          .guest_code_size = size,                                                           .guest_code_fnv1a = hash,                                                          .returns = kReturnNone,                                                            .enabled = Enabled,                                                                .native = Gate<index>,                                                             .written = written_fn,                                                         };
+#define LAVENDER_AUDIO_REPLACEMENT(var, index, label, address, size, hash, written_fn)       \
+  Replacement var = {                                                                        \
+      .name = label,                                                                         \
+      .guest_address = address,                                                              \
+      .guest_code_size = size,                                                               \
+      .guest_code_fnv1a = hash,                                                              \
+      .returns = kReturnNone,                                                                \
+      .enabled = Enabled,                                                                    \
+      .native = Gate<index>,                                                                 \
+      .written = written_fn,                                                                 \
+      .verify = nullptr,                                                                     \
+      .cpu_prof_stage = static_cast<uint8_t>(diagnostics::CpuStage::kAudioUpdate) + 1u,      \
+  };
 
 LAVENDER_AUDIO_REPLACEMENT(car_models_replacement, 0, "audio.update_rate.car_models",
                            0x82D404E8u, 96, 0x75A3AB1F079A3D79ull, TimedWritten)
