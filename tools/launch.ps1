@@ -58,8 +58,22 @@ function Backup-LavenderPreLaunchProfile {
     } else {
         $RootPath
     }
-    $profileFiles = @(Get-ChildItem -LiteralPath $searchRoot -Filter 'ForzaProfile' -File -Recurse -ErrorAction SilentlyContinue |
-        Where-Object { $_.Directory.Name -eq 'ForzaProfile' -and $_.FullName -notmatch '[/\\]backups[/\\]' })
+    $skipDirs = @('backups', 'cache', 'config', 'crashes', 'logs', 'photos', 'reports', 'sessions', 'shaders')
+    $profileFiles = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+    foreach ($xuidDir in @(Get-ChildItem -LiteralPath $searchRoot -Directory -ErrorAction SilentlyContinue)) {
+        if ($skipDirs -contains $xuidDir.Name.ToLowerInvariant()) { continue }
+        $direct = Join-Path $xuidDir.FullName '4D530AA4\00000001\ForzaProfile\ForzaProfile'
+        if (Test-Path -LiteralPath $direct -PathType Leaf) {
+            $profileFiles.Add([System.IO.FileInfo]$direct)
+            continue
+        }
+        foreach ($titleDir in @(Get-ChildItem -LiteralPath $xuidDir.FullName -Directory -ErrorAction SilentlyContinue)) {
+            $cand = Join-Path $titleDir.FullName '00000001\ForzaProfile\ForzaProfile'
+            if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                $profileFiles.Add([System.IO.FileInfo]$cand)
+            }
+        }
+    }
     if ($profileFiles.Count -eq 0) { return $null }
     $backupsDir = Join-Path $RootPath 'backups'
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
@@ -145,10 +159,40 @@ if (-not ($RenderTestScript -or $CrashSelfTest -or $SkipProfileBackup)) {
     $profileBackup = Backup-LavenderPreLaunchProfile -RootPath $resolvedStateRoot
 }
 
+function Test-LavenderNeedsXenosAotPrep {
+    param(
+        [Parameter(Mandatory)] [string]$StateRoot,
+        [AllowEmptyCollection()] [string[]]$ArgsList = @()
+    )
+    $renderer = 'native'
+    $compare = 0
+    $forceAot = $false
+    $cfgPath = Join-Path $StateRoot 'config\lavender_shift.toml'
+    if (Test-Path -LiteralPath $cfgPath -PathType Leaf) {
+        $cfgText = Get-Content -Raw -LiteralPath $cfgPath -ErrorAction SilentlyContinue
+        if ($cfgText -match '(?m)^\s*lavender_native_renderer\s*=\s*"([^"]+)"') { $renderer = $Matches[1].ToLowerInvariant() }
+        if ($cfgText -match '(?m)^\s*lavender_native_renderer_compare\s*=\s*(\d+)') { $compare = [int]$Matches[1] }
+        if ($cfgText -match '(?m)^\s*lavender_precompile_aot_shaders\s*=\s*true') { $forceAot = $true }
+    }
+    foreach ($a in $ArgsList) {
+        if ($a -match '^--lavender_native_renderer=(.+)$') { $renderer = $Matches[1].Trim('"').ToLowerInvariant() }
+        elseif ($a -match '^--lavender_native_renderer_compare=(\d+)$') { $compare = [int]$Matches[1] }
+        elseif ($a -match '^--lavender_precompile_aot_shaders=(true|1)$') { $forceAot = $true }
+        elseif ($a -match '^--vulkan_aot_pipelines=(true|1)$') { $forceAot = $true }
+    }
+    return $forceAot -or ($renderer -eq 'xenos') -or ($compare -ne 0)
+}
+
+$launchArgProbe = @($GameArguments)
+if ($GameArgumentsJson) {
+    $launchArgProbe += @(ConvertFrom-Json -InputObject $GameArgumentsJson | ForEach-Object { [string]$_ })
+}
 if (-not ($RenderTestScript -or $ShaderCaptureDir -or $DiscShaderCorpusDir -or $CrashSelfTest -or $SkipShaderPreparation)) {
-    $prepScript = Join-Path $PSScriptRoot 'prepare_shaders.ps1'
-    if (Test-Path -LiteralPath $prepScript -PathType Leaf) {
-        & $prepScript -UserRoot $resolvedStateRoot
+    if (Test-LavenderNeedsXenosAotPrep -StateRoot $resolvedStateRoot -ArgsList $launchArgProbe) {
+        $prepScript = Join-Path $PSScriptRoot 'prepare_shaders.ps1'
+        if (Test-Path -LiteralPath $prepScript -PathType Leaf) {
+            & $prepScript -UserRoot $resolvedStateRoot
+        }
     }
 }
 

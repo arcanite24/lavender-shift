@@ -1053,8 +1053,20 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
   std::vector<RecordedUi4Command> map_prefix;
   {
     std::lock_guard<std::mutex> mlock(map_mutex_);
+    bool active_has_custom_map = false;
+    for (const auto& ac : *active_cmds) {
+      if (ac.opcode == SHIFT_UI4_CMD_CUSTOM_MAP) {
+        active_has_custom_map = true;
+        break;
+      }
+    }
+    const bool stale_rtt_map =
+        !map_rtt_updated_this_frame_ && !map_committed_rtt_pass_.empty() && active_has_custom_map;
+    if (stale_rtt_map) {
+      map_committed_rtt_pass_.clear();
+    }
     const bool rtt_alive =
-        !map_committed_rtt_pass_.empty() &&
+        !stale_rtt_map && !map_committed_rtt_pass_.empty() &&
         (map_rtt_updated_this_frame_ || ActiveCommandsReferenceMapRt(*active_cmds));
     const bool inline_alive =
         !map_committed_inline_pass_.empty() &&
@@ -1488,8 +1500,17 @@ std::string Ui4CommandRecorder::ExportFrameJson() const {
   std::vector<RecordedUi4Command> map_prefix;
   {
     std::lock_guard<std::mutex> mlock(map_mutex_);
+    bool active_has_custom_map = false;
+    for (const auto& ac : *active_cmds) {
+      if (ac.opcode == SHIFT_UI4_CMD_CUSTOM_MAP) {
+        active_has_custom_map = true;
+        break;
+      }
+    }
+    const bool stale_rtt_map =
+        !map_rtt_updated_this_frame_ && !map_committed_rtt_pass_.empty() && active_has_custom_map;
     const bool rtt_alive =
-        !map_committed_rtt_pass_.empty() &&
+        !stale_rtt_map && !map_committed_rtt_pass_.empty() &&
         (map_rtt_updated_this_frame_ || ActiveCommandsReferenceMapRt(*active_cmds));
     const bool inline_alive =
         !map_committed_inline_pass_.empty() &&

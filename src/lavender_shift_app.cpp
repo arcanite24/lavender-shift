@@ -517,12 +517,6 @@ void LavenderShiftApp::OnPreSetup(rex::RuntimeConfig& config) {
       rex::cvar::SetFlagByName(name, value);
     }
   }
-#if defined(__ANDROID__)
-  // Native ForzaTech benefits from Adreno GMEM tile memory; ShiftGlue's legacy
-  // Xenos-oriented default (TU_DEBUG=sysmem) disabled tiling and tripled scene
-  // GPU time on Adreno 740 (~20 ms -> ~7 ms, eliminating VK_SUBOPTIMAL_KHR
-  // stalls). Keep TU_DEBUG=sysmem available for explicit xenos mode or user
-  // TOML/CLI overrides.
   const auto cfg_text =
       host_config_ ? lavender_shift::config::ReadFile(host_config_->path()) : std::nullopt;
   auto user_set = [&](const char* key) {
@@ -536,22 +530,46 @@ void LavenderShiftApp::OnPreSetup(rex::RuntimeConfig& config) {
         lavender_shift::config::GetValue(*cfg_text, "lavender_native_renderer")
             .value_or(effective_renderer);
   }
+  std::string effective_compare = rex::cvar::GetFlagByName("lavender_native_renderer_compare");
+  if (rex::cvar::GetFlagSource("lavender_native_renderer_compare") == rex::cvar::Source::kDefault &&
+      cfg_text) {
+    effective_compare =
+        lavender_shift::config::GetValue(*cfg_text, "lavender_native_renderer_compare")
+            .value_or(effective_compare);
+  }
+  std::string effective_parity_dir = rex::cvar::GetFlagByName("lavender_parity_bundle_dir");
+  if (rex::cvar::GetFlagSource("lavender_parity_bundle_dir") == rex::cvar::Source::kDefault &&
+      cfg_text) {
+    effective_parity_dir =
+        lavender_shift::config::GetValue(*cfg_text, "lavender_parity_bundle_dir")
+            .value_or(effective_parity_dir);
+  }
+  const bool native_zero_xenos =
+      config.gpu_plugin == "fh1" && effective_renderer != "xenos" &&
+      (effective_compare.empty() || effective_compare == "0") && effective_parity_dir.empty();
+  if (native_zero_xenos) {
+    // Native Zero-Xenos runs with 0 Xenos draws; skip Xenos's 256 MB upfront texture prealloc
+    // and background Xenos AOT pipeline prewarming on all platforms unless explicitly requested.
+    if (!user_set("vulkan_texture_memory_prealloc_mb")) {
+      rex::cvar::SetFlagByName("vulkan_texture_memory_prealloc_mb", "0");
+      REXLOG_INFO(
+          "Native ForzaTech Zero-Xenos: vulkan_texture_memory_prealloc_mb=0 (Xenos prealloc disabled)");
+    }
+    if (!REXCVAR_GET(lavender_precompile_aot_shaders) && !user_set("vulkan_aot_pipelines")) {
+      rex::cvar::SetFlagByName("vulkan_aot_pipelines", "false");
+      REXLOG_INFO("Native ForzaTech Zero-Xenos: vulkan_aot_pipelines=false (Xenos AOT disabled)");
+    }
+  }
+#if defined(__ANDROID__)
+  // Native ForzaTech benefits from Adreno GMEM tile memory; ShiftGlue's legacy
+  // Xenos-oriented default (TU_DEBUG=sysmem) disabled tiling and tripled scene
+  // GPU time on Adreno 740 (~20 ms -> ~7 ms, eliminating VK_SUBOPTIMAL_KHR
+  // stalls). Keep TU_DEBUG=sysmem available for explicit xenos mode or user
+  // TOML/CLI overrides.
   if (config.gpu_plugin == "fh1" && effective_renderer != "xenos") {
     if (!user_set("android_gpu_driver_sysmem")) {
       rex::cvar::SetFlagByName("android_gpu_driver_sysmem", "false");
       REXLOG_INFO("Native ForzaTech Android: android_gpu_driver_sysmem=false (GMEM tiling enabled)");
-    }
-    // Native ForzaTech runs with 0 Xenos draws; skip Xenos's 256 MB upfront texture prealloc
-    // on unified-RAM Android devices unless explicitly configured by the player.
-    if (!user_set("vulkan_texture_memory_prealloc_mb")) {
-      rex::cvar::SetFlagByName("vulkan_texture_memory_prealloc_mb", "0");
-      REXLOG_INFO(
-          "Native ForzaTech Android: vulkan_texture_memory_prealloc_mb=0 (Xenos prealloc disabled)");
-    }
-    // Skip compiling unused Xenos AOT pipelines on background CPU cores unless explicitly requested.
-    if (!REXCVAR_GET(lavender_precompile_aot_shaders) && !user_set("vulkan_aot_pipelines")) {
-      rex::cvar::SetFlagByName("vulkan_aot_pipelines", "false");
-      REXLOG_INFO("Native ForzaTech Android: vulkan_aot_pipelines=false (Xenos AOT disabled)");
     }
     // Pin max GPU turbo clocks on air-/fan-cooled handhelds, while letting KGSL DVFS scale
     // clocks naturally on passively cooled phones.

@@ -336,26 +336,41 @@ inline bool ValidateFh2SkidmarkRingHeader(uint32_t vb_ptr, uint32_t ib_ptr, uint
 }
 
 // Decode one guest TU2 CSkidMarks quad (4 big-endian 28-byte vertices: pos[3], u, v, tc_z, argb).
-// Rejects out-of-range vertex indices or non-finite coordinates loudly.
+// Uses single-read IEEE-754 exponent bit-mask checks (zero per-vertex std::isfinite calls) and
+// optionally returns vertex-0 (x_bits ^ z_bits) for fast float-bit XOR ring hashing.
 inline bool DecodeFh2SkidQuad(const uint8_t* vb_host, const uint16_t vi[4],
-                              ShiftSkidQuadState& out) {
-  out = {};
+                              ShiftSkidQuadState& out, uint32_t* out_pos0_xor_bits = nullptr) {
   if (!vb_host) return false;
+  if (vi[0] >= Fh2VfxL5Layout::kSkidMaxVbVerts || vi[1] >= Fh2VfxL5Layout::kSkidMaxVbVerts ||
+      vi[2] >= Fh2VfxL5Layout::kSkidMaxVbVerts || vi[3] >= Fh2VfxL5Layout::kSkidMaxVbVerts) {
+    return false;
+  }
+  uint32_t px0_bits = 0u;
+  uint32_t pz0_bits = 0u;
   for (int k = 0; k < 4; ++k) {
-    if (vi[k] >= Fh2VfxL5Layout::kSkidMaxVbVerts) return false;
     const uint8_t* vp = vb_host + size_t(vi[k]) * Fh2VfxL5Layout::kSkidVbStride;
-    out.v[k].pos[0] = Fh2ReadBeF32(vp + 0u);
-    out.v[k].pos[1] = Fh2ReadBeF32(vp + 4u);
-    out.v[k].pos[2] = Fh2ReadBeF32(vp + 8u);
-    out.v[k].u = Fh2ReadBeF32(vp + 12u);
-    out.v[k].v = Fh2ReadBeF32(vp + 16u);
-    out.v[k].argb = Fh2ReadBeU32(vp + 24u);
-    if (!std::isfinite(out.v[k].pos[0]) || !std::isfinite(out.v[k].pos[1]) ||
-        !std::isfinite(out.v[k].pos[2]) || !std::isfinite(out.v[k].u) ||
-        !std::isfinite(out.v[k].v)) {
+    const uint32_t bx = Fh2ReadBeU32(vp + 0u);
+    const uint32_t by = Fh2ReadBeU32(vp + 4u);
+    const uint32_t bz = Fh2ReadBeU32(vp + 8u);
+    const uint32_t bu = Fh2ReadBeU32(vp + 12u);
+    const uint32_t bv = Fh2ReadBeU32(vp + 16u);
+    if (((bx & 0x7F800000u) == 0x7F800000u) || ((by & 0x7F800000u) == 0x7F800000u) ||
+        ((bz & 0x7F800000u) == 0x7F800000u) || ((bu & 0x7F800000u) == 0x7F800000u) ||
+        ((bv & 0x7F800000u) == 0x7F800000u)) {
       return false;
     }
+    std::memcpy(&out.v[k].pos[0], &bx, 4u);
+    std::memcpy(&out.v[k].pos[1], &by, 4u);
+    std::memcpy(&out.v[k].pos[2], &bz, 4u);
+    std::memcpy(&out.v[k].u, &bu, 4u);
+    std::memcpy(&out.v[k].v, &bv, 4u);
+    out.v[k].argb = Fh2ReadBeU32(vp + 24u);
+    if (k == 0) {
+      px0_bits = bx;
+      pz0_bits = bz;
+    }
   }
+  if (out_pos0_xor_bits) *out_pos0_xor_bits = px0_bits ^ pz0_bits;
   return true;
 }
 
