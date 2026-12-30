@@ -22,6 +22,7 @@
 #include "graphics_hooks.h"
 #include "guest_memory.h"
 #include "guest_native/render_profile.h"
+#include "mod/mod_host.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "native_renderer/ui4_bridge/ui4_passive_hooks.h"
 #include "render_settings.h"
@@ -150,10 +151,12 @@ void LavenderObserveGraphicsFrame() {
   lavender_shift::guest_native::NoteTitleSwap();
   const uint64_t source_frame =
       uint64_t(rex::perf::GetTotalCounter(rex::perf::CounterId::kSourceFrameCount));
-  lavender_shift::native_renderer::forzatech_bridge::ObserveVdSwap(source_frame);
   auto& ui4 = lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+  ui4.SetNativeExecutorReady(
+      lavender_shift::native_renderer::forzatech_bridge::IsNativeUi4ExecutorReady());
   if (ui4.IsCaptureOrElideActive()) {
-    const auto stream = ui4.recorder().BuildCommandStream(0u);
+    auto stream = ui4.recorder().BuildCommandStream(0u);
+    stream.frame_index = source_frame;
     // Always publish (including empty frames) so Ui4StreamLatchRing latches N cleanly
     // and never resurrects N-1 or leaks N+1 into lockstep compare=4/5 frames.
     lavender_shift::native_renderer::forzatech_bridge::SubmitUi4CommandStream(&stream);
@@ -162,11 +165,12 @@ void LavenderObserveGraphicsFrame() {
     }
     if ((source_frame % 120u) == 0u) {
       REXLOG_INFO("UI4 passive/elide stats frame={}: cmds={} elide={} elided={} submitted={}",
-                  source_frame, stream.command_count, ui4.IsNativeElideEnabled() ? 1 : 0,
+                  source_frame, stream.command_count, ui4.IsNativeElideActive() ? 1 : 0,
                   ui4.xenos_ui4_draws_elided(), ui4.xenos_ui4_draws_submitted());
     }
     ui4.recorder().ResetFrame(static_cast<uint32_t>(source_frame + 1u));
   }
+  lavender_shift::native_renderer::forzatech_bridge::ObserveVdSwap(source_frame);
 }
 
 // Guest save decrypted site (TU v2 0x82DEE0D4: r24 = size, [r30] = buffer).
@@ -182,6 +186,13 @@ void LavenderObserveSaveDecrypted(PPCRegister& r24, PPCRegister& r30) {
     lavender_shift::dlc::InvalidateTreasureMap();
     lavender_shift::dlc::InvalidateTokenUnlocks();
     lavender_shift::achievements::ObserveProfile(body, size);
+    if (lavender_shift::mod::HasSubscribers(LAVENDER_HOOK_SAVE_AFTER_DECRYPT)) {
+      LavenderHookEvent ev{};
+      ev.hook = LAVENDER_HOOK_SAVE_AFTER_DECRYPT;
+      ev.args[0] = addr;
+      ev.args[1] = size;
+      lavender_shift::mod::Dispatch(ev);
+    }
   }
   lavender_shift::native_renderer::forzatech_bridge::NotifySaveDecrypted();
 }

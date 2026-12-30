@@ -1,0 +1,14 @@
+# Clean-room patches.toml example (see src/mods/data_patches.h).
+# Each [[patch]] edits an attribute on an XML file from the game drive or an
+# earlier mod's overlay without copying or redistributing the retail file.
+#
+# Supported operations:
+#   value = "..."   set attribute literally
+#   scale = 1.5     multiply numeric attribute, preserving decimal precision
+#   add   = 10      add to numeric attribute, preserving decimal precision
+
+[[patch]]
+file = "media/tracks/Anthem/TrackSettings.xml"
+element = "TrackSettings/ShadowEnds"
+attribute = "InGameShadowEnd"
+scale = 1.0

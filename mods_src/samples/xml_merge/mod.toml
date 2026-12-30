@@ -1,0 +1,13 @@
+# An XML merge (patches.toml) mod template.
+# Lavender Shift's data_patches loader applies patches.toml edits directly to
+# the XML files the game would read without redistributing any retail XML.
+name = "xml_merge"
+version = "1.0.0"
+title = "XML merge (sample)"
+description = "A clean-room patches.toml template demonstrating non-destructive XML attribute edits."
+abi = 1
+game_version = "A9DEA6F1D1200AF8"
+shares_save = true
+requires = []
+load_after = []
+conflicts = []

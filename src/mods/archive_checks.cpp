@@ -16,6 +16,7 @@
 
 #include "diagnostics.h"
 #include "guest_memory.h"
+#include "mod/overlay_device.h"
 #include "mods/overlay_device.h"
 
 namespace {
@@ -54,7 +55,10 @@ void LogOnce(const char* event, const std::string& path,
 void LavenderAcceptModdedBlock(PPCRegister& r3, PPCRegister& r24) {
   if (r3.u32 & 0xFFu) return;
   const std::string path = ReadAscii(LoadU32(r24.u32 + 32u), 260u);
-  if (path.empty() || !lavender_shift::mods::IsOverriddenGamePath(path)) return;
+  if (path.empty() || (!lavender_shift::mods::IsOverriddenGamePath(path) &&
+                       !lavender_shift::mod::IsOverriddenGamePath(path))) {
+    return;
+  }
   r3.u64 = 1;
   LogOnce("mod.file.hash_accepted", path);
 }
@@ -67,7 +71,10 @@ void LavenderAcceptModdedLastBlock(PPCRegister& r3, PPCRegister& r24) {
 void LavenderAcceptModdedFileSize(PPCRegister& r1, PPCRegister& r6, PPCRegister& r31) {
   if (r6.u64 == r31.u64 || r6.u64 > 0xFFFFFFFFull) return;
   const std::string path = ReadAscii(LoadU32(r1.u32 + 92u), 260u);
-  if (path.empty() || !lavender_shift::mods::IsOverriddenGamePath(path)) return;
+  if (path.empty() || (!lavender_shift::mods::IsOverriddenGamePath(path) &&
+                       !lavender_shift::mod::IsOverriddenGamePath(path))) {
+    return;
+  }
   LogOnce("mod.file.size_accepted", path,
           {{"table_size", std::to_string(r31.u32)}, {"size", std::to_string(r6.u64)}});
   r31.u64 = r6.u64;

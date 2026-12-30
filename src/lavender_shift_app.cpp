@@ -68,6 +68,7 @@
 #include "guest_native/retire_code.h"
 #include "hud_toggle.h"
 #include "install_paths.h"
+#include "mod/mod_host.h"
 #include "mods/data_patches.h"
 #include "mods/immersive_camera.h"
 #include "mods/mods.h"
@@ -732,23 +733,43 @@ void LavenderShiftApp::MountMods() {
   const auto immersive_camera = lavender_shift::mods::BuildImmersiveCamera(
       game_data_root(), photos_dir_.parent_path() / "cache");
   std::vector<std::filesystem::path> game_roots;
-  if (!enabled_mods_.empty()) lavender_shift::mods::Load(user_root_, enabled_mods_);
+  if (!enabled_mods_.empty()) {
+    lavender_shift::mods::Load(user_root_, enabled_mods_);
+    lavender_shift::mod::LoadMods(
+        user_root_, enabled_mods_,
+        {host_config_.get(), [this](std::function<void()> task) {
+           if (window()) window()->app_context().CallInUIThreadDeferred(std::move(task));
+         }});
+  }
   const auto join = [](const std::vector<std::filesystem::path>& roots, std::string configured) {
     std::string dirs;
     for (const auto& root : roots) dirs += (dirs.empty() ? "" : ";") + rex::path_to_utf8(root);
     if (!configured.empty()) dirs += ";" + configured;
     return dirs;
   };
+  const auto append_unique = [](std::vector<std::filesystem::path>& dst,
+                                const std::vector<std::filesystem::path>& src) {
+    for (const auto& p : src) {
+      if (std::find(dst.begin(), dst.end(), p) == dst.end()) dst.push_back(p);
+    }
+  };
   // Defined in the GPU module, so set by name.
   for (const auto& [folder, cvar] : {std::pair{"textures", "texture_replacement_dirs"},
                                      std::pair{"shaders", "vulkan_shader_override_dirs"}}) {
-    if (auto roots = lavender_shift::mods::Roots(folder); !roots.empty()) {
+    auto roots = lavender_shift::mods::Roots(folder);
+    append_unique(roots, std::string_view(folder) == "textures"
+                             ? lavender_shift::mod::TextureRoots()
+                             : lavender_shift::mod::ShaderRoots());
+    if (!roots.empty()) {
       const std::string dirs = join(roots, rex::cvar::GetFlagByName(cvar));
       rex::cvar::SetFlagByName(cvar, dirs);
       lavender_shift::diagnostics::RecordEvent("mod.folders", {{"kind", folder}, {"dirs", dirs}});
     }
   }
-  if (!enabled_mods_.empty()) game_roots = lavender_shift::mods::Roots("game");
+  if (!enabled_mods_.empty()) {
+    game_roots = lavender_shift::mods::Roots("game");
+    append_unique(game_roots, lavender_shift::mod::OverlayRoots("game"));
+  }
   if (!immersive_camera.empty()) game_roots.push_back(immersive_camera);
   // Mods' patches.toml edits (src/mods/data_patches.h), applied to the file
   // the game would read and served ahead of every mod's files.
@@ -756,6 +777,7 @@ void LavenderShiftApp::MountMods() {
   for (const auto& mod : lavender_shift::mods::Mods()) {
     if (mod.loaded) mod_directories.push_back(mod.directory);
   }
+  append_unique(mod_directories, lavender_shift::mod::ModDirectories());
   if (!mod_directories.empty()) {
     const auto patched = photos_dir_.parent_path() / "cache" / "data-patches";
     const auto result = lavender_shift::mods::BuildDataPatches(mod_directories, game_data_root(),
@@ -1177,6 +1199,13 @@ void LavenderShiftApp::OnPostSetup() {
       });
     }).detach();
   }
+  lavender_shift::mod::SetHudChangedCallback([this] {
+    if (!window()) return;
+    window()->app_context().CallInUIThreadDeferred([this] {
+      if (host_ui_) host_ui_->HudChanged();
+    });
+  });
+  lavender_shift::mod::NotifyCreateDialogs();
   // The runtime's components may have replaced the crash filter by now.
   lavender_shift::diagnostics::RefreshCrashReporter();
 }
@@ -1225,6 +1254,7 @@ void LavenderShiftApp::OnPreLaunchModule() {
 }
 
 void LavenderShiftApp::OnPostLaunchModule(rex::system::XThread* thread) {
+  lavender_shift::mod::NotifyModuleLaunched();
   const std::string thread_id = thread ? std::to_string(thread->thread_id()) : "none";
   lavender_shift::diagnostics::RecordEvent("guest.thread.prepared", {{"thread_id", thread_id}});
   if (REXCVAR_GET(lavender_precompile_aot_shaders)) {
@@ -1260,6 +1290,8 @@ void LavenderShiftApp::OnGuestThreadExit(rex::system::XThread* thread) {
 
 bool LavenderShiftApp::OnWindowCloseRequested() {
   lavender_shift::ui::WaitForBugReportCapture();
+  lavender_shift::mod::SetHudChangedCallback(nullptr);
+  lavender_shift::mod::NotifyShutdown();
   lavender_shift::diagnostics::FlushCpuProfilerOnShutdown();
   lavender_shift::diagnostics::session_recorder::UninstallSessionRecorder();
   lavender_shift::guest_native::FinalizeAudioDumpWav();
@@ -1513,6 +1545,13 @@ bool LavenderShiftApp::EnsureHostUi() {
       }
     }
     return discs;
+  });
+  host_ui_->SetHudSource([] {
+    std::vector<lavender_shift::hostui::HostUi::HudText> lines;
+    for (const auto& l : lavender_shift::mod::HudLabels()) {
+      lines.push_back({l.text, l.x, l.y, l.size});
+    }
+    return lines;
   });
   host_ui_->SetTrackSource([this] {
     if (!achievement_ui_state_ || !runtime() || !runtime()->kernel_state()) {

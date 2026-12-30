@@ -184,6 +184,10 @@ set(LAVENDER_SHIFT_SOURCES
     src/mods/mods.cpp
     src/mods/archive_checks.cpp
     src/mods/overlay_device.cpp
+    src/mod/mod_host.cpp
+    src/mod/overlay_device.cpp
+    src/ui/ui_strings.cpp
+    src/ui/fh2_ui_api.cpp
     src/platform/display_hdr.cpp
     src/platform/graphics_probe.cpp
     src/platform/hardware_profile.cpp
@@ -245,6 +249,7 @@ target_include_directories(lavender_shift PRIVATE
     "${LAVENDER_SHIFT_SDK_SOURCE_DIR}"
     "${LAVENDER_SHIFT_SDK_SOURCE_DIR}/thirdparty/imgui"
     "${LAVENDER_SHIFT_SDK_SOURCE_DIR}/thirdparty/renderdoc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(REXSDK_DIR)
     set_property(SOURCE "${REXGLUE_SHARE_DIR}/rex_app.cpp" APPEND PROPERTY
@@ -411,6 +416,8 @@ if(NOT ANDROID)
         camera_tuning_tests
         cheats_rework_tests
         fh2_achievements_tests
+        overlay_device_tests
+        fh2_ui_api_tests
     )
 
     add_executable(bridge_view_policy_tests
@@ -747,6 +754,33 @@ if(NOT ANDROID)
             VERBATIM)
     endif()
     add_test(NAME fh2_achievements_tests COMMAND fh2_achievements_tests)
+
+    add_executable(overlay_device_tests
+        tests/mod/overlay_device_test.cpp
+        src/mod/overlay_device.cpp
+    )
+    target_include_directories(overlay_device_tests PRIVATE src)
+    target_link_libraries(overlay_device_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET overlay_device_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:overlay_device_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside overlay_device_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME overlay_device_tests COMMAND overlay_device_tests)
+
+    add_executable(fh2_ui_api_tests
+        tests/ui/fh2_ui_api_test.cpp
+        src/ui/fh2_ui_api.cpp
+        src/ui/ui_strings.cpp
+    )
+    target_include_directories(fh2_ui_api_tests PRIVATE src)
+    target_compile_definitions(fh2_ui_api_tests PRIVATE
+        LAVENDER_UI_STRINGS_NO_GUEST_HOOKS=1)
+    add_test(NAME fh2_ui_api_tests COMMAND fh2_ui_api_tests)
 
     # These checks use assert; Release must execute them instead of compiling
     # away the test operations themselves.

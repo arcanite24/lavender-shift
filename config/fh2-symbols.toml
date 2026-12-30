@@ -447,6 +447,10 @@ sha256 = "A9DEA6F1D1200AF8"  # verified FH2 TU2 (0.0.2.12) patched image SHA-256
 "physics.car_dynamics_step" = 0x82EC6078          # full car dynamics branch when body+2756 == 0 (substeps at body+0x506C)
 "image.text_base" = 0x823F0000                    # FH2 TU2 .text base (retire_code.cpp)
 "image.text_size" = 0x00F0384C                    # FH2 TU2 .text virtual size (15,743,052 B; end 0x832F384C; PAGELK unretired)
+"ui_strings.size_chunk" = 0x82E35E14              # sub_82E35CC8 alloc size slack hook (r3 size, r26 verbatim)
+"ui_strings.trace_chunk" = 0x82E35E5C             # sub_82E35CC8 post-read override hook (r3, r26, r29, r30, r31)
+"ui_strings.table_load" = 0x82E39EC0              # sub_82E39E48 VFS path hook (r1+96 MSVC std::string)
+"ui_strings.table_parsed" = 0x82E39FCC            # sub_82E39E48 parsed 20B chunk handle hook (r3)
 
 [offsets]
 "game.world_slot_offset" = 40              # sub_8248F578 -> sub_82579398: [[0x83422224]+4]+40 holds world*

@@ -1427,3 +1427,25 @@ registers = ["r20", "r31"]
 address = 0x82971944
 name = "LavenderMapTravelMarker"
 registers = ["r3", "r20", "r31"]
+
+# Wave 5.5 UI string-table slack & override hooks (src/ui/ui_strings.cpp;
+# verified FH2 TU2 sites in sub_82E35CC8 / sub_82E39E48).
+[[midasm_hook]]
+address = 0x82E35E14
+name = "LavenderSizeUiStringChunk"
+registers = ["r3", "r26"]
+
+[[midasm_hook]]
+address = 0x82E35E5C
+name = "LavenderTraceUiStringTableChunk"
+registers = ["r3", "r26", "r29", "r30", "r31"]
+
+[[midasm_hook]]
+address = 0x82E39EC0
+name = "LavenderUiStringTableLoad"
+registers = ["r1"]
+
+[[midasm_hook]]
+address = 0x82E39FCC
+name = "LavenderUiStringTableParsed"
+registers = ["r3"]

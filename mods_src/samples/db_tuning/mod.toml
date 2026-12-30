@@ -1,0 +1,25 @@
+# A SQLite database tuning mod template.
+# Scripts under db/*.sql run in lexical order against a private copy of
+# gamedb.slt, keeping your stock disc files untouched and isolating saves to
+# the modded profile (shares_save = false).
+name = "db_tuning"
+version = "1.0.0"
+title = "Database tuning (sample)"
+description = "A clean-room SQL database tuning template with parameterized options."
+abi = 1
+game_version = "A9DEA6F1D1200AF8"
+shares_save = false
+requires = []
+load_after = []
+conflicts = []
+
+[[option]]
+key = "price_scale"
+title = "Car price scale"
+description = "Multiplier applied to stock car base cost."
+default = "1"
+choices = [
+    { value = "0.5", label = "0.5x (half)" },
+    { value = "1", label = "1x (stock)" },
+    { value = "2", label = "2x (double)" },
+]

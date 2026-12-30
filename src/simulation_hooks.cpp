@@ -31,6 +31,7 @@
 #include "guest_native/render_profile.h"
 #include "head_tracking/head_tracking.h"
 #include "hud_toggle.h"
+#include "mod/mod_host.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "oracle_trace.h"
 #include "render_settings.h"
@@ -131,6 +132,13 @@ void LavenderObserveSimulationDelta(PPCRegister& f31) {
     lavender_shift::dlc::UpdateTokenUnlocks();
   }
   lavender_shift::achievements::Update();
+  lavender_shift::mod::RunGuestTasks();
+  if (lavender_shift::mod::HasSubscribers(LAVENDER_HOOK_FRAME_TICK)) {
+    LavenderHookEvent ev{};
+    ev.hook = LAVENDER_HOOK_FRAME_TICK;
+    ev.floats[0] = seconds;
+    lavender_shift::mod::Dispatch(ev);
+  }
   lavender_shift::telemetry::Update();
   lavender_shift::head_tracking::Update();
   lavender_shift::oracle_trace::OnSimulationStep(seconds);

@@ -1,0 +1,14 @@
+# An asset-only mod sample: no library, only files under game/, which replace
+# the disc's files with the same path while the mod is enabled.
+# Nothing from the disc is distributed: copy your own extracted string tables
+# under game/media/StringTables/ as the starting point before editing.
+name = "english_strings"
+version = "1.0.0"
+title = "English text (sample)"
+description = "A sample asset-only mod: your own English string tables under game/, ready to edit."
+abi = 1
+game_version = "A9DEA6F1D1200AF8"
+shares_save = true
+requires = []
+load_after = []
+conflicts = []

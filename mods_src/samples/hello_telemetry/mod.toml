@@ -1,0 +1,14 @@
+# Installed as <user>/mods/hello_telemetry/mod.toml, with the built library
+# in code/hello_telemetry.dll. Enable it with enabled_mods = "hello_telemetry".
+name = "hello_telemetry"
+version = "1.0.0"
+title = "Hello telemetry (sample)"
+description = "A sample native C mod: a HUD label shows the frame count and car position, and F9 shows a host dialog."
+abi = 1
+# Verified FH2 TU2 (0.0.2.12) default.xex SHA-256 prefix (config/fh2-symbols.toml).
+game_version = "A9DEA6F1D1200AF8"
+library = "code/hello_telemetry.dll"
+shares_save = true
+requires = []
+load_after = []
+conflicts = []
