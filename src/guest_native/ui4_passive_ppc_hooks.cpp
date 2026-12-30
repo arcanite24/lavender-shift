@@ -120,6 +120,15 @@ inline uint32_t LoadBe32(uint8_t* base, uint32_t va) noexcept {
   return std::byteswap(v);
 }
 
+inline void StoreBe32(uint8_t* base, uint32_t va, uint32_t val) noexcept {
+  auto* p = const_cast<uint8_t*>(SafeHostPtr(base, va, 4u));
+  if (p == nullptr) return;
+  const uint32_t be = std::byteswap(val);
+  std::memcpy(p, &be, sizeof(be));
+}
+
+void RecordObservedMapRenderTexture(uint64_t res_va, uint32_t width, uint32_t height);
+
 inline float LoadBeF32(uint8_t* base, uint32_t va) noexcept {
   return std::bit_cast<float>(LoadBe32(base, va));
 }
@@ -348,6 +357,9 @@ inline void RegisterGuestTextureIfNeeded(uint8_t* base, uint32_t res_va,
       decoded.path.find("DigitalGauge") != std::string::npos ||
       decoded.path.find(".wmv") != std::string::npos ||
       decoded.path.find(".bik") != std::string::npos) {
+    if (decoded.path == "map render texture") {
+      RecordObservedMapRenderTexture(key, decoded.width, decoded.height);
+    }
     const ShiftUi4TextureKind kind =
         ::lavender_shift::native_renderer::ui4_bridge::ClassifyFh2Ui4RttKind(
             decoded.path, decoded.width, decoded.height);
@@ -1198,8 +1210,12 @@ void ObserveOverlayLineStrip(PPCContext& ctx, uint8_t* base) {
 struct MapPassCaptureState {
   std::mutex mutex;
   bool active = false;
+  bool elided_pass = false;
   uint64_t rtt_stable_id = 0u;
   uint64_t last_observed_rtt_id = 0u;
+  uint64_t map_rt_res_va = 0u;
+  uint32_t map_rt_width = 0u;
+  uint32_t map_rt_height = 0u;
   uint8_t current_shader_mode = 0u;
   uint8_t current_blend_mode = 0u;
   uint32_t current_type_id = 0u;
@@ -1213,6 +1229,54 @@ MapPassCaptureState& MapCapState() {
   return s;
 }
 
+void RecordObservedMapRenderTexture(uint64_t res_va, uint32_t width, uint32_t height) {
+  auto& st = MapCapState();
+  std::lock_guard<std::mutex> lock(st.mutex);
+  st.map_rt_res_va = res_va;
+  if (width > 0u) st.map_rt_width = width;
+  if (height > 0u) st.map_rt_height = height;
+}
+
+bool IsMapPassElided() {
+  auto& st = MapCapState();
+  std::lock_guard<std::mutex> lock(st.mutex);
+  return st.active && st.elided_pass;
+}
+
+void ReleaseGuestRefPtr(PPCContext& ctx, uint8_t* base, uint32_t ref_va) {
+  if (ref_va < 0x10000u) return;
+  const PPCContext saved = ctx;
+  ctx.r3.u64 = ref_va;
+  __imp__sub_82F484E0(ctx, base);
+  ctx = saved;
+}
+
+// Verified FH2 TU2 Navigation::CMapRenderer::BeginRender (0x82476F48) + sub_82489EB8:
+// Receives 224B BeginRenderParams by value (56B in r4..r10 + 168B at caller_sp+88),
+// copies use_rtt (+0), viewport (+4..+27), and view/proj/view_proj (+32..+223) into
+// dev+32, and sets dev+268 = dev+277 = dev+278 = 1 without touching Xenos D3D state.
+void CopyElidedMapBeginRenderParams(const PPCContext& ctx, uint8_t* base, uint32_t dev_va) {
+  auto* dst = const_cast<uint8_t*>(SafeHostPtr(base, dev_va + 32u, 248u));
+  if (dst == nullptr) return;
+  uint8_t params_be[224]{};
+  const uint64_t regs[7] = {
+      ctx.r4.u64, ctx.r5.u64, ctx.r6.u64, ctx.r7.u64, ctx.r8.u64, ctx.r9.u64, ctx.r10.u64,
+  };
+  for (size_t i = 0u; i < 7u; ++i) {
+    const uint64_t be = std::byteswap(regs[i]);
+    std::memcpy(params_be + i * 8u, &be, 8u);
+  }
+  if (const auto* stack_tail = SafeHostPtr(base, ctx.r1.u32 + 88u, 168u)) {
+    std::memcpy(params_be + 56u, stack_tail, 168u);
+  }
+  dst[0u] = params_be[0u];
+  std::memcpy(dst + 4u, params_be + 4u, 24u);
+  std::memcpy(dst + 32u, params_be + 32u, 192u);
+  dst[268u - 32u] = 1u;
+  dst[277u - 32u] = 1u;
+  dst[278u - 32u] = 1u;
+}
+
 inline uint32_t ArgbBeToHostRgbaUnorm(uint32_t argb) noexcept {
   const uint32_t a = (argb >> 24) & 0xFFu;
   const uint32_t r = (argb >> 16) & 0xFFu;
@@ -1222,12 +1286,10 @@ inline uint32_t ArgbBeToHostRgbaUnorm(uint32_t argb) noexcept {
 }
 
 // Verified FH2 TU2 Navigation::CMapRenderer::BeginRender (0x82476F48, [9]).
-void ObserveMapDevBeginRenderPost(uint32_t dev_va, uint8_t* base) {
+void ObserveMapDevBeginRenderPost(uint32_t dev_va, uint8_t* base, bool elided_pass) {
   if (SafeHostPtr(base, dev_va, 272u) == nullptr) return;
   RecordedMapPassBegin mp{};
   mp.use_rtt = LoadU8(base, dev_va + 32u);
-  mp.width = mp.use_rtt ? 1280u : 0u;
-  mp.height = mp.use_rtt ? 720u : 0u;
   mp.clear_argb = 0u;
   mp.viewport[0] = static_cast<float>(LoadBe32(base, dev_va + 36u));
   mp.viewport[1] = static_cast<float>(LoadBe32(base, dev_va + 40u));
@@ -1240,16 +1302,26 @@ void ObserveMapDevBeginRenderPost(uint32_t dev_va, uint8_t* base) {
     auto& st = MapCapState();
     std::lock_guard<std::mutex> lock(st.mutex);
     st.active = true;
-    st.rtt_stable_id = st.last_observed_rtt_id;
+    st.elided_pass = elided_pass;
+    if (mp.use_rtt != 0u) {
+      st.rtt_stable_id = (st.map_rt_res_va != 0u) ? st.map_rt_res_va : st.last_observed_rtt_id;
+      mp.width = (st.map_rt_width != 0u) ? st.map_rt_width : 1280u;
+      mp.height = (st.map_rt_height != 0u) ? st.map_rt_height : 720u;
+    } else {
+      st.rtt_stable_id = 0u;
+      mp.width = 0u;
+      mp.height = 0u;
+    }
     mp.rtt_stable_id = st.rtt_stable_id;
     st.current_shader_mode = 0u;
     st.current_blend_mode = 0u;
     st.current_tex = {};
     if (!st.logged_begin) {
       st.logged_begin = true;
-      REXLOG_INFO("[UI4_MAP_BEGIN] rtt_id=0x{:X} use_rtt={} vp=({:.0f},{:.0f},{:.0f},{:.0f})",
-                  mp.rtt_stable_id, unsigned(mp.use_rtt), mp.viewport[0], mp.viewport[1],
-                  mp.viewport[2], mp.viewport[3]);
+      REXLOG_INFO(
+          "[UI4_MAP_BEGIN] rtt_id=0x{:X} use_rtt={} elided={} dim={}x{} vp=({:.0f},{:.0f},{:.0f},{:.0f})",
+          mp.rtt_stable_id, unsigned(mp.use_rtt), elided_pass ? 1u : 0u, mp.width, mp.height,
+          mp.viewport[0], mp.viewport[1], mp.viewport[2], mp.viewport[3]);
     }
   }
   Ui4PassiveBridge::Instance().recorder().RecordMapPassBegin(mp);
@@ -1345,10 +1417,12 @@ void ObserveMapDevFlushChunks(PPCContext& ctx, uint8_t* base) {
     if (index_count == 0u || index_count > kMaxUi4CaptureIndices) continue;
     const float chunk_alpha = LoadBeF32(base, entry_va + 24u);
 
-    const uint32_t ib_cpu_va = LoadBe32(base, mesh_va + 40u);
+    const uint32_t ib_obj_va = LoadBe32(base, entry_va + 8u);
+    const uint32_t ib_base_va = (ib_obj_va != 0u) ? ib_obj_va : (mesh_va + 20u);
+    const uint32_t ib_cpu_va = LoadBe32(base, ib_base_va + 20u);
     const uint8_t* ib_src = SafeHostPtr(base, ib_cpu_va, (start_idx + index_count) * 2u);
     if (ib_src == nullptr) {
-      const uint32_t d3d_ib_va = LoadBe32(base, mesh_va + 20u);
+      const uint32_t d3d_ib_va = LoadBe32(base, ib_base_va + 0u);
       if (d3d_ib_va != 0u) {
         const uint32_t ib_phys = LoadBe32(base, d3d_ib_va + 24u);
         ib_src = SafePhysPtr(ib_phys, (start_idx + index_count) * 2u);
@@ -1415,16 +1489,23 @@ void ObserveMapDevFlushChunks(PPCContext& ctx, uint8_t* base) {
 
 void ObserveMapDevEndBatch(PPCContext& /*ctx*/, uint8_t* /*base*/) {}
 
-void ObserveMapDevEndRender(PPCContext& /*ctx*/, uint8_t* /*base*/) {
+bool ObserveMapDevEndRender(PPCContext& /*ctx*/, uint8_t* /*base*/) {
   uint64_t rtt_id = 0u;
+  bool was_active = false;
+  bool was_elided = false;
   {
     auto& st = MapCapState();
     std::lock_guard<std::mutex> lock(st.mutex);
-    if (!st.active) return;
+    was_active = st.active;
+    was_elided = st.active && st.elided_pass;
     rtt_id = st.rtt_stable_id;
     st.active = false;
+    st.elided_pass = false;
   }
-  Ui4PassiveBridge::Instance().recorder().RecordMapPassEnd(rtt_id);
+  if (was_active) {
+    Ui4PassiveBridge::Instance().recorder().RecordMapPassEnd(rtt_id);
+  }
+  return was_elided;
 }
 
 void ObserveMapRenderer(PPCContext& ctx, uint8_t* base) {
@@ -1475,30 +1556,6 @@ void ObserveMapRenderer(PPCContext& ctx, uint8_t* base) {
       Ui4PassiveBridge::Instance().recorder().RecordCustomDetailed(c);
     }
   }
-}
-
-void ResetMapRendererElidedState(uint32_t self_va, int32_t pass_arg, uint8_t* base) {
-  // Match FH2 TU2 sub_82789198 state transitions so CUIMapRenderer::Update (0x82789C38)
-  // keeps scheduling map updates once *(u8*)(self + 132) is cleared.
-  if (pass_arg != 0) return;
-  auto* self_ptr = const_cast<uint8_t*>(SafeHostPtr(base, self_va, 136u));
-  if (self_ptr == nullptr) return;
-  const uint32_t begin_va = LoadBe32(base, self_va + 116u);
-  const uint32_t end_va = LoadBe32(base, self_va + 120u);
-  if (end_va > begin_va && (end_va - begin_va) <= 64u) {
-    for (uint32_t it = begin_va; it < end_va; it += 4u) {
-      const uint32_t entry_va = LoadBe32(base, it);
-      auto* entry_ptr = const_cast<uint8_t*>(SafeHostPtr(base, entry_va, 40u));
-      if (entry_ptr == nullptr) continue;
-      const uint32_t mr_va = LoadBe32(base, entry_va + 32u);
-      if (SafeHostPtr(base, mr_va, 8u) == nullptr) continue;
-      if (LoadBe32(base, mr_va + 4u) != 0u && LoadU8(base, entry_va + 28u) != 0u &&
-          LoadU8(base, entry_va + 29u) != 0u) {
-        entry_ptr[29u] = 0u;
-      }
-    }
-  }
-  self_ptr[132u] = 0u;
 }
 
 void ObserveMovieRenderer(PPCContext& ctx, uint8_t* base) {
@@ -2712,25 +2769,124 @@ LAVENDER_UI4_PASSIVE_DRAW_PRE(82DD8088, ObserveOverlayLineStrip)
 LAVENDER_UI4_PASSIVE_ELIDE_LEAF(8241A418)
 
 // ---- Slice 1: FH2 TU2 Navigation::CMapRenderer (VT 0x82241EA4 / 0x82001BB4) ----
-LAVENDER_UI4_PASSIVE_POST(82476F48, ObserveMapDevBeginRenderPost)
-LAVENDER_UI4_PASSIVE_PRE(8245A098, ObserveMapDevBeginBatch)
-LAVENDER_UI4_PASSIVE_DRAW_PRE(8241ED68, ObserveMapDevFlushChunks)
-LAVENDER_UI4_PASSIVE_PRE(824097F0, ObserveMapDevEndBatch)
-LAVENDER_UI4_PASSIVE_PRE(823FB180, ObserveMapDevEndRender)
+// When ui4_native_elide is active, both HUD minimap (CUIMapRenderer::Render 0x82789198, use_rtt=1)
+// and SELECT World Map (0x82789F40, use_rtt=0) run through CMapRenderer::Render (0x82E6FFC8) so
+// guest-authoritative MAP_PASS_BEGIN/MAP_DRAW/MAP_PASS_END geometry, icons, and UVs are recorded
+// identically, while all Xenos GPU work (ClearF, stencil quad, DrawIndexedVertices, Resolve,
+// state-stack push/pop) is cleanly elided with exact guest state updates and RefPtr releases.
+extern "C" REX_FUNC(__imp__sub_82476F48);
+extern "C" REX_FUNC(sub_82476F48) {
+  auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+  const uint32_t dev_va = ctx.r3.u32;
+  if (ui4.IsCaptureOrElideActive() && ui4.IsNativeElideActive()) {
+    ::lavender_shift::guest_native::ui4_passive::CopyElidedMapBeginRenderParams(ctx, base, dev_va);
+    ::lavender_shift::guest_native::ui4_passive::ObserveMapDevBeginRenderPost(dev_va, base, true);
+    return;
+  }
+  const bool capture = ui4.IsCaptureOrElideActive();
+  __imp__sub_82476F48(ctx, base);
+  if (capture) {
+    ::lavender_shift::guest_native::ui4_passive::ObserveMapDevBeginRenderPost(dev_va, base, false);
+  }
+}
+
+extern "C" REX_FUNC(__imp__sub_82E5D970);
+extern "C" REX_FUNC(sub_82E5D970) {
+  if (::lavender_shift::guest_native::ui4_passive::IsMapPassElided()) {
+    if (auto* f276 = const_cast<uint8_t*>(
+            ::lavender_shift::guest_native::ui4_passive::SafeHostPtr(base, ctx.r3.u32 + 276u, 1u))) {
+      *f276 = 1u;
+    }
+    ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance()
+        .RecordGuestUi4DrawElided();
+    ::lavender_shift::guest_native::ui4_passive::ReleaseGuestRefPtr(ctx, base, ctx.r4.u32);
+    return;
+  }
+  __imp__sub_82E5D970(ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__sub_8245A098);
+extern "C" REX_FUNC(sub_8245A098) {
+  auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+  if (ui4.IsCaptureOrElideActive()) {
+    ::lavender_shift::guest_native::ui4_passive::ObserveMapDevBeginBatch(ctx, base);
+  }
+  if (::lavender_shift::guest_native::ui4_passive::IsMapPassElided()) {
+    ::lavender_shift::guest_native::ui4_passive::ReleaseGuestRefPtr(ctx, base, ctx.r4.u32);
+    return;
+  }
+  __imp__sub_8245A098(ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__sub_8241ED68);
+extern "C" REX_FUNC(sub_8241ED68) {
+  auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+  if (ui4.IsCaptureOrElideActive()) {
+    ::lavender_shift::guest_native::ui4_passive::ObserveMapDevFlushChunks(ctx, base);
+  }
+  if (::lavender_shift::guest_native::ui4_passive::IsMapPassElided()) {
+    ui4.RecordGuestUi4DrawElided();
+    return;
+  }
+  if (ui4.IsCaptureOrElideActive() && ui4.ShouldElideXenosUi4Draw()) {
+    return;
+  }
+  __imp__sub_8241ED68(ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__sub_824097F0);
+extern "C" REX_FUNC(sub_824097F0) {
+  auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+  if (ui4.IsCaptureOrElideActive()) {
+    ::lavender_shift::guest_native::ui4_passive::ObserveMapDevEndBatch(ctx, base);
+  }
+  if (::lavender_shift::guest_native::ui4_passive::IsMapPassElided()) {
+    return;
+  }
+  __imp__sub_824097F0(ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__sub_82E5B340);
+extern "C" REX_FUNC(sub_82E5B340) {
+  if (::lavender_shift::guest_native::ui4_passive::IsMapPassElided()) {
+    const uint32_t dev_va = ctx.r3.u32;
+    if (auto* f276 = const_cast<uint8_t*>(
+            ::lavender_shift::guest_native::ui4_passive::SafeHostPtr(base, dev_va + 276u, 1u))) {
+      *f276 = 0u;
+    }
+    const uint32_t cur = ::lavender_shift::guest_native::ui4_passive::LoadBe32(base, dev_va + 272u);
+    ::lavender_shift::guest_native::ui4_passive::StoreBe32(base, dev_va + 272u, (cur % 254u) + 1u);
+    return;
+  }
+  __imp__sub_82E5B340(ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__sub_823FB180);
+extern "C" REX_FUNC(sub_823FB180) {
+  auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
+  bool was_elided = false;
+  if (ui4.IsCaptureOrElideActive() || ::lavender_shift::guest_native::ui4_passive::IsMapPassElided()) {
+    was_elided = ::lavender_shift::guest_native::ui4_passive::ObserveMapDevEndRender(ctx, base);
+  }
+  if (was_elided) {
+    if (auto* f268 = const_cast<uint8_t*>(
+            ::lavender_shift::guest_native::ui4_passive::SafeHostPtr(base, ctx.r3.u32 + 268u, 1u))) {
+      *f268 = 0u;
+    }
+    return;
+  }
+  __imp__sub_823FB180(ctx, base);
+}
 
 // ---- Slice 1: FH2 TU2 CUIMapRenderer::Render (VT 0x8204FF68 [3]) ----
+// Always let __imp__sub_82789198 execute so HUD minimap (use_rtt=1) walks CMapRenderer::Render
+// (0x82E6FFC8) and emits guest-authoritative MAP_PASS_* icon/road/ellipse batches identical to
+// the SELECT World Map; Xenos GPU commands inside Navigation::CMapRenderer are elided above.
 extern "C" REX_FUNC(__imp__sub_82789198);
 extern "C" REX_FUNC(sub_82789198) {
   auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
-  if (ui4.IsCaptureOrElideActive()) {
-    if (ctx.r4.s32 == 0) {
-      ::lavender_shift::guest_native::ui4_passive::ObserveMapRenderer(ctx, base);
-    }
-    if (ui4.ShouldElideXenosUi4Draw()) {
-      ::lavender_shift::guest_native::ui4_passive::ResetMapRendererElidedState(
-          ctx.r3.u32, ctx.r4.s32, base);
-      return;
-    }
+  if (ui4.IsCaptureOrElideActive() && ctx.r4.s32 == 0) {
+    ::lavender_shift::guest_native::ui4_passive::ObserveMapRenderer(ctx, base);
   }
   __imp__sub_82789198(ctx, base);
 }

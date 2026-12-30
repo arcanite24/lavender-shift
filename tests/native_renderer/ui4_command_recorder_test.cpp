@@ -1113,6 +1113,120 @@ void TestSlice1MapPassOpcodesAndNegativeControls() {
   }
 }
 
+void TestMinimapAndSelectMapPassIsolationAndIconParity() {
+  Ui4TextureRegistry reg;
+  constexpr uint64_t kMapRtt = 0x88770000u;
+  constexpr uint64_t kMinimapSheet = 0x88770010u;
+  constexpr uint64_t kSelectSheet = 0x88770020u;
+  constexpr uint64_t kRawIconTex = 0x88770030u;
+  reg.RegisterRtt(kMapRtt, SHIFT_UI4_TEX_MAP_RT, "map render texture", false, 1280u, 720u);
+  reg.RegisterXds(kMinimapSheet, "Map/icons/MapIcons/EN/MapIconSheetSmall.xds", true, 512u, 512u);
+  reg.RegisterXds(kSelectSheet, "Map/icons/MapIcons/EN/MapIconSheet.xds", true, 1024u, 1024u);
+  std::vector<uint8_t> raw_px(2u * 2u * 4u, 0xFFu);
+  reg.RegisterRawRgba(kRawIconTex, 2u, 2u, raw_px, true, "Map/icons/raw_icon.xds");
+
+  RegisteredUi4Texture minimap_tex{}, select_tex{}, raw_tex{};
+  assert(reg.Resolve(kMinimapSheet, minimap_tex));
+  assert(reg.Resolve(kSelectSheet, select_tex));
+  assert(reg.Resolve(kRawIconTex, raw_tex));
+
+  Ui4CommandRecorder rec(&reg);
+  const float tri[3 * 8] = {
+      0, 0, 0, 0, 0, 1, 0, 0,
+      200, 0, 0, 0, 0, 1, 1, 0,
+      0, 200, 0, 0, 0, 1, 0, 1,
+  };
+  auto make_icon_draw = [](const RegisteredUi4Texture& t) {
+    RecordedMapDraw md{};
+    md.shader_mode = 2u;
+    md.blend_mode = 0u;
+    md.chunk_alpha = 1.0f;
+    md.tex = t;
+    md.vertices = {
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f}, 0xFFFFFFFFu},
+        {{16.0f, 0.0f, 0.0f}, {1.0f, 0.0f}, 0xFFFFFFFFu},
+        {{0.0f, 16.0f, 0.0f}, {0.0f, 1.0f}, 0xFFFFFFFFu},
+    };
+    md.indices = {0u, 1u, 2u};
+    return md;
+  };
+
+  // Frame 1: HUD minimap (use_rtt=1) emits raw RGBA upload BEFORE MAP_PASS_BEGIN and uses
+  // exact guest map RTT stable_id + MapIconSheetSmall.xds.
+  rec.ResetFrame(940u, 1280u, 720u);
+  RecordedMapPassBegin mp_hud{};
+  mp_hud.rtt_stable_id = kMapRtt;
+  mp_hud.width = 1280u;
+  mp_hud.height = 720u;
+  mp_hud.use_rtt = 1u;
+  rec.RecordMapPassBegin(mp_hud);
+  rec.RecordMapDraw(make_icon_draw(minimap_tex));
+  rec.RecordMapDraw(make_icon_draw(raw_tex));
+  rec.RecordMapPassEnd(kMapRtt);
+  rec.BeginRender(false, 2u, 0u, 1u);
+  rec.SetTexture(false, 0u, kMapRtt, true);
+  rec.SetTextureColorOp(false, 0u, 4u, 2u, 1u);
+  rec.DrawPrimitive(false, 4u, 0u, 1u, 3u, reinterpret_cast<const uint8_t*>(tri), sizeof(tri));
+  rec.EndRender(false);
+
+  const auto s1 = rec.BuildCommandStream(0u);
+  std::vector<ShiftUi4CmdOpcode> ops1;
+  assert(Ui4CommandRecorder::ParseBinaryStreamOpcodes(s1, ops1));
+  assert(ops1.size() >= 6u);
+  assert(ops1[0] == SHIFT_UI4_CMD_UPLOAD_RGBA_TEX);
+  assert(ops1[1] == SHIFT_UI4_CMD_MAP_PASS_BEGIN);
+  assert(ops1[2] == SHIFT_UI4_CMD_MAP_DRAW);
+  assert(ops1[3] == SHIFT_UI4_CMD_MAP_DRAW);
+  assert(ops1[4] == SHIFT_UI4_CMD_MAP_PASS_END);
+
+  // Frame 2: Player opens SELECT World Map (use_rtt=0, MapIconSheet.xds) while HUD minimap
+  // is hidden (no kMapRtt draw). Inline SELECT pass MUST NOT erase the committed RTT minimap pass.
+  rec.ResetFrame(941u, 1280u, 720u);
+  RecordedMapPassBegin mp_sel{};
+  mp_sel.rtt_stable_id = 0u;
+  mp_sel.use_rtt = 0u;
+  rec.RecordMapPassBegin(mp_sel);
+  rec.RecordMapDraw(make_icon_draw(select_tex));
+  rec.RecordMapPassEnd(0u);
+  rec.BeginRender(false, 2u, 0u, 1u);
+  rec.ClearTexture(false, 0u);
+  rec.DrawPrimitive(false, 4u, 0u, 1u, 3u, reinterpret_cast<const uint8_t*>(tri), sizeof(tri));
+  rec.EndRender(false);
+
+  const std::string j2 = rec.ExportFrameJson();
+  assert(j2.find("MapIconSheet.xds") != std::string::npos);
+  assert(j2.find("MapIconSheetSmall.xds") == std::string::npos);
+
+  // Frame 3: Player closes SELECT World Map and returns to driving; HUD minimap references
+  // kMapRtt before the next CUIMapRenderer::Render runs. Preserved HUD RTT pass MUST emit
+  // MapIconSheetSmall.xds and inline SELECT pass MUST NOT leak.
+  rec.ResetFrame(942u, 1280u, 720u);
+  rec.BeginRender(false, 2u, 0u, 1u);
+  rec.SetTexture(false, 0u, kMapRtt, true);
+  rec.SetTextureColorOp(false, 0u, 4u, 2u, 1u);
+  rec.DrawPrimitive(false, 4u, 0u, 1u, 3u, reinterpret_cast<const uint8_t*>(tri), sizeof(tri));
+  rec.EndRender(false);
+
+  const std::string j3 = rec.ExportFrameJson();
+  assert(j3.find("MapIconSheetSmall.xds") != std::string::npos);
+  assert(j3.find("MapIconSheet.xds") == std::string::npos);
+
+  // Frame 4 (Negative control): Pause menu references neither kMapRtt nor inline CUSTOM_MAP ->
+  // ZERO map passes emitted.
+  rec.ResetFrame(943u, 1280u, 720u);
+  rec.BeginRender(false, 2u, 0u, 1u);
+  rec.ClearTexture(false, 0u);
+  rec.DrawPrimitive(false, 4u, 0u, 1u, 3u, reinterpret_cast<const uint8_t*>(tri), sizeof(tri));
+  rec.EndRender(false);
+  const auto s4 = rec.BuildCommandStream(0u);
+  std::vector<ShiftUi4CmdOpcode> ops4;
+  assert(Ui4CommandRecorder::ParseBinaryStreamOpcodes(s4, ops4));
+  for (auto op : ops4) {
+    assert(op != SHIFT_UI4_CMD_MAP_PASS_BEGIN && op != SHIFT_UI4_CMD_MAP_DRAW &&
+           op != SHIFT_UI4_CMD_MAP_PASS_END);
+  }
+}
+
 void TestSlice2WmvColorGradeAndRawRgbaUpload() {
   // Verify retail BT.709 / BT.601 color-grade constants & PWL curve.
   const auto c709 = BuildWmvColorGradeConstants(true, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f);
@@ -1530,6 +1644,7 @@ int main() {
   TestFh2Ui4RttKindClassificationAndNegativeControls();
   TestWave13Ui4ElideGateLogFormatAndZeroXenosPolicies();
   TestSlice1MapPassOpcodesAndNegativeControls();
+  TestMinimapAndSelectMapPassIsolationAndIconParity();
   TestSlice2WmvColorGradeAndRawRgbaUpload();
   TestSlice3PresentationCustomExtWire();
   TestSlice4SimpleModelGeometryAndOverlayBytes();

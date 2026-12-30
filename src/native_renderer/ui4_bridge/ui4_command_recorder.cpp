@@ -247,7 +247,8 @@ void Ui4CommandRecorder::ResetFrame(uint32_t frame_index, uint32_t canvas_w, uin
   saved_viewport_valid_[0] = false;
   {
     std::lock_guard<std::mutex> mlock(map_mutex_);
-    map_updated_this_frame_ = false;
+    map_rtt_updated_this_frame_ = false;
+    map_inline_updated_this_frame_ = false;
   }
   packed_binary_.clear();
 }
@@ -961,13 +962,20 @@ void Ui4CommandRecorder::RecordMapDraws(std::vector<RecordedMapDraw>&& draws) {
 void Ui4CommandRecorder::RecordMapPassEnd(uint64_t rtt_stable_id) {
   std::lock_guard<std::mutex> mlock(map_mutex_);
   if (map_staging_pass_.empty()) return;
+  const bool is_inline = (map_staging_pass_[0].opcode == SHIFT_UI4_CMD_MAP_PASS_BEGIN &&
+                          map_staging_pass_[0].map_begin.use_rtt == 0u);
   RecordedUi4Command cmd{};
   cmd.opcode = SHIFT_UI4_CMD_MAP_PASS_END;
   cmd.map_end_rtt_id = rtt_stable_id;
   map_staging_pass_.push_back(std::move(cmd));
-  map_committed_pass_.swap(map_staging_pass_);
+  if (is_inline) {
+    map_committed_inline_pass_.swap(map_staging_pass_);
+    map_inline_updated_this_frame_ = true;
+  } else {
+    map_committed_rtt_pass_.swap(map_staging_pass_);
+    map_rtt_updated_this_frame_ = true;
+  }
   map_staging_pass_.clear();
-  map_updated_this_frame_ = true;
 }
 
 ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t projection_mode) {
@@ -1045,16 +1053,24 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
   std::vector<RecordedUi4Command> map_prefix;
   {
     std::lock_guard<std::mutex> mlock(map_mutex_);
-    const bool has_begin = !map_committed_pass_.empty() &&
-                           map_committed_pass_[0].opcode == SHIFT_UI4_CMD_MAP_PASS_BEGIN;
-    const bool committed_is_inline = has_begin && map_committed_pass_[0].map_begin.use_rtt == 0u;
-    const bool committed_is_rtt = has_begin && map_committed_pass_[0].map_begin.use_rtt != 0u;
-    const bool rtt_map_alive = committed_is_rtt && ActiveCommandsReferenceMapRt(*active_cmds);
-    const bool inline_map_alive =
-        committed_is_inline && ActiveCommandsReferenceInlineCustomMap(*active_cmds);
-    if (!map_committed_pass_.empty() &&
-        (map_updated_this_frame_ || rtt_map_alive || inline_map_alive)) {
-      map_prefix = map_committed_pass_;
+    const bool rtt_alive =
+        !map_committed_rtt_pass_.empty() &&
+        (map_rtt_updated_this_frame_ || ActiveCommandsReferenceMapRt(*active_cmds));
+    const bool inline_alive =
+        !map_committed_inline_pass_.empty() &&
+        (map_inline_updated_this_frame_ || ActiveCommandsReferenceInlineCustomMap(*active_cmds));
+    if (rtt_alive) {
+      map_prefix.insert(map_prefix.end(), map_committed_rtt_pass_.begin(),
+                        map_committed_rtt_pass_.end());
+    }
+    if (inline_alive) {
+      map_prefix.insert(map_prefix.end(), map_committed_inline_pass_.begin(),
+                        map_committed_inline_pass_.end());
+    }
+  }
+  for (const auto& mc : map_prefix) {
+    if (mc.opcode == SHIFT_UI4_CMD_MAP_DRAW) {
+      emit_pending_raw_upload(mc.map_draw.tex);
     }
   }
   std::vector<const RecordedUi4Command*> combined_cmds;
@@ -1472,16 +1488,19 @@ std::string Ui4CommandRecorder::ExportFrameJson() const {
   std::vector<RecordedUi4Command> map_prefix;
   {
     std::lock_guard<std::mutex> mlock(map_mutex_);
-    const bool has_begin = !map_committed_pass_.empty() &&
-                           map_committed_pass_[0].opcode == SHIFT_UI4_CMD_MAP_PASS_BEGIN;
-    const bool committed_is_inline = has_begin && map_committed_pass_[0].map_begin.use_rtt == 0u;
-    const bool committed_is_rtt = has_begin && map_committed_pass_[0].map_begin.use_rtt != 0u;
-    const bool rtt_map_alive = committed_is_rtt && ActiveCommandsReferenceMapRt(*active_cmds);
-    const bool inline_map_alive =
-        committed_is_inline && ActiveCommandsReferenceInlineCustomMap(*active_cmds);
-    if (!map_committed_pass_.empty() &&
-        (map_updated_this_frame_ || rtt_map_alive || inline_map_alive)) {
-      map_prefix = map_committed_pass_;
+    const bool rtt_alive =
+        !map_committed_rtt_pass_.empty() &&
+        (map_rtt_updated_this_frame_ || ActiveCommandsReferenceMapRt(*active_cmds));
+    const bool inline_alive =
+        !map_committed_inline_pass_.empty() &&
+        (map_inline_updated_this_frame_ || ActiveCommandsReferenceInlineCustomMap(*active_cmds));
+    if (rtt_alive) {
+      map_prefix.insert(map_prefix.end(), map_committed_rtt_pass_.begin(),
+                        map_committed_rtt_pass_.end());
+    }
+    if (inline_alive) {
+      map_prefix.insert(map_prefix.end(), map_committed_inline_pass_.begin(),
+                        map_committed_inline_pass_.end());
     }
   }
   std::vector<const RecordedUi4Command*> combined_cmds;

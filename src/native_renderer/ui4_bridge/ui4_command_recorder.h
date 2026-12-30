@@ -348,8 +348,10 @@ class Ui4CommandRecorder {
   uint32_t consecutive_empty_frames_ = 0u;
   mutable std::mutex map_mutex_;
   std::vector<RecordedUi4Command> map_staging_pass_;
-  std::vector<RecordedUi4Command> map_committed_pass_;
-  bool map_updated_this_frame_ = false;
+  std::vector<RecordedUi4Command> map_committed_rtt_pass_;
+  std::vector<RecordedUi4Command> map_committed_inline_pass_;
+  bool map_rtt_updated_this_frame_ = false;
+  bool map_inline_updated_this_frame_ = false;
   std::vector<uint8_t> packed_binary_;
   bool require_upload_ack_ = false;
   struct InFlightUploadBatch {
