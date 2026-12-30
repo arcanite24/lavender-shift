@@ -1495,9 +1495,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
                   {"ON (2X2 PERIPHERAL)", {{"lavender_native_vrs", "true"}}}});
       add_custom("TONEMAPPER",
                  {{"HABLE (RETAIL)", {{"lavender_native_tonemapper", "0"}}},
-                  {"ACES", {{"lavender_native_tonemapper", "1"}}},
-                  {"AGX", {{"lavender_native_tonemapper", "2"}}},
-                  {"REINHARD", {{"lavender_native_tonemapper", "3"}}}});
+                  {"AGX", {{"lavender_native_tonemapper", "1"}}},
+                  {"GT FILMIC", {{"lavender_native_tonemapper", "2"}}},
+                  {"PBR NEUTRAL", {{"lavender_native_tonemapper", "3"}}}});
       add_custom("SOFT SHADOWS (PCSS)",
                  {{"OFF", {{"lavender_native_shadow_pcss", "false"}}},
                   {"ON", {{"lavender_native_shadow_pcss", "true"}}}});

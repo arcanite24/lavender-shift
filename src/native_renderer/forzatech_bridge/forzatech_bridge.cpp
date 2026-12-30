@@ -191,7 +191,7 @@ REXCVAR_DEFINE_BOOL(lavender_native_vrs, false, "Graphics",
                     "Native ForzaTech variable rate shading (2x2 peripheral VRS)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_UINT32(lavender_native_tonemapper, 0, "Graphics",
-                      "Native ForzaTech tonemapper (0=Hable, 1=ACES, 2=AgX, 3=Reinhard)")
+                      "Native ForzaTech tonemapper (0=Hable, 1=AgX, 2=GTFilmic, 3=PbrNeutral)")
     .range(0, 3)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(lavender_native_car_detail, false, "Graphics",
