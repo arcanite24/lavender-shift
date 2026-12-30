@@ -197,6 +197,8 @@ class Ui4CommandRecorder {
   explicit Ui4CommandRecorder(Ui4TextureRegistry* texture_registry = nullptr);
 
   void SetTextureRegistry(Ui4TextureRegistry* registry) noexcept { textures_ = registry; }
+  void SetRequireUploadAck(bool require_ack) noexcept;
+  void AcknowledgeSubmittedFrame(uint64_t frame_index);
   void ResetUploadedTextureCache();
   void ResetFrame(uint32_t frame_index, uint32_t canvas_w = 1280, uint32_t canvas_h = 720);
 
@@ -349,6 +351,12 @@ class Ui4CommandRecorder {
   std::vector<RecordedUi4Command> map_committed_pass_;
   bool map_updated_this_frame_ = false;
   std::vector<uint8_t> packed_binary_;
+  bool require_upload_ack_ = false;
+  struct InFlightUploadBatch {
+    uint64_t frame_index = UINT64_MAX;
+    std::vector<std::pair<uint64_t, uint32_t>> items;
+  };
+  std::array<InFlightUploadBatch, 64> in_flight_uploads_{};
   std::unordered_map<uint64_t, uint32_t> uploaded_raw_versions_;
   Ui4RecorderDiagnostics diag_{};
 };

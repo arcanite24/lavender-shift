@@ -275,7 +275,9 @@ bool DecodeBigEndianTextureResource(const uint8_t* guest_bytes, size_t available
   return true;
 }
 
-Ui4PassiveBridge::Ui4PassiveBridge() : recorder_(&textures_) {}
+Ui4PassiveBridge::Ui4PassiveBridge() : recorder_(&textures_) {
+  recorder_.SetRequireUploadAck(true);
+}
 
 Ui4PassiveBridge& Ui4PassiveBridge::Instance() {
   static Ui4PassiveBridge instance;

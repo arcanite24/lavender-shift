@@ -986,6 +986,16 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
   // Helper: emit SHIFT_UI4_CMD_UPLOAD_RGBA_TEX (opcode 9) once per (guest_key, version)
   // before any draw referencing SHIFT_UI4_TEX_RAW_RGBA (kind=7), including movie textures
   // upgraded live from SHIFT_UI4_TEX_MOVIE_YUV.
+  // When require_upload_ack_ is enabled (live runtime), keep re-emitting on subsequent frames
+  // until the GPU consumer confirms delivery via AcknowledgeSubmittedFrame(frame_index), so
+  // boot/loading frames dropped before native rendering starts never strand textures unresolved.
+  InFlightUploadBatch* active_batch = nullptr;
+  if (require_upload_ack_) {
+    active_batch = &in_flight_uploads_[frame_index_ & 63u];
+    active_batch->frame_index = frame_index_;
+    active_batch->items.clear();
+  }
+  std::vector<uint64_t> emitted_raw_this_frame;
   auto emit_pending_raw_upload = [&](const RegisteredUi4Texture& tex) {
     if (tex.guest_key == 0u || textures_ == nullptr) return;
     RegisteredUi4Texture latest{};
@@ -1001,6 +1011,9 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
     auto vit = uploaded_raw_versions_.find(tex.guest_key);
     if (vit != uploaded_raw_versions_.end() && vit->second == live_ver && live_ver != 0u) {
       return;
+    }
+    for (uint64_t k : emitted_raw_this_frame) {
+      if (k == tex.guest_key) return;
     }
     RawRgbaTexturePayload payload{};
     if (!textures_->GetRawRgba(tex.guest_key, payload) || payload.width == 0u ||
@@ -1019,7 +1032,12 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
     AppendBytes(packed_binary_, &up, sizeof(up));
     AppendBytes(packed_binary_, payload.rgba.data(), px_bytes);
     AppendZeroPadTo4(packed_binary_);
-    uploaded_raw_versions_[payload.guest_key] = payload.version;
+    emitted_raw_this_frame.push_back(payload.guest_key);
+    if (active_batch != nullptr) {
+      active_batch->items.emplace_back(payload.guest_key, payload.version);
+    } else {
+      uploaded_raw_versions_[payload.guest_key] = payload.version;
+    }
     ++diag_.uploaded_raw_textures;
     ++emitted_count;
   };
@@ -1645,9 +1663,30 @@ Ui4RecorderDiagnostics Ui4CommandRecorder::diagnostics() const {
   return d;
 }
 
+void Ui4CommandRecorder::SetRequireUploadAck(bool require_ack) noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  require_upload_ack_ = require_ack;
+}
+
+void Ui4CommandRecorder::AcknowledgeSubmittedFrame(uint64_t frame_index) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto& slot = in_flight_uploads_[frame_index & 63u];
+  if (slot.frame_index != frame_index) return;
+  for (const auto& [key, ver] : slot.items) {
+    auto it = uploaded_raw_versions_.find(key);
+    if (it == uploaded_raw_versions_.end() || it->second < ver) {
+      uploaded_raw_versions_[key] = ver;
+    }
+  }
+}
+
 void Ui4CommandRecorder::ResetUploadedTextureCache() {
   std::lock_guard<std::mutex> lock(mutex_);
   uploaded_raw_versions_.clear();
+  for (auto& slot : in_flight_uploads_) {
+    slot.frame_index = UINT64_MAX;
+    slot.items.clear();
+  }
 }
 
 bool Ui4CommandRecorder::ParseBinaryStreamOpcodes(const ShiftUi4FixedFuncCommandStream& stream,

@@ -6112,6 +6112,9 @@ class BridgeState {
         char ui4_err[256]{};
         if (api_.submit_ui4_stream(ctx_, &ui4_stream, ui4_err, sizeof(ui4_err)) == 0) {
           ui4_stream_submitted = true;
+          lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance()
+              .recorder()
+              .AcknowledgeSubmittedFrame(ui4_stream.frame_index);
         }
       }
       if (p.ui4_lockstep_exact && (p.ui4_frame_seq % 120u) == 0u) {

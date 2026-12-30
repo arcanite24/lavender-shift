@@ -277,12 +277,19 @@ def assemble_paired_frames(
 
         im = Image.open(ppm_path)
         w, h = im.size
-        is_compare5_rgb = (w == 2560 and h == 720)
+        is_compare5_rgb = (w >= 2560 and (w % 2) == 0 and (w // 2) * 9 == h * 16)
         if is_compare5_rgb:
-            xenos_im = _rgb_over_black_to_active_rgba(im.crop((0, 0, 1280, 720)))
-            native_split_im = _rgb_over_black_to_active_rgba(im.crop((1280, 0, 2560, 720)))
-        elif w == 1280 and h == 720:
-            xenos_im = _rgb_over_black_to_active_rgba(im)
+            half_w = w // 2
+            left_im = im.crop((0, 0, half_w, h))
+            right_im = im.crop((half_w, 0, w, h))
+            if (half_w, h) != (1280, 720):
+                left_im = left_im.resize((1280, 720), Image.Resampling.BILINEAR)
+                right_im = right_im.resize((1280, 720), Image.Resampling.BILINEAR)
+            xenos_im = _rgb_over_black_to_active_rgba(left_im)
+            native_split_im = _rgb_over_black_to_active_rgba(right_im)
+        elif w >= 1280 and w * 9 == h * 16:
+            single_im = im if (w, h) == (1280, 720) else im.resize((1280, 720), Image.Resampling.BILINEAR)
+            xenos_im = _rgb_over_black_to_active_rgba(single_im)
             native_split_im = None
         else:
             continue
@@ -559,10 +566,10 @@ def main() -> int:
         return proc.returncode
 
     result_json_path = run_dir / "result.json"
-    if proc.stdout.strip():
-        result = json.loads(proc.stdout)
-    elif result_json_path.is_file():
+    if result_json_path.is_file():
         result = json.loads(result_json_path.read_text(encoding="utf-8"))
+    elif proc.stdout.strip():
+        result = json.loads(proc.stdout)
     else:
         sys.stderr.write("error: run-fh2-render-test.py produced no result JSON\n")
         return 1

@@ -1164,6 +1164,22 @@ void TestSlice2WmvColorGradeAndRawRgbaUpload() {
   assert(run_frame(912u) == 1u);  // version bumped -> re-uploaded!
   rec.ResetUploadedTextureCache();
   assert(run_frame(913u) == 1u);  // cache cleared -> re-uploaded!
+
+  // Consumer-ACK mode: unacknowledged frames (e.g. boot/loading frames dropped before
+  // native rendering starts) MUST keep emitting UPLOAD_RGBA_TEX until the GPU consumer
+  // confirms delivery via AcknowledgeSubmittedFrame(frame_index).
+  rec.ResetUploadedTextureCache();
+  rec.SetRequireUploadAck(true);
+  assert(run_frame(603u) == 1u);  // boot frame, not yet consumed by native GPU
+  assert(run_frame(604u) == 1u);  // still unacknowledged -> must re-emit
+  assert(run_frame(638u) == 1u);  // first native frame receives the upload
+  rec.AcknowledgeSubmittedFrame(638u);
+  assert(run_frame(639u) == 0u);  // acknowledged -> zero redundant uploads
+  reg.RegisterRawRgba(kMovieTex, 4u, 4u, rgba, /*is_srgb=*/true, "FH2_Intro.wmv");
+  assert(run_frame(640u) == 1u);  // version bump -> re-emits until ACKed
+  assert(run_frame(641u) == 1u);  // frame 640 dropped -> still re-emits
+  rec.AcknowledgeSubmittedFrame(641u);
+  assert(run_frame(642u) == 0u);  // ACKed -> stops re-emitting
 }
 
 void TestSlice3PresentationCustomExtWire() {
