@@ -51,9 +51,46 @@ class TestFh2AudioParityHarness(unittest.TestCase):
                 native_audio=True, timeout=180, extra_args=[],
             )
             self.assertIn("--game-argument=--lavender_native_audio=false", cmd_o)
+            self.assertIn("--game-argument=--lavender_fmod_stereo=false", cmd_o)
+            self.assertIn("--game-argument=--lavender_fmod_stereo_auto=false", cmd_o)
             self.assertIn("--game-argument=--lavender_native_audio=true", cmd_n)
+            self.assertNotIn("--game-argument=--lavender_fmod_stereo=false", cmd_n)
             self.assertTrue(any(a.startswith("--game-argument=--lavender_audio_dump_wav=") for a in cmd_o))
             self.assertTrue(any(a.startswith("--game-argument=--lavender_audio_stem_log=") for a in cmd_n))
+
+    def test_armed_only_telemetry_paused_masking_and_variable_fps_skip_time(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            jsonl = tmp / "stems.jsonl"
+            out = tmp / "tel.json"
+            rows = []
+            # 10 unarmed warmup rows (should be excluded from rpm_series & track_series)
+            for i in range(10):
+                rows.append({
+                    "frame": i + 1, "valid_driving": True, "audio_capture_armed": False,
+                    "armed_elapsed_s": -1.0, "rpm": 7777.0, "radio_station": 0, "bus_gains": [1.0] * 22,
+                })
+            # 20 armed rows at variable FPS: 100 Hz for first 10 rows (0..0.1s), 10 Hz for next 10 (0.1..1.1s)
+            # Station flips at armed row 15 (t=0.6s); Pause mutes FocusCar (bus_gains[0]=0) on last 3 rows.
+            for j in range(20):
+                t = (j * 0.01) if j < 10 else (0.10 + (j - 10) * 0.10)
+                paused = j >= 17
+                rows.append({
+                    "frame": 11 + j, "valid_driving": True, "audio_capture_armed": True,
+                    "armed_elapsed_s": round(t, 4), "rpm": 1905.0 if paused else (1000.0 + t * 4000.0),
+                    "radio_station": 0 if j < 15 else 1,
+                    "bus_gains": ([0.0] + [1.0] * 21) if paused else ([1.0] * 22),
+                })
+            jsonl.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            tel = ah.build_diff_audio_telemetry(jsonl, out)
+            self.assertEqual(tel["armed_frames"], 20)
+            self.assertEqual(len(tel["rpm_series"]), 20)
+            self.assertNotIn(7777.0, tel["rpm_series"])
+            self.assertAlmostEqual(tel["skip_time_s"], 0.6, places=2)
+            # NC: Paused rows (FocusCar gain == 0) MUST have rpm masked to 0.0, not frozen 1905.
+            self.assertEqual(tel["rpm_series"][-1], 0.0)
+            # Midpoint in uniform wall-clock time (t ~ 0.5s) should track ~3000 RPM, not 100 Hz row index!
+            self.assertGreater(tel["rpm_series"][10], 2500.0)
 
     def test_self_test_green_and_red_negative_controls(self) -> None:
         res = subprocess.run(

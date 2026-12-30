@@ -691,6 +691,7 @@ class AudioBridgeState {
   void FlushStemLog() {
     std::lock_guard<std::mutex> lk(stem_mutex_);
     stem_log_flushed_ = true;
+    stem_armed_started_ = false;
     if (stem_ofs_.is_open()) {
       stem_ofs_.flush();
       stem_ofs_.close();
@@ -804,11 +805,21 @@ class AudioBridgeState {
       stem_log_opened_once_ = true;
     }
     const uint64_t fidx = ++stem_frame_seq_;
+    const bool armed_now = lavender_shift::guest_native::IsAudioDumpWavArmed();
+    double armed_elapsed_s = -1.0;
+    if (armed_now) {
+      const auto now_tp = std::chrono::steady_clock::now();
+      if (!stem_armed_started_) {
+        stem_armed_started_ = true;
+        stem_armed_t0_ = now_tp;
+      }
+      armed_elapsed_s = std::chrono::duration<double>(now_tp - stem_armed_t0_).count();
+    }
     char buf[1024];
     std::snprintf(
         buf, sizeof(buf),
         "{\"frame\":%llu,\"native_enabled\":%s,\"native_active\":%s,\"valid_driving\":%s,"
-        "\"audio_capture_armed\":%s,\"fmod_mode\":\"%s\","
+        "\"audio_capture_armed\":%s,\"armed_elapsed_s\":%.4f,\"fmod_mode\":\"%s\","
         "\"rpm\":%.2f,\"idle_rpm\":%.1f,\"redline_rpm\":%.1f,\"throttle\":%.4f,"
         "\"engine_torque\":%.4f,\"has_engine_torque\":%s,"
         "\"speed_mps\":%.3f,\"gear\":%d,\"shifting\":%s,\"other_car_count\":%zu,"
@@ -822,7 +833,8 @@ class AudioBridgeState {
         REXCVAR_GET(lavender_native_audio) ? "true" : "false",
         g_active.load(std::memory_order_acquire) ? "true" : "false",
         in.valid_driving ? "true" : "false",
-        lavender_shift::guest_native::IsAudioDumpWavArmed() ? "true" : "false",
+        armed_now ? "true" : "false",
+        armed_elapsed_s,
         lavender_shift::guest_native::IsFmodOutputInNativeMode() ? "native" : "guest",
         in.rpm, in.idle_rpm, in.redline_rpm, in.throttle,
         in.engine_torque, in.has_engine_torque ? "true" : "false",
@@ -1223,6 +1235,8 @@ class AudioBridgeState {
   std::ofstream stem_ofs_;
   bool stem_log_opened_once_ = false;
   bool stem_log_flushed_ = false;
+  bool stem_armed_started_ = false;
+  std::chrono::steady_clock::time_point stem_armed_t0_{};
   uint64_t stem_frame_seq_ = 0u;
   std::vector<std::string> pending_stem_events_;
 };

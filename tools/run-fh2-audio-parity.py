@@ -22,6 +22,7 @@ import math
 import subprocess
 import sys
 import tempfile
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,22 @@ def _linear_to_dbfs(val: float) -> float:
     return round(20.0 * math.log10(v), 2)
 
 
-def build_diff_audio_telemetry(stem_jsonl_path: Path, out_telemetry_path: Path) -> dict[str, Any]:
+def _wav_duration_seconds(wav_path: Path | None) -> float | None:
+    if wav_path is None or not wav_path.is_file():
+        return None
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            fr = wf.getframerate()
+            return (wf.getnframes() / float(fr)) if fr > 0 else None
+    except Exception:
+        return None
+
+
+def build_diff_audio_telemetry(
+    stem_jsonl_path: Path,
+    out_telemetry_path: Path,
+    wav_path: Path | None = None,
+) -> dict[str, Any]:
     """Convert lavender-shift per-frame audio stem JSONL to diff-audio.py v2 telemetry JSON."""
     rows: list[dict[str, Any]] = []
     if stem_jsonl_path.is_file():
@@ -58,8 +74,6 @@ def build_diff_audio_telemetry(stem_jsonl_path: Path, out_telemetry_path: Path) 
             except Exception:
                 continue
 
-    rpm_series: list[float] = []
-    track_series: list[int] = []
     active_events: list[str] = []
     stem_peaks: dict[str, float] = {
         "engine": 0.0,
@@ -71,34 +85,25 @@ def build_diff_audio_telemetry(stem_jsonl_path: Path, out_telemetry_path: Path) 
         "vo": 0.0,
         "reverb_wet": 0.0,
     }
-    skip_time_s: float | None = None
-    skip_row_idx: int | None = None
     first_armed_idx: int | None = None
     armed_frames = 0
     fmod_native_frames = 0
     native_active_frames = 0
     first_native_ready_frame: int | None = None
-    prev_station: int | None = None
+    armed_rows: list[dict[str, Any]] = []
 
     for idx, r in enumerate(rows):
         if bool(r.get("audio_capture_armed", False)):
             armed_frames += 1
             if first_armed_idx is None:
                 first_armed_idx = idx
+            armed_rows.append(r)
         if r.get("fmod_mode") == "native":
             fmod_native_frames += 1
         if bool(r.get("native_active", False)):
             native_active_frames += 1
             if first_native_ready_frame is None:
                 first_native_ready_frame = int(r.get("frame", idx + 1) or (idx + 1))
-        rpm = float(r.get("rpm", 0.0) or 0.0)
-        rpm_series.append(round(rpm, 2))
-        st = int(r.get("radio_station", -1) if r.get("radio_station") is not None else -1)
-        track_series.append(st)
-        if prev_station is not None and st >= 0 and prev_station >= 0 and st != prev_station and skip_row_idx is None:
-            skip_row_idx = idx
-        if st >= 0:
-            prev_station = st
 
         out_rms = float(r.get("output_rms", 0.0) or 0.0)
         gains = r.get("bus_gains") or []
@@ -127,12 +132,64 @@ def build_diff_audio_telemetry(stem_jsonl_path: Path, out_telemetry_path: Path) 
             if str(ev).startswith("vo:") or str(ev).startswith("ui:"):
                 stem_peaks["vo"] = max(stem_peaks["vo"], out_rms * g_at(18))
 
-    # Compute skip_time_s relative to the first armed `audiocapture` row so diff-audio.py
-    # never indexes past EOF once WAV recording starts mid-scenario (frame 840).
-    if skip_row_idx is not None:
-        base_idx = first_armed_idx if first_armed_idx is not None else 0
-        if skip_row_idx >= base_idx:
-            skip_time_s = round((skip_row_idx - base_idx) / 60.0, 3)
+    # Align rpm_series, track_series, and skip_time_s strictly to armed WAV capture rows so
+    # pre-capture warmup rows never time-shift telemetry relative to the recorded WAV.
+    series_rows = armed_rows if armed_rows else rows
+    prev_station: int | None = None
+    if armed_rows and first_armed_idx:
+        for r in rows[:first_armed_idx]:
+            st0 = int(r.get("radio_station", -1) if r.get("radio_station") is not None else -1)
+            if st0 >= 0:
+                prev_station = st0
+
+    raw_rpm: list[float] = []
+    raw_track: list[int] = []
+    raw_elapsed: list[float] = []
+    have_elapsed = bool(series_rows)
+    skip_pos: int | None = None
+    skip_elapsed_s: float | None = None
+
+    for pos, r in enumerate(series_rows):
+        gains = r.get("bus_gains") or []
+        focus_gain = float(gains[0]) if len(gains) > 0 else 1.0
+        engine_audible = bool(r.get("valid_driving", False)) and focus_gain > 0.01
+        rpm = float(r.get("rpm", 0.0) or 0.0) if engine_audible else 0.0
+        raw_rpm.append(round(rpm, 2))
+        st = int(r.get("radio_station", -1) if r.get("radio_station") is not None else -1)
+        raw_track.append(st)
+        el = r.get("armed_elapsed_s")
+        el_f = float(el) if el is not None else -1.0
+        if el_f < 0.0:
+            have_elapsed = False
+        raw_elapsed.append(el_f)
+        if prev_station is not None and st >= 0 and prev_station >= 0 and st != prev_station and skip_pos is None:
+            skip_pos = pos
+            if el_f >= 0.0:
+                skip_elapsed_s = el_f
+        if st >= 0:
+            prev_station = st
+
+    wav_dur_s = _wav_duration_seconds(wav_path)
+    if have_elapsed and len(series_rows) >= 2 and raw_elapsed[-1] > 0.05:
+        t_src = np.asarray(raw_elapsed, dtype=np.float64)
+        total_t = wav_dur_s if (wav_dur_s is not None and wav_dur_s > 0.1) else float(t_src[-1])
+        t_uni = np.linspace(0.0, total_t, len(series_rows), dtype=np.float64)
+        rpm_interp = np.interp(t_uni, t_src, np.asarray(raw_rpm, dtype=np.float64))
+        idx_nn = np.clip(np.searchsorted(t_src, t_uni, side="left"), 0, len(raw_track) - 1)
+        rpm_series = [round(float(v), 2) for v in rpm_interp]
+        track_series = [int(raw_track[int(i)]) for i in idx_nn]
+    else:
+        rpm_series = raw_rpm
+        track_series = raw_track
+
+    skip_time_s: float | None = None
+    if skip_pos is not None:
+        if skip_elapsed_s is not None:
+            skip_time_s = round(skip_elapsed_s, 3)
+        elif wav_dur_s is not None and wav_dur_s > 0.0 and len(series_rows) > 0:
+            skip_time_s = round(wav_dur_s * (skip_pos / float(len(series_rows))), 3)
+        else:
+            skip_time_s = round(skip_pos / 60.0, 3)
 
     stems_dbfs = {k: _linear_to_dbfs(v) for k, v in stem_peaks.items()}
     payload: dict[str, Any] = {
@@ -186,6 +243,13 @@ def build_capture_command(
         f"--game-argument=--lavender_audio_dump_wav={wav_path}",
         f"--game-argument=--lavender_audio_stem_log={stem_log_path}",
     ]
+    if not native_audio:
+        # Force retail Xbox 360 5.1 FMOD output on the guest oracle so 2-ch host auto-stereo
+        # never drops Center/Surround engine pan channels from _CMT.xml (-4.8 dB regression).
+        cmd += [
+            "--game-argument=--lavender_fmod_stereo=false",
+            "--game-argument=--lavender_fmod_stereo_auto=false",
+        ]
     for a in extra_args:
         cmd.append(f"--game-argument={a}")
     return cmd
@@ -268,17 +332,20 @@ def run_self_test() -> int:
         mod.write_wav_multichannel(n_wav, sr, stereo, bit_depth=16)
 
         # Write realistic per-frame stem telemetry JSONL (rows 0..29 unarmed, 30..119 armed,
-        # station switch at row 90 -> skip_time_s relative to armed row 30 == (90-30)/60 == 1.0s!).
+        # station switch at armed row 45 -> elapsed 1.0s at 45 Hz variable FPS!).
         o_jsonl = tmp / "oracle_stems.jsonl"
         n_jsonl = tmp / "native_stems.jsonl"
         lines = []
         for i in range(120):
-            rpm = 900.0 + i * 50.0
-            st = 0 if i < 90 else 1
+            armed = i >= 30
+            el = ((i - 30) / 45.0) if armed else -1.0
+            rpm = 900.0 + ((i - 30) / 89.0) * 6000.0 if armed else 900.0
+            st = 0 if i < 75 else 1
             row = {
                 "frame": i + 1,
                 "valid_driving": True,
-                "audio_capture_armed": i >= 30,
+                "audio_capture_armed": armed,
+                "armed_elapsed_s": round(el, 4),
                 "fmod_mode": "native" if i >= 10 else "guest",
                 "native_active": i >= 10,
                 "rpm": rpm,
@@ -298,10 +365,11 @@ def run_self_test() -> int:
 
         o_tel = tmp / "oracle.telemetry.json"
         n_tel = tmp / "native.telemetry.json"
-        tel = build_diff_audio_telemetry(o_jsonl, o_tel)
-        build_diff_audio_telemetry(n_jsonl, n_tel)
-        assert tel["frame_count"] == 120 and tel["skip_time_s"] == 1.0, tel
+        tel = build_diff_audio_telemetry(o_jsonl, o_tel, wav_path=o_wav)
+        build_diff_audio_telemetry(n_jsonl, n_tel, wav_path=n_wav)
+        assert tel["frame_count"] == 120 and abs(tel["skip_time_s"] - 1.0) < 0.01, tel
         assert tel["armed_frames"] == 90 and tel["first_armed_row"] == 30, tel
+        assert len(tel["rpm_series"]) == 90 and len(tel["music_track_index_series"]) == 90, tel
         assert tel["fmod_native_frames"] == 110 and tel["first_native_ready_frame"] == 11, tel
         assert all(v > -45.0 for v in tel["stems_dbfs"].values()), tel["stems_dbfs"]
 
@@ -397,8 +465,8 @@ def main() -> int:
 
     o_tel_path = args.out_dir / "oracle.telemetry.json"
     n_tel_path = args.out_dir / "native.telemetry.json"
-    o_tel = build_diff_audio_telemetry(oracle_dir / "stem_telemetry.jsonl", o_tel_path)
-    n_tel = build_diff_audio_telemetry(native_dir / "stem_telemetry.jsonl", n_tel_path)
+    o_tel = build_diff_audio_telemetry(oracle_dir / "stem_telemetry.jsonl", o_tel_path, wav_path=o_wav)
+    n_tel = build_diff_audio_telemetry(native_dir / "stem_telemetry.jsonl", n_tel_path, wav_path=n_wav)
 
     diff_json = args.out_dir / "diff_audio_v2.json"
     rc, diff_rep = run_diff_audio_v2(
