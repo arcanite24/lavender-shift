@@ -149,8 +149,9 @@ bool SkipAiStep(PPCContext& ctx, uint8_t* base, uint32_t body) {
   const uint32_t interval = AiInterval();
   std::lock_guard lock(ai_mutex);
   const auto now = std::chrono::steady_clock::now();
-  if (now - ai_since >= std::chrono::seconds(2)) {
-    // Cars come and go between events; look them up again.
+  if (ai_bodies.size() > 96u && now - ai_since >= std::chrono::seconds(2)) {
+    // Only clear stale body cache when it grows beyond active cars so physics workers
+    // do not stall every 2 s re-scanning all 64 cars under ai_mutex.
     ai_since = now;
     ai_bodies.clear();
     ai_count = 0;

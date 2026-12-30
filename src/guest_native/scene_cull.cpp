@@ -191,7 +191,8 @@ bool SelectiveCullActive() {
 }
 int SkipWorld() { return REXCVAR_GET(lavender_debug_skip_world); }
 bool Enabled() {
-  return REXCVAR_GET(lavender_native_scene_cull) || SelectiveCullActive() || SkipWorld() != 0;
+  return REXCVAR_GET(lavender_native_scene_cull) || SelectiveCullActive() || SkipWorld() != 0 ||
+         lavender_shift::native_renderer::forzatech_bridge::ShouldBypassGuest3dDisplayLists();
 }
 bool SkipAssetsEnabled() { return (SkipWorld() & 1) != 0; }
 
@@ -918,7 +919,8 @@ void Apply(const Mem& m, const Plan& plan) {
 }
 
 bool CullNative(PPCContext& ctx, uint8_t* base) {
-  if (SkipWorld() & 4) {
+  if ((SkipWorld() & 4) ||
+      lavender_shift::native_renderer::forzatech_bridge::ShouldBypassGuest3dDisplayLists()) {
     ctx.r3.u64 = 0;
     return true;
   }
@@ -1249,7 +1251,14 @@ void ModelPassCull(ModelEffects& fx, uint32_t renderer, uint32_t reference, int3
 
 bool ModelCullNative(PPCContext& ctx, uint8_t* base) {
   if (SkipWorld() & 2) return true;
-  if (!REXCVAR_GET(lavender_native_scene_cull) && !SelectiveCullActive()) return false;
+  const bool native_bypass =
+      lavender_shift::native_renderer::forzatech_bridge::ShouldBypassGuest3dDisplayLists();
+  // Match FH1: fast-return before ResolveModel() on bypassed non-main passes (0..8, 10..14, 24),
+  // while keeping pass 9 authoritative so crowd/animated .pgeo visibility stays intact.
+  if (native_bypass && ctx.r5.s32 != 9) return true;
+  if (!native_bypass && !REXCVAR_GET(lavender_native_scene_cull) && !SelectiveCullActive()) {
+    return false;
+  }
   ModelEffects fx{ctx, base, Mem{base}, nullptr};
   ModelPassCull(fx, ctx.r3.u32, ctx.r4.u32, ctx.r5.s32, ctx.r6.u32, ctx.r7.u8);
   return true;

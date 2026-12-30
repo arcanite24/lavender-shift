@@ -897,17 +897,9 @@ void LavenderGateSimulationStep(PPCRegister& r11) {
 void LavenderTraceDlcSqlPrepare(PPCRegister& r3, PPCRegister& r15, PPCRegister& r30) {
   static std::atomic<uint32_t> count{0};
   if (lavender_shift::diagnostics::IsCpuProfilerEnabled()) {
+    // Mid-function hook at prepare return: count queries only (do not attribute inter-arrival
+    // gaps across frames to sql_query_ms, which fabricated 1-query spikes).
     lavender_shift::diagnostics::RecordCpuSqlQueryCall();
-    thread_local int64_t prev_prepare_ns = 0;
-    const int64_t now_ns = lavender_shift::diagnostics::CpuProfilerSteadyNowNs();
-    if (prev_prepare_ns > 0) {
-      const int64_t delta_ns = now_ns - prev_prepare_ns;
-      if (delta_ns > 0 && delta_ns < 500'000'000ll) {
-        lavender_shift::diagnostics::AddCpuStageNs(
-            lavender_shift::diagnostics::CpuStage::kSqlQuery, delta_ns);
-      }
-    }
-    prev_prepare_ns = now_ns;
   }
   if (REXCVAR_GET(lavender_game_db_indexes)) AfterRestrictionsView(r15.u32, r30.u32);
   if (REXCVAR_GET(lavender_sql_profile)) ProfileSqlPrepare(r30.u32);

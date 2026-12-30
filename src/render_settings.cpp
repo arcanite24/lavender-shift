@@ -38,8 +38,8 @@
 
 REXCVAR_DEFINE_DOUBLE(lavender_env_map_rate, 1.0, "Lavender Shift",
                       "Scale how often the dynamic cube map cars reflect is redrawn "
-                      "(1: the game's rate, 0: never)")
-    .range(0.0, 1.0);
+                      "(1: full rate, >1: multi-face per frame, 0: never)")
+    .range(0.0, 6.0);
 REXCVAR_DEFINE_BOOL(lavender_shadows, true, "Lavender Shift",
                     "Draw the sun's shadows. Off applies only by day, while the cars' "
                     "lights are off, and keeps the screen's shadow mask lit");
@@ -170,13 +170,19 @@ uint32_t World() { return g_world.load(std::memory_order_relaxed); }
 void Apply() {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_scenarios.empty()) return;
-  const float rate = float(REXCVAR_GET(lavender_env_map_rate));
-  if (rate != g_applied_env_rate) {
-    for (const RenderScenario& scenario : g_scenarios) SetEnvMapRate(scenario, rate);
-    g_applied_env_rate = rate;
-    REXLOG_INFO("Reflection updates x{:.2f} ({} render scenarios)", rate, g_scenarios.size());
+  const bool native_bypass =
+      lavender_shift::native_renderer::forzatech_bridge::ShouldBypassGuest3dDisplayLists();
+  // Match FH1 (graphics_hooks.cpp): disable guest Xenos dynamic cubemap passes
+  // while Native ForzaTech bypasses guest 3D display lists; restore when leaving bypass.
+  const float guest_rate =
+      native_bypass ? 0.0f : std::clamp(float(REXCVAR_GET(lavender_env_map_rate)), 0.0f, 1.0f);
+  if (guest_rate != g_applied_env_rate) {
+    for (const RenderScenario& scenario : g_scenarios) SetEnvMapRate(scenario, guest_rate);
+    g_applied_env_rate = guest_rate;
+    REXLOG_INFO("Reflection updates x{:.2f} ({} render scenarios, native_bypass={})", guest_rate,
+                g_scenarios.size(), native_bypass ? 1 : 0);
   }
-  if (lavender_shift::native_renderer::forzatech_bridge::ShouldBypassGuest3dDisplayLists()) {
+  if (native_bypass) {
     if (!g_shadows_skipped) {
       for (const RenderScenario& scenario : g_scenarios) SetShadowsSkipped(scenario, true);
       g_shadows_skipped = true;

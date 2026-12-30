@@ -110,8 +110,9 @@ struct Entry {
   uint32_t skipped = 0;
   float carried = 0.0f;
   uint8_t flag = 0;
+  uint64_t last_seen_drain = 0;
 };
-constexpr size_t kMaxEntries = 64;
+constexpr size_t kMaxEntries = 128;
 struct State {
   std::array<Entry, kMaxEntries> entries{};
   size_t count = 0;
@@ -119,6 +120,9 @@ struct State {
   float frame_time = 0.0f;  // the last frame time a timed update was given
   double drain_seconds = 0.0;  // mean host time between drains
   std::chrono::steady_clock::time_point last_drain{};
+  uint64_t drain_seq = 0;
+  uint32_t car_phase_cursor = 0;
+  uint32_t isolation_refresh_ticks = 0;
 };
 State state;
 std::atomic<int32_t> g_guest_radio_station{-1};
@@ -222,6 +226,7 @@ uint32_t Interval() {
 
 // Called on each engine update: a running mean of the time between drains.
 void NoteDrain() {
+  ++state.drain_seq;
   const auto now = std::chrono::steady_clock::now();
   if (state.last_drain != std::chrono::steady_clock::time_point{}) {
     const double seconds = std::chrono::duration<double>(now - state.last_drain).count();
@@ -233,20 +238,42 @@ void NoteDrain() {
   state.last_drain = now;
 }
 
-Entry* Find(uint32_t command, uint32_t object, bool insert) {
+Entry* Find(uint32_t command, uint32_t object, bool insert, uint32_t interval) {
   for (size_t i = 0; i < state.count; ++i) {
     Entry& e = state.entries[i];
-    if (e.object == object && e.command == command) return &e;
+    if (e.object == object && e.command == command) {
+      e.last_seen_drain = state.drain_seq;
+      return &e;
+    }
   }
-  if (!insert || state.count == kMaxEntries) return nullptr;
-  Entry& e = state.entries[state.count++];
+  if (!insert) return nullptr;
+  Entry* slot = nullptr;
+  if (state.count < kMaxEntries) {
+    slot = &state.entries[state.count++];
+  } else {
+    // Evict the least-recently-seen entry so long open-world sessions with >60 cars never
+    // saturate the throttle table and fall back to running unthrottled every drain.
+    size_t victim = 0;
+    for (size_t i = 1; i < state.count; ++i) {
+      if (state.entries[i].last_seen_drain < state.entries[victim].last_seen_drain) victim = i;
+    }
+    if (state.entries[victim].carried != 0.0f && state.carrying > 0u) --state.carrying;
+    slot = &state.entries[victim];
+  }
+  Entry& e = *slot;
   e = Entry{};
   e.object = object;
   e.command = command;
-  // Stagger initial phases across commands so car_models (0), slot52 (2), and
-  // slot64 (3) never collide on the same CAudioThread tick as engine (1).
-  static constexpr uint32_t kInitialPhase[4] = {3u, ~0u, 7u, 11u};
-  e.skipped = (command < 4u) ? kInitialPhase[command] : ~0u;
+  e.last_seen_drain = state.drain_seq;
+  // Stagger car_models (command 0) across ticks [0..interval-1] so 45-60 active cars never
+  // wake up in a synchronized thundering-herd spike on the same CAudioThread drain.
+  if (command == 0u) {
+    const uint32_t span = interval > 1u ? interval : 1u;
+    e.skipped = (state.car_phase_cursor++) % span;
+  } else {
+    static constexpr uint32_t kInitialPhase[4] = {3u, ~0u, 7u, 11u};
+    e.skipped = (command < 4u) ? kInitialPhase[command] : ~0u;
+  }
   return &e;
 }
 
@@ -427,7 +454,7 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
     }
     return false;
   }
-  Entry* e = Find(kIndex, object, on);
+  Entry* e = Find(kIndex, object, on, interval);
   if (e == nullptr) return false;
   const bool flag_changed = c.flagged && *Host(base, ctx.r4.u32 + 8) != e->flag;
   if (on && !flag_changed && !native_toggled && e->skipped + 1 < interval) {
@@ -442,7 +469,9 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
   if constexpr (kIndex == 1) {
     if (isolate_guest) {
       __imp__sub_824F81E0(ctx, base);
-      ApplyGuestCategoryIsolation(ctx, base, true);
+      if (native_toggled || (++state.isolation_refresh_ticks & 7u) == 0u) {
+        ApplyGuestCategoryIsolation(ctx, base, true);
+      }
       g_guest_vo_passthrough.store(true, std::memory_order_release);
       g_last_native_audio_on_thread = true;
       return true;
@@ -450,6 +479,7 @@ bool Gate(PPCContext& ctx, uint8_t* base) {
     if (g_last_native_audio_on_thread ||
         g_guest_vo_passthrough.exchange(false, std::memory_order_acq_rel)) {
       g_last_native_audio_on_thread = false;
+      state.isolation_refresh_ticks = 0u;
       __imp__sub_824F81E0(ctx, base);
       ApplyGuestCategoryIsolation(ctx, base, false);
       return true;

@@ -17,6 +17,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdint>
+#include <thread>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
 #endif
@@ -105,24 +106,29 @@ bool SleepIdle(PPCContext& ctx, uint8_t* base) {
       rex::thread::WaitUntil(t0 + std::chrono::microseconds(sleep_us));
     } else {
       // Windows SetWaitableTimer floors to ~542 us even for 25 us requests.
-      // Poll the exact TU2 published-frame counter with _mm_pause() up to 500 us
-      // (then return to SleepEx(0, TRUE) for APC delivery) so render wakes in <1 us.
-      constexpr uint32_t kCapUs = 500u;
-      const auto deadline = t0 + std::chrono::microseconds(kCapUs);
+      // Poll the exact TU2 published-frame counter briefly with _mm_pause() (up to
+      // clamp(sleep_us, 25..60) us) for <1 us frame-ready wake, then yield the core
+      // so simulation/physics/audio/Vulkan threads are never starved when step_gate holds.
+      const uint32_t spin_cap_us = sleep_us < 60u ? sleep_us : 60u;
+      const auto deadline = t0 + std::chrono::microseconds(spin_cap_us);
       uint32_t spins = 0u;
       while (true) {
         if (can_poll && GuestQueueReady(base, r24, last_rendered, mode_flag)) {
           woke_early = true;
           break;
         }
-        if (((++spins) & 63u) == 0u && std::chrono::steady_clock::now() >= deadline) {
+        if (((++spins) & 31u) == 0u && std::chrono::steady_clock::now() >= deadline) {
           break;
         }
 #if defined(_M_X64) || defined(__x86_64__)
         _mm_pause();
 #endif
       }
-      if (woke_early) prof.sleep_wakes.fetch_add(1u, std::memory_order_relaxed);
+      if (woke_early) {
+        prof.sleep_wakes.fetch_add(1u, std::memory_order_relaxed);
+      } else {
+        std::this_thread::yield();
+      }
     }
     prof.sleep_calls.fetch_add(1u, std::memory_order_relaxed);
     prof.sleep_ns.fetch_add(
