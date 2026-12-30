@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -107,6 +108,15 @@ class Ui4PassiveBridge {
   void MaybeLogElideStats(uint32_t frame_index) const noexcept;
   std::filesystem::path DumpDirectory() const;
 
+  void SetUserDataRoot(const std::filesystem::path& root) {
+    std::lock_guard<std::mutex> lock(path_mutex_);
+    user_data_root_ = root;
+  }
+  std::filesystem::path UserDataRoot() const {
+    std::lock_guard<std::mutex> lock(path_mutex_);
+    return user_data_root_;
+  }
+
   // Test-only override: -1 = follow lavender_ui4_native_elide cvar, 0 = force off, 1 = force on.
   void SetNativeElideOverrideForTest(int mode) noexcept {
     elide_test_override_.store(mode, std::memory_order_release);
@@ -146,6 +156,8 @@ class Ui4PassiveBridge {
   std::atomic<int> elide_test_override_{-1};
   std::atomic<uint64_t> xenos_ui4_draws_elided_{0u};
   std::atomic<uint64_t> xenos_ui4_draws_submitted_{0u};
+  mutable std::mutex path_mutex_;
+  std::filesystem::path user_data_root_;
 };
 
 }  // namespace lavender_shift::native_renderer::ui4_bridge

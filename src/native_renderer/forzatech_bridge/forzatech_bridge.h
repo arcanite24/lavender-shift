@@ -10,6 +10,8 @@ namespace rex::system {
 class IGraphicsSystem;
 }
 
+struct ShiftCarThumbnailDesc;
+
 namespace lavender_shift::native_renderer::forzatech_bridge {
 
 struct MountConfig {
@@ -184,6 +186,22 @@ void ClearParticleSystemManager(uint32_t pmgr_guest_addr);
 // Opt-in Wave P2-5: forwards a packed ShiftUi4FixedFuncCommandStream to
 // shift_render_submit_ui4_stream when lavender_ui4_passive_capture is enabled.
 void SubmitUi4CommandStream(const void* stream_ptr);
+
+// Slice 6: offscreen native car thumbnail render (UIThumbnail 302 / UIThumBig 303)
+// and per-car digital gauge texture bindings (Render ABI v30).
+bool RenderNativeCarThumbnailRgba(const ::ShiftCarThumbnailDesc& desc,
+                                  std::vector<uint8_t>& out_rgba,
+                                  std::string* err_out = nullptr);
+bool SetCarDigitalGaugeRgba(uint64_t stable_id, const uint8_t* rgba, uint32_t width,
+                            uint32_t height, std::string* err_out = nullptr);
+bool SetCarDigitalGaugeBlocks(uint64_t stable_id, const uint8_t* data, size_t data_bytes,
+                              uint32_t width, uint32_t height, uint32_t format,
+                              std::string* err_out = nullptr);
+void ClearCarDigitalGauge(uint64_t stable_id);
+
+// Slice 5: guest livery bake completion generation counter for immediate showroom/world refresh.
+void NotifyGuestLiveryBakeCompleted() noexcept;
+uint64_t GetGuestLiveryBakeGeneration() noexcept;
 
 // When HostUi displays a full-screen native retail UI4 menu (e.g., Settings),
 // suppress guest UI4 stream playback (and legacy HUD overlay) so the guest

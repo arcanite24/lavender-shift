@@ -11,7 +11,15 @@
 #include "native_renderer/ui4_bridge/ui4_command_recorder.h"
 #include "native_renderer/ui4_bridge/ui4_command_stream_abi.h"
 #include "native_renderer/ui4_bridge/ui4_passive_hooks.h"
+#include "native_renderer/ui4_bridge/ui4_simple_model.h"
 #include "native_renderer/ui4_bridge/ui4_texture_registry.h"
+#include "native_renderer/ui4_bridge/ui4_wmv_color_grade.h"
+#if defined(LAVENDER_UI4_FULL_SLICE_CPP_TESTS) && LAVENDER_UI4_FULL_SLICE_CPP_TESTS
+#include "native_renderer/forzatech_bridge/presentation_showroom.h"
+#include "native_renderer/ui4_bridge/ui4_livery_baker.h"
+#include "native_renderer/ui4_bridge/ui4_profile_thumbnail.h"
+#include "native_renderer/ui4_bridge/ui4_thumbnail_writeback.h"
+#endif
 
 using namespace lavender_shift::native_renderer::ui4_bridge;
 
@@ -993,6 +1001,485 @@ void TestWave13Ui4ElideGateLogFormatAndZeroXenosPolicies() {
   assert(mat.diffuse[2] > 0.10f);
 }
 
+void TestSlice1MapPassOpcodesAndNegativeControls() {
+  Ui4TextureRegistry reg;
+  constexpr uint64_t kMapRtt = 0x88330000u;
+  constexpr uint64_t kIconTex = 0x88330010u;
+  reg.RegisterRtt(kMapRtt, SHIFT_UI4_TEX_MAP_RT, "map render texture", false, 512u, 512u);
+  reg.RegisterXds(kIconTex, "HUD/MapIcons.xds", true, 256u, 256u);
+
+  Ui4CommandRecorder rec(&reg);
+  rec.ResetFrame(900u, 1280u, 720u);
+
+  // Record a full RTT map pass (opcodes 11..13) + a FF draw referencing kMapRtt.
+  RecordedMapPassBegin mpb{};
+  mpb.rtt_stable_id = kMapRtt;
+  mpb.width = 512u;
+  mpb.height = 512u;
+  mpb.use_rtt = 1u;
+  mpb.viewport[2] = 512.0f;
+  mpb.viewport[3] = 512.0f;
+  mpb.viewport[5] = 1.0f;
+  mpb.view_proj[0] = mpb.view_proj[5] = mpb.view_proj[10] = mpb.view_proj[15] = 1.0f;
+  rec.RecordMapPassBegin(mpb);
+
+  RecordedMapDraw md{};
+  md.shader_mode = 2u;  // RenderMap_SignedDistance (0x835FC388)
+  md.blend_mode = 0u;
+  md.debug_type_id = 0x835FC388u;
+  assert(reg.Resolve(kIconTex, md.tex));
+  md.chunk_alpha = 0.9f;
+  md.vertices = {
+      {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f}, 0xFFFFFFFFu},
+      {{10.0f, 0.0f, 0.0f}, {1.0f, 0.0f}, 0xFFFFFFFFu},
+      {{0.0f, 10.0f, 0.0f}, {0.0f, 1.0f}, 0xFFFFFFFFu},
+  };
+  md.indices = {0u, 1u, 2u};
+  // Negative control: empty draw is rejected cleanly.
+  RecordedMapDraw empty_md{};
+  rec.RecordMapDraw(empty_md);
+  rec.RecordMapDraw(md);
+  rec.RecordMapPassEnd(kMapRtt);
+
+  // Emit a custom map record with extended camera/viewport metadata.
+  RecordedCustomDraw cmap{};
+  cmap.opcode = SHIFT_UI4_CMD_CUSTOM_MAP;
+  cmap.handle = 1u;
+  cmap.rtt_stable_id = kMapRtt;
+  cmap.use_material_vp = 1u;
+  cmap.fov = 45.0f;
+  cmap.near_z = 1.0f;
+  cmap.far_z = 5000.0f;
+  cmap.label = "CUIMapRenderer";
+  rec.RecordCustomDetailed(cmap);
+
+  // Reference kMapRtt in a UI4 FF draw so persistent map pass is emitted before the draw.
+  const float tri[3 * 8] = {
+      0, 0, 0, 0, 0, 1, 0, 0,
+      100, 0, 0, 0, 0, 1, 1, 0,
+      0, 100, 0, 0, 0, 1, 0, 1,
+  };
+  rec.BeginRender(false, 2u, 0u, 1u);
+  rec.SetTexture(false, 0u, kMapRtt, true);
+  rec.SetTextureColorOp(false, 0u, 4u, 2u, 1u);
+  rec.DrawPrimitive(false, 4u, 0u, 1u, 3u, reinterpret_cast<const uint8_t*>(tri), sizeof(tri));
+  rec.EndRender(false);
+
+  const auto stream = rec.BuildCommandStream(0u);
+  std::vector<ShiftUi4CmdOpcode> ops;
+  assert(Ui4CommandRecorder::ParseBinaryStreamOpcodes(stream, ops));
+  bool saw_begin = false, saw_draw = false, saw_end = false, saw_custom = false;
+  for (auto op : ops) {
+    if (op == SHIFT_UI4_CMD_MAP_PASS_BEGIN) saw_begin = true;
+    if (op == SHIFT_UI4_CMD_MAP_DRAW) saw_draw = true;
+    if (op == SHIFT_UI4_CMD_MAP_PASS_END) saw_end = true;
+    if (op == SHIFT_UI4_CMD_CUSTOM_MAP) saw_custom = true;
+  }
+  assert(saw_begin && saw_draw && saw_end && saw_custom);
+
+  // Verify JSON export contains map pass metadata.
+  const std::string json = rec.ExportFrameJson();
+  assert(json.find("\"shader_mode\":2") != std::string::npos);
+
+  // Negative control: unreferenced RTT map pass on a subsequent frame MUST NOT emit MAP_PASS_*.
+  rec.ResetFrame(901u, 1280u, 720u);
+  rec.BeginRender(false, 2u, 0u, 1u);
+  rec.ClearTexture(false, 0u);
+  rec.DrawPrimitive(false, 4u, 0u, 1u, 3u, reinterpret_cast<const uint8_t*>(tri), sizeof(tri));
+  rec.EndRender(false);
+  const auto stream2 = rec.BuildCommandStream(0u);
+  ops.clear();
+  assert(Ui4CommandRecorder::ParseBinaryStreamOpcodes(stream2, ops));
+  for (auto op : ops) {
+    assert(op != SHIFT_UI4_CMD_MAP_PASS_BEGIN && op != SHIFT_UI4_CMD_MAP_DRAW &&
+           op != SHIFT_UI4_CMD_MAP_PASS_END);
+  }
+}
+
+void TestSlice2WmvColorGradeAndRawRgbaUpload() {
+  // Verify retail BT.709 / BT.601 color-grade constants & PWL curve.
+  const auto c709 = BuildWmvColorGradeConstants(true, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f);
+  const auto c601 = BuildWmvColorGradeConstants(false, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f);
+  assert(ValidateWmvColorGradeConstants(c709));
+  assert(ValidateWmvColorGradeConstants(c601));
+  assert(!Near(c709.c0[1], c601.c0[1], 0.05f));
+
+  // Negative control: invalid luma scale fails validation.
+  auto bad_c = c709;
+  bad_c.c0[0] = -1.0f;
+  assert(!ValidateWmvColorGradeConstants(bad_c));
+
+  // Xenos PWL encode sanity: 0->0, 1->255, monotonic.
+  assert(LinearToXenosPwlU8(0.0f) == 0u);
+  assert(LinearToXenosPwlU8(1.0f) == 255u);
+  assert(LinearToXenosPwlU8(0.5f) > LinearToXenosPwlU8(0.1f));
+
+  // Convert a 4x4 synthetic YUV420 frame (mid-gray Y=128, V=128, U=128) to RGBA8.
+  std::vector<uint8_t> y_plane(4u * 4u, 128u);
+  std::vector<uint8_t> u_plane(2u * 2u, 128u);
+  std::vector<uint8_t> v_plane(2u * 2u, 128u);
+  std::vector<uint8_t> rgba;
+  ConvertGuestYuv420ToRgba(y_plane.data(), 4u, v_plane.data(), 2u, u_plane.data(), 2u, 4u, 4u,
+                           c709, rgba);
+  assert(rgba.size() == 4u * 4u * 4u);
+  assert(rgba[3] == 255u);
+  // Neutral chroma => R, G, B match closely.
+  assert(std::abs(int(rgba[0]) - int(rgba[1])) <= 2 && std::abs(int(rgba[1]) - int(rgba[2])) <= 2);
+
+  // Verify RegisterRawRgba emits SHIFT_UI4_CMD_UPLOAD_RGBA_TEX (opcode 9) once per version,
+  // skips duplicate frames, and re-emits when raw_version bumps.
+  Ui4TextureRegistry reg;
+  constexpr uint64_t kMovieTex = 0x88440000u;
+  reg.RegisterRtt(kMovieTex, SHIFT_UI4_TEX_MOVIE_YUV, "FH2_Intro.wmv", false, 4u, 4u);
+  reg.RegisterRawRgba(kMovieTex, 4u, 4u, rgba, /*is_srgb=*/true, "FH2_Intro.wmv");
+  RegisteredUi4Texture rinfo{};
+  assert(reg.Resolve(kMovieTex, rinfo));
+  assert(rinfo.kind == SHIFT_UI4_TEX_RAW_RGBA && rinfo.raw_version == 1u);
+
+  Ui4CommandRecorder rec(&reg);
+  const float tri[3 * 8] = {
+      0, 0, 0, 0, 0, 1, 0, 0,
+      128, 0, 0, 0, 0, 1, 1, 0,
+      0, 128, 0, 0, 0, 1, 0, 1,
+  };
+  auto run_frame = [&](uint64_t f) {
+    rec.ResetFrame(f, 1280u, 720u);
+    rec.BeginRender(false, 2u, 0u, 1u);
+    rec.SetTexture(false, 0u, kMovieTex, true);
+    rec.SetTextureColorOp(false, 0u, 4u, 2u, 1u);
+    rec.DrawPrimitive(false, 4u, 0u, 1u, 3u, reinterpret_cast<const uint8_t*>(tri), sizeof(tri));
+    rec.EndRender(false);
+    const auto s = rec.BuildCommandStream(0u);
+    std::vector<ShiftUi4CmdOpcode> ops;
+    assert(Ui4CommandRecorder::ParseBinaryStreamOpcodes(s, ops));
+    size_t uploads = 0u;
+    for (auto op : ops) {
+      if (op == SHIFT_UI4_CMD_UPLOAD_RGBA_TEX) ++uploads;
+    }
+    return uploads;
+  };
+  assert(run_frame(910u) == 1u);  // first upload
+  assert(run_frame(911u) == 0u);  // cached, no redundant upload
+  reg.RegisterRawRgba(kMovieTex, 4u, 4u, rgba, /*is_srgb=*/true, "FH2_Intro.wmv");
+  assert(run_frame(912u) == 1u);  // version bumped -> re-uploaded!
+  rec.ResetUploadedTextureCache();
+  assert(run_frame(913u) == 1u);  // cache cleared -> re-uploaded!
+}
+
+void TestSlice3PresentationCustomExtWire() {
+  Ui4CommandRecorder rec;
+  rec.ResetFrame(920u, 1280u, 720u);
+  RecordedCustomDraw cp{};
+  cp.opcode = SHIFT_UI4_CMD_CUSTOM_PRESENT;
+  cp.handle = 3u;
+  cp.rtt_stable_id = 0x88550000u;
+  cp.mask_tex_id = 0x88550010u;
+  cp.lighting_preset_id = 2u;
+  cp.rotate_90 = 1u;
+  cp.fov = 20.0f;
+  cp.near_z = 0.25f;
+  cp.far_z = 500.0f;
+  cp.label = "CUI4PresentationRenderer";
+  rec.RecordCustomDetailed(cp);
+
+  const auto s = rec.BuildCommandStream(0u);
+  assert(s.command_count == 1u);
+  std::vector<ShiftUi4CmdOpcode> ops;
+  assert(Ui4CommandRecorder::ParseBinaryStreamOpcodes(s, ops));
+  assert(ops.size() == 1u && ops[0] == SHIFT_UI4_CMD_CUSTOM_PRESENT);
+  ShiftUi4CmdCustomPresent cwire{};
+  std::memcpy(&cwire, s.command_bytes, sizeof(cwire));
+  assert(cwire.hdr.total_bytes >= sizeof(cwire) + sizeof(ShiftUi4CustomPresentExt));
+}
+
+void TestSlice4SimpleModelGeometryAndOverlayBytes() {
+  // Verify ComputeSimpleModelFitScale (FH2 TU2 0x82DD4430, threshold 1e-8f at 0x8200F4E4).
+  SimpleModelTransformParams tp{};
+  tp.world[0] = tp.world[5] = tp.world[10] = tp.world[15] = 1.0f;
+  tp.view[0] = tp.view[5] = tp.view[10] = tp.view[15] = 1.0f;
+  tp.proj[0] = tp.proj[5] = tp.proj[10] = tp.proj[15] = 1.0f;
+  tp.fit_scale[0] = 2.0f;
+  tp.fit_scale[1] = 2.0f;
+  tp.fit_scale[2] = 2.0f;
+  tp.aabb_min[0] = -1.0f;
+  tp.aabb_min[1] = -2.0f;
+  tp.aabb_min[2] = -0.5f;
+  tp.aabb_max[0] = 1.0f;
+  tp.aabb_max[1] = 2.0f;
+  tp.aabb_max[2] = 0.5f;
+  tp.fit_to_bounds = true;
+  // Dominant axis is Y (extent = 4.0) => fit_scale[1] / 4.0 = 0.5f.
+  assert(Near(ComputeSimpleModelFitScale(tp.aabb_min, tp.aabb_max, tp.fit_scale, tp.fit_to_bounds),
+              0.5f));
+
+  // Negative control: degenerate AABB (< 1e-8f) does NOT divide by zero.
+  SimpleModelTransformParams deg = tp;
+  deg.aabb_min[0] = deg.aabb_max[0] = 0.0f;
+  deg.aabb_min[1] = deg.aabb_max[1] = 0.0f;
+  deg.aabb_min[2] = deg.aabb_max[2] = 0.0f;
+  assert(Near(
+      ComputeSimpleModelFitScale(deg.aabb_min, deg.aabb_max, deg.fit_scale, deg.fit_to_bounds),
+      1.0f));
+
+  float wvp[16]{};
+  ComputeSimpleModelWvp(tp, wvp);
+  assert(Near(wvp[15], 1.0f));
+
+  float rgba[4]{};
+  UnpackGuestArgbBeToRgba(0x80FF4020u, rgba);
+  assert(Near(rgba[0], 1.0f, 1e-3f) && Near(rgba[3], 128.0f / 255.0f, 1e-3f));
+
+  // Expand a 4-vertex triangle strip (X360 prim_type=5) into 6 overlay32 vertices (2 triangles).
+  uint8_t vb_be[4 * 20]{};
+  auto put_v = [&](size_t idx, float x, float y, float z, float u, float v) {
+    WriteBeF32(vb_be + idx * 20 + 0, x);
+    WriteBeF32(vb_be + idx * 20 + 4, y);
+    WriteBeF32(vb_be + idx * 20 + 8, z);
+    WriteBeF32(vb_be + idx * 20 + 12, u);
+    WriteBeF32(vb_be + idx * 20 + 16, v);
+  };
+  put_v(0, 0, 0, 0, 0, 0);
+  put_v(1, 1, 0, 0, 1, 0);
+  put_v(2, 0, 1, 0, 0, 1);
+  put_v(3, 1, 1, 0, 1, 1);
+  const uint16_t strip_ib[4] = {0, 1, 2, 3};
+  std::vector<uint8_t> out_vb;
+  uint32_t out_cnt = 0u;
+  assert(ExpandSimpleModelIndexedToOverlay32(vb_be, sizeof(vb_be), 20u,
+                                             reinterpret_cast<const uint8_t*>(strip_ib), 4u, false,
+                                             5u, out_vb, out_cnt));
+  assert(out_cnt == 6u && out_vb.size() == 6u * 32u);
+
+  // Negative control: OOB index in strip MUST be skipped -> returns false when no valid tris remain.
+  const uint16_t bad_ib[3] = {0, 1, 99};
+  std::vector<uint8_t> bad_vb;
+  uint32_t bad_cnt = 0u;
+  assert(!ExpandSimpleModelIndexedToOverlay32(vb_be, sizeof(vb_be), 20u,
+                                              reinterpret_cast<const uint8_t*>(bad_ib), 3u, false,
+                                              4u, bad_vb, bad_cnt));
+
+  // Verify DRAW_OVERLAY wire record embeds the real expanded vertex bytes (not zeroed fallback!).
+  Ui4CommandRecorder rec;
+  rec.ResetFrame(930u, 1280u, 720u);
+  RecordedOverlayDraw ov{};
+  ov.prim_type = "quad";
+  ov.vertex_count = out_cnt;
+  ov.vertex_bytes = out_vb;
+  rec.OverlayDraw(ov);
+  const auto s = rec.BuildCommandStream(0u);
+  assert(s.command_count == 1u);
+  ShiftUi4CmdDrawOverlay dov{};
+  std::memcpy(&dov, s.command_bytes, sizeof(dov));
+  assert(dov.hdr.opcode == SHIFT_UI4_CMD_DRAW_OVERLAY && dov.vertex_count == 6u);
+  float vx1 = 0.0f;
+  std::memcpy(&vx1, s.command_bytes + sizeof(dov) + 32u, sizeof(vx1));
+  assert(Near(vx1, 1.0f));
+}
+
+#if defined(LAVENDER_UI4_FULL_SLICE_CPP_TESTS) && LAVENDER_UI4_FULL_SLICE_CPP_TESTS
+void TestSlice3PresentationShowroomFh2() {
+  using namespace lavender_shift::native_renderer::forzatech_bridge;
+  // Verify FH2 verified constants & studio track mapping.
+  assert(kGuestUi4ForzaUiManagerPtrAddr == 0x8342220Cu);
+  assert(kPresMgrSlotsBeginOfs == 4856u && kPresMgrSlotsEndOfs == 4860u);
+  assert(kGuestThumbnailManagerPtrAddr == 0x83427808u);
+  assert(ResolveInteractiveShowroomTrackId("UIAutoshow") == 300u);
+  assert(ResolveInteractiveShowroomTrackId("UIPaintshop") == 301u);
+  assert(ResolveInteractiveShowroomTrackId("UIWorkshop") == 304u);
+  // Negative controls: thumbnail studios & open world must NOT route as interactive showroom!
+  assert(ResolveInteractiveShowroomTrackId("UIThumbnail") == 0u);
+  assert(ResolveInteractiveShowroomTrackId("UIThumBig") == 0u);
+  assert(ResolveInteractiveShowroomTrackId("Anthem") == 0u);
+  assert(ResolveThumbnailStudioTrackId("UIThumbnail") == 302u);
+  assert(ResolveThumbnailStudioTrackId("UIThumBig") == 303u);
+
+  // Build synthetic big-endian guest memory proving DecodePresentationShowroom reads
+  // ForzaUI::CUI4ForzaUIManager (0x8342220C -> +4856..+4860) and env-map ready byte (+50).
+  struct FakeGuest {
+    std::vector<uint8_t> mem;
+    enum : uint32_t {
+      kBaseVa = 0x10000u,
+      kMgrVa = 0x10100u,
+      kSlotsVecVa = 0x11F00u,
+      kSlotsVa = 0x12000u,
+      kSceneVa = 0x13000u,
+      kCarVa = 0x14000u,
+      kDrawCtxVa = 0x16000u,
+    };
+    static bool Read(void* u, uint32_t addr, void* out, size_t n) {
+      auto* self = static_cast<FakeGuest*>(u);
+      if (addr == kGuestUi4ForzaUiManagerPtrAddr && n == 4u) {
+        WriteBe32(static_cast<uint8_t*>(out), kMgrVa);
+        return true;
+      }
+      if (addr == kGuestThumbnailManagerPtrAddr && n == 4u) {
+        WriteBe32(static_cast<uint8_t*>(out), 0u);
+        return true;
+      }
+      if (addr < kBaseVa || addr + n > kBaseVa + self->mem.size()) return false;
+      std::memcpy(out, self->mem.data() + (addr - kBaseVa), n);
+      return true;
+    }
+    static bool Write(void* u, uint32_t addr, const void* src, size_t n) {
+      auto* self = static_cast<FakeGuest*>(u);
+      if (addr < kBaseVa || addr + n > kBaseVa + self->mem.size()) return false;
+      std::memcpy(self->mem.data() + (addr - kBaseVa), src, n);
+      return true;
+    }
+  };
+  FakeGuest g;
+  g.mem.assign(0x10000u, 0u);
+  auto write_u32 = [&](uint32_t va, uint32_t val) {
+    WriteBe32(g.mem.data() + (va - FakeGuest::kBaseVa), val);
+  };
+  auto write_str = [&](uint32_t va, const char* s) {
+    const size_t n = std::strlen(s);
+    std::memcpy(g.mem.data() + (va - FakeGuest::kBaseVa), s, n);
+    WriteBe32(g.mem.data() + (va - FakeGuest::kBaseVa) + 16u, static_cast<uint32_t>(n));
+    WriteBe32(g.mem.data() + (va - FakeGuest::kBaseVa) + 20u, 15u);
+  };
+  write_u32(FakeGuest::kMgrVa + kPresMgrSlotsBeginOfs, FakeGuest::kSlotsVecVa);
+  write_u32(FakeGuest::kMgrVa + kPresMgrSlotsEndOfs, FakeGuest::kSlotsVecVa + 4u);
+  write_u32(FakeGuest::kSlotsVecVa, FakeGuest::kSlotsVa);
+  write_u32(FakeGuest::kSlotsVa + kPresSlotSceneMgrOfs, FakeGuest::kSceneVa);
+  write_u32(FakeGuest::kSlotsVa + kPresSlotCarOfs, FakeGuest::kCarVa);
+  g.mem[FakeGuest::kSceneVa - FakeGuest::kBaseVa + kSceneMgrLoaded48Ofs] = 1u;
+  g.mem[FakeGuest::kSceneVa - FakeGuest::kBaseVa + kSceneMgrStreamed49Ofs] = 1u;
+  g.mem[FakeGuest::kSceneVa - FakeGuest::kBaseVa + kSceneMgrEnvMapReady50Ofs] = 0u;
+  write_str(FakeGuest::kSceneVa + kPresSceneTrackNameOfs, "UIAutoshow");
+  write_u32(FakeGuest::kCarVa + kPresCarIdOfs, 412u);
+  write_str(FakeGuest::kCarVa + kPresCarMediaNameOfs, "AUD_R8_13");
+  g.mem[FakeGuest::kCarVa - FakeGuest::kBaseVa + kPresCarVisibleOfs] = 1u;
+  WriteBeF32(g.mem.data() + (FakeGuest::kCarVa - FakeGuest::kBaseVa) + kPresCarAlphaOfs, 1.0f);
+
+  assert(!IsGuestThumbnailGeneratorActive(&FakeGuest::Read, &g));
+  assert(AdvancePresentationShowroomEnvMapReady(&FakeGuest::Read, &FakeGuest::Write, &g) == 1u);
+  assert(g.mem[FakeGuest::kSceneVa - FakeGuest::kBaseVa + kSceneMgrEnvMapReady50Ofs] == 1u);
+
+  PresentationShowroomSnapshot st{};
+  assert(DecodePresentationShowroom(&FakeGuest::Read, &g, FakeGuest::kMgrVa, FakeGuest::kDrawCtxVa,
+                                    1000u, st));
+  assert(st.track_id == 300u && st.car_id == 412u && std::string(st.media_name) == "AUD_R8_13");
+
+  // Negative control: degenerate all-zero draw context fails camera build cleanly.
+  float zero_m[16]{};
+  double vp[16]{}, eye[3]{};
+  float fov = 0.0f, near_z = 0.0f, p00 = 0.0f, p11 = 0.0f;
+  assert(!BuildVulkanShowroomCameraFromDrawContext(zero_m, zero_m, zero_m, 16.0f / 9.0f, vp, eye,
+                                                   fov, near_z, p00, p11));
+}
+
+void TestSlice5LiveryBakerAndNegativeControls() {
+  // Verify sRGB -> linear, triangle rasterization, masked section blit, base composite,
+  // downsample, and tiled writeback + negative controls.
+  assert(Near(LiverySrgbToLinear(0.0f), 0.0f));
+  assert(Near(LiverySrgbToLinear(1.0f), 1.0f));
+  assert(LiverySrgbToLinear(0.5f) < 0.25f);
+
+  LiveryLeafDraw leaf{};
+  leaf.vinyl_color[0] = 1.0f;
+  leaf.vinyl_color[1] = 0.0f;
+  leaf.vinyl_color[2] = 0.0f;
+  leaf.vinyl_color[3] = 0.5f;
+  leaf.vertices = {
+      {-1.0f, -1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f},
+      {3.0f, -1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f},
+      {-1.0f, 3.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f},
+  };
+  std::vector<float> side_buf;
+  assert(RasterizeLiveryLeavesPremul({leaf}, 4u, 4u, side_buf));
+  assert(side_buf.size() == 4u * 4u * 4u);
+  assert(Near(side_buf[0], 0.5f, 1e-3f) && Near(side_buf[3], 0.5f, 1e-3f));
+
+  // Blit with a 50% K8 mask into a 4x4 atlas.
+  std::vector<uint8_t> mask_k8(16u, 128u);
+  std::vector<float> atlas(4u * 4u * 4u, 0.0f);
+  LiveryBlitSectionParams bp{};
+  bp.width = 4u;
+  bp.height = 4u;
+  bp.mask_width = 4u;
+  bp.mask_height = 4u;
+  bp.mask_k8 = mask_k8.data();
+  assert(BlitSectionToLiveryAtlas(side_buf.data(), 4u, 4u, atlas, 4u, 4u, bp));
+  assert(atlas[0] > 0.20f && atlas[0] < 0.30f);
+
+  // Composite over solid linear blue base (0,0,1,1) -> red + attenuated blue.
+  std::vector<float> base_tex(4u * 4u * 4u, 0.0f);
+  for (size_t i = 0u; i < 16u; ++i) {
+    base_tex[i * 4u + 2u] = 1.0f;
+    base_tex[i * 4u + 3u] = 1.0f;
+  }
+  std::vector<float> composed;
+  assert(CompositeLiveryOverBase(atlas.data(), base_tex.data(), 4u, 4u, 1.0f, true, composed));
+  assert(composed[0] > 0.20f && composed[2] < 0.80f && Near(composed[3], 1.0f));
+
+  // Downsample 4x4 -> 2x2.
+  std::vector<uint8_t> down;
+  uint32_t dw = 0u, dh = 0u;
+  assert(UnpremultiplyAndDownsample2x(side_buf.data(), 4u, 4u, down, dw, dh));
+  assert(dw == 2u && dh == 2u && down.size() == 2u * 2u * 4u && down[0] >= 250u);
+
+  // Tiled livery fetch parse + pack + negative control (unsupported format 0x01 rejected).
+  const uint32_t valid_fetch[3] = {
+      (1u << 31u) | (1u << 22u),  // tiled=1, pitch=32
+      0x00100000u | (2u << 6u) | 0x06u,  // phys=0x100000, endian=2, fmt=k_8_8_8_8
+      (31u) | (31u << 13u),       // 32x32
+  };
+  uint32_t phys = 0u, w = 0u, h = 0u, pitch = 0u, fmt = 0u, bytes = 0u;
+  assert(ParseGuestTiledLiveryFetch(valid_fetch, phys, w, h, pitch, fmt, bytes));
+  assert(phys == 0x00100000u && w == 32u && h == 32u && bytes == 32u * 32u * 4u);
+  std::vector<uint8_t> dst_tiled(bytes, 0u);
+  std::vector<uint8_t> src_rgba(32u * 32u * 4u, 0xCCu);
+  assert(PackRgba8IntoGuestTiledLivery(w, h, pitch, fmt, dst_tiled.data(), dst_tiled.size(),
+                                       src_rgba.data()));
+  const uint32_t bad_fetch[3] = {
+      (1u << 31u) | (1u << 22u), 0x00100000u | (2u << 6u) | 0x01u, 31u | (31u << 13u)};
+  assert(!ParseGuestTiledLiveryFetch(bad_fetch, phys, w, h, pitch, fmt, bytes));
+}
+
+void TestSlice6ProfileThumbnailAndWriteback() {
+  // Verify FH2 Title ID 4D530AA4 & path parser + negative controls.
+  assert(kFh2ProfileTitleId == "4D530AA4");
+  std::string xuid, fname;
+  assert(ParseProfileThumbnailXdcPath("E0000123456789AB:\\thumbnails\\thumbnail_0.xdc", xuid,
+                                      fname));
+  assert(xuid == "E0000123456789AB" && fname == "thumbnail_0.xdc");
+  // Negative controls: path traversal & non-profile paths MUST be rejected.
+  assert(!ParseProfileThumbnailXdcPath("E0000123456789AB:\\thumbnails\\..\\secret.xdc", xuid,
+                                       fname));
+  assert(!ParseProfileThumbnailXdcPath("game:\\HUD\\BIGPANE01.xds", xuid, fname));
+
+  // Verify tiled RGBA8 writeback normal & rot90=true + negative controls.
+  const uint32_t fetch[6] = {
+      (1u << 31u) | (1u << 22u) | 2u,     // tiled=1, pitch=32, type=2 (texture)
+      0x00200000u | (2u << 6u) | 0x06u,   // phys=0x200000, endian=2, fmt=k_8_8_8_8
+      (31u) | (31u << 13u),               // 32x32
+      (2u << 1u) | (1u << 4u) | (0u << 7u) | (3u << 10u),
+      0u,
+      (1u << 9u),                         // dim_type=1 (2D)
+  };
+  GuestTiledRgba8Info info{};
+  assert(ParseGuestTiledRgba8Fetch(fetch, 32u, 32u, info));
+  assert(info.phys_addr == 0x00200000u && info.pitch == 32u && info.layout_bytes == 32u * 32u * 4u);
+  // Negative control: non-2D fetch rejected.
+  uint32_t bad_fetch_dim[6];
+  std::memcpy(bad_fetch_dim, fetch, sizeof(fetch));
+  bad_fetch_dim[5] = 0u;
+  GuestTiledRgba8Info bad_info{};
+  assert(!ParseGuestTiledRgba8Fetch(bad_fetch_dim, 32u, 32u, bad_info));
+
+  std::vector<uint8_t> phys_mem(info.layout_bytes, 0u);
+  std::vector<uint8_t> src(16u * 8u * 4u, 0x80u);
+  assert(PackRgba8IntoGuestTiledTexture(info, phys_mem.data(), phys_mem.size(), src.data(), 16u,
+                                        8u, 0u, 0u, /*rot90=*/false, /*clear_full_texture=*/true));
+  assert(PackRgba8IntoGuestTiledTexture(info, phys_mem.data(), phys_mem.size(), src.data(), 16u,
+                                        8u, 4u, 4u, /*rot90=*/true, /*clear_full_texture=*/false));
+  // Negative control: destination rect exceeding texture bounds MUST fail loudly.
+  assert(!PackRgba8IntoGuestTiledTexture(info, phys_mem.data(), phys_mem.size(), src.data(), 32u,
+                                         32u, 8u, 8u, /*rot90=*/false, false));
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -1009,6 +1496,15 @@ int main() {
   TestFh2Tu2DigitalGaugeRttPassRoutingAndNegativeControls();
   TestFh2Ui4RttKindClassificationAndNegativeControls();
   TestWave13Ui4ElideGateLogFormatAndZeroXenosPolicies();
+  TestSlice1MapPassOpcodesAndNegativeControls();
+  TestSlice2WmvColorGradeAndRawRgbaUpload();
+  TestSlice3PresentationCustomExtWire();
+  TestSlice4SimpleModelGeometryAndOverlayBytes();
+#if defined(LAVENDER_UI4_FULL_SLICE_CPP_TESTS) && LAVENDER_UI4_FULL_SLICE_CPP_TESTS
+  TestSlice3PresentationShowroomFh2();
+  TestSlice5LiveryBakerAndNegativeControls();
+  TestSlice6ProfileThumbnailAndWriteback();
+#endif
   std::cout << "fh2_ui4_bridge_tests: ALL PASS\n";
   return 0;
 }

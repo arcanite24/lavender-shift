@@ -46,7 +46,13 @@ extern "C" {
 #define SHIFT_UI4_MAX_LIGHTS 8u
 #define SHIFT_UI4_CMD_GROUP_RING_SIZE 12u
 #define SHIFT_UI4_CLEAR_COLOR (1u << 0)
+#define SHIFT_UI4_CLEAR_DEPTH (1u << 1)
+#define SHIFT_UI4_CLEAR_STENCIL (1u << 2)
+#define SHIFT_UI4_FF_FLAG_BIG_PANE01 (1u << 0)
+#define SHIFT_UI4_FF_FLAG_INDEX32 (1u << 1)
 #define SHIFT_UI4_FF_FLAG_GAMMA2_ENCODE (1u << 2)
+#define SHIFT_UI4_FF_FLAG_FM3_PIXEL_SNAP (1u << 3)
+#define SHIFT_UI4_FF_FLAG_OVERRIDE_PASS_MODES (1u << 4)
 
 typedef enum ShiftUi4TextureKind {
   SHIFT_UI4_TEX_NONE = 0,
@@ -260,6 +266,101 @@ typedef struct ShiftUi4CmdCustomPresent {
   uint32_t reserved;
   ShiftUi4RenderState rs;
 } ShiftUi4CmdCustomPresent;
+
+typedef struct ShiftUi4CustomMapExt {
+  uint64_t rtt_stable_id;
+  uint8_t use_material_vp;
+  uint8_t reserved[3];
+  float viewport[6];
+  float view[16];
+  float proj[16];
+  float view_proj[16];
+  float focus_xyz[3];
+  float heading_rad;
+} ShiftUi4CustomMapExt;
+
+typedef struct ShiftUi4CustomMovieExt {
+  uint64_t tex_stable_id;
+  char vfs_path[128];
+  float grade[7];
+  uint8_t loop;
+  uint8_t autoplay;
+  uint8_t playing;
+  uint8_t reserved;
+} ShiftUi4CustomMovieExt;
+
+typedef struct ShiftUi4CustomMovieSyncExt {
+  uint32_t guest_frame_index;
+  float guest_pts_sec;
+} ShiftUi4CustomMovieSyncExt;
+
+typedef struct ShiftUi4CustomPresentExt {
+  uint64_t target_rtt_id;
+  uint64_t mask_tex_id;
+  uint32_t lighting_preset_id;
+  uint32_t target_w;
+  uint32_t target_h;
+  uint8_t rotate_90;
+  uint8_t is_rtt;
+  uint8_t reserved[2];
+  float camera_mat[16];
+  float fov;
+  float near_z;
+  float far_z;
+  float viewport[6];
+} ShiftUi4CustomPresentExt;
+
+typedef struct ShiftUi4CmdUploadRgbaTex {
+  ShiftUi4CmdHeader hdr;
+  uint64_t stable_id;
+  uint16_t width;
+  uint16_t height;
+  uint8_t is_srgb;
+  uint8_t pad[3];
+} ShiftUi4CmdUploadRgbaTex;
+
+typedef struct ShiftUi4CmdClearDepth {
+  ShiftUi4CmdHeader hdr;
+  float depth_value;
+  uint8_t clear_stencil;
+  uint8_t stencil_value;
+  uint8_t pad[2];
+} ShiftUi4CmdClearDepth;
+
+typedef struct ShiftUi4MapVertex {
+  float pos[3];
+  float uv[2];
+  uint32_t rgba_u32;
+} ShiftUi4MapVertex;
+
+typedef struct ShiftUi4CmdMapPassBegin {
+  ShiftUi4CmdHeader hdr;
+  uint64_t rtt_stable_id;
+  uint32_t width;
+  uint32_t height;
+  uint32_t clear_argb;
+  uint8_t use_rtt;
+  uint8_t pad[3];
+  float viewport[6];
+  float view_proj[16];
+} ShiftUi4CmdMapPassBegin;
+
+typedef struct ShiftUi4CmdMapDraw {
+  ShiftUi4CmdHeader hdr;
+  uint8_t shader_mode;
+  uint8_t blend_mode;
+  uint8_t pad[2];
+  float chunk_alpha;
+  uint32_t vertex_count;
+  uint32_t index_count;
+  uint32_t tex_path_bytes;
+  ShiftUi4TextureRef tex;
+} ShiftUi4CmdMapDraw;
+
+typedef struct ShiftUi4CmdMapPassEnd {
+  ShiftUi4CmdHeader hdr;
+  uint64_t rtt_stable_id;
+} ShiftUi4CmdMapPassEnd;
 
 typedef struct ShiftUi4FixedFuncCommandStream {
   uint32_t abi_version;

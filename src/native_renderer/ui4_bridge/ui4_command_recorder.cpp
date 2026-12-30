@@ -171,6 +171,24 @@ ShiftUi4TextureRef ToWireTextureRef(const RegisteredUi4Texture& t) noexcept {
   return ref;
 }
 
+bool ActiveCommandsReferenceMapRt(const std::vector<RecordedUi4Command>& cmds) noexcept {
+  for (const auto& c : cmds) {
+    if (c.opcode != SHIFT_UI4_CMD_DRAW_FF_MESH) continue;
+    const uint32_t ns = std::min<uint32_t>(c.ff_mesh.stage_count, SHIFT_UI4_MAX_STAGES);
+    for (uint32_t s = 0; s < ns; ++s) {
+      if (c.ff_mesh.stages[s].tex.kind == SHIFT_UI4_TEX_MAP_RT) return true;
+    }
+  }
+  return false;
+}
+
+bool ActiveCommandsReferenceInlineCustomMap(const std::vector<RecordedUi4Command>& cmds) noexcept {
+  for (const auto& c : cmds) {
+    if (c.opcode == SHIFT_UI4_CMD_CUSTOM_MAP && c.custom.use_material_vp == 0u) return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 Ui4CommandRecorder::BankState::BankState() {
@@ -227,6 +245,10 @@ void Ui4CommandRecorder::ResetFrame(uint32_t frame_index, uint32_t canvas_w, uin
     imm_staging_commands_.clear();
   }
   saved_viewport_valid_[0] = false;
+  {
+    std::lock_guard<std::mutex> mlock(map_mutex_);
+    map_updated_this_frame_ = false;
+  }
   packed_binary_.clear();
 }
 
@@ -894,6 +916,60 @@ void Ui4CommandRecorder::RecordOffscreenRtt(uint32_t track_or_kind, const std::s
   ++diag_.custom_draws;
 }
 
+void Ui4CommandRecorder::RecordCustomDetailed(const RecordedCustomDraw& custom) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  RecordedUi4Command cmd{};
+  cmd.opcode = custom.opcode;
+  cmd.custom = custom;
+  EmitCommand(false, std::move(cmd));
+  ++diag_.custom_draws;
+}
+
+void Ui4CommandRecorder::RecordMapPassBegin(const RecordedMapPassBegin& begin) {
+  std::lock_guard<std::mutex> mlock(map_mutex_);
+  map_staging_pass_.clear();
+  RecordedUi4Command cmd{};
+  cmd.opcode = SHIFT_UI4_CMD_MAP_PASS_BEGIN;
+  cmd.map_begin = begin;
+  map_staging_pass_.push_back(std::move(cmd));
+}
+
+void Ui4CommandRecorder::RecordMapDraw(const RecordedMapDraw& draw) {
+  if (draw.vertices.empty() || draw.indices.empty()) return;
+  std::lock_guard<std::mutex> mlock(map_mutex_);
+  if (map_staging_pass_.empty()) return;
+  RecordedUi4Command cmd{};
+  cmd.opcode = SHIFT_UI4_CMD_MAP_DRAW;
+  cmd.map_draw = draw;
+  map_staging_pass_.push_back(std::move(cmd));
+}
+
+void Ui4CommandRecorder::RecordMapDraws(std::vector<RecordedMapDraw>&& draws) {
+  if (draws.empty()) return;
+  std::lock_guard<std::mutex> mlock(map_mutex_);
+  if (map_staging_pass_.empty()) return;
+  map_staging_pass_.reserve(map_staging_pass_.size() + draws.size());
+  for (auto& d : draws) {
+    if (d.vertices.empty() || d.indices.empty()) continue;
+    RecordedUi4Command cmd{};
+    cmd.opcode = SHIFT_UI4_CMD_MAP_DRAW;
+    cmd.map_draw = std::move(d);
+    map_staging_pass_.push_back(std::move(cmd));
+  }
+}
+
+void Ui4CommandRecorder::RecordMapPassEnd(uint64_t rtt_stable_id) {
+  std::lock_guard<std::mutex> mlock(map_mutex_);
+  if (map_staging_pass_.empty()) return;
+  RecordedUi4Command cmd{};
+  cmd.opcode = SHIFT_UI4_CMD_MAP_PASS_END;
+  cmd.map_end_rtt_id = rtt_stable_id;
+  map_staging_pass_.push_back(std::move(cmd));
+  map_committed_pass_.swap(map_staging_pass_);
+  map_staging_pass_.clear();
+  map_updated_this_frame_ = true;
+}
+
 ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t projection_mode) {
   diagnostics::ScopedCpuStageTimer cpu_prof_ui4(diagnostics::CpuStage::kUi4Record);
   std::lock_guard<std::mutex> lock(mutex_);
@@ -907,12 +983,90 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
     ++diag_.carried_frames;
   }
 
+  // Helper: emit SHIFT_UI4_CMD_UPLOAD_RGBA_TEX (opcode 9) once per (guest_key, version)
+  // before any draw referencing SHIFT_UI4_TEX_RAW_RGBA (kind=7), including movie textures
+  // upgraded live from SHIFT_UI4_TEX_MOVIE_YUV.
+  auto emit_pending_raw_upload = [&](const RegisteredUi4Texture& tex) {
+    if (tex.guest_key == 0u || textures_ == nullptr) return;
+    RegisteredUi4Texture latest{};
+    const bool has_latest = textures_->Resolve(tex.guest_key, latest);
+    const bool is_raw =
+        (tex.kind == SHIFT_UI4_TEX_RAW_RGBA) ||
+        (tex.kind == SHIFT_UI4_TEX_MOVIE_YUV && has_latest &&
+         latest.kind == SHIFT_UI4_TEX_RAW_RGBA);
+    if (!is_raw) return;
+    const uint32_t live_ver =
+        (has_latest && latest.kind == SHIFT_UI4_TEX_RAW_RGBA) ? latest.raw_version
+                                                              : tex.raw_version;
+    auto vit = uploaded_raw_versions_.find(tex.guest_key);
+    if (vit != uploaded_raw_versions_.end() && vit->second == live_ver && live_ver != 0u) {
+      return;
+    }
+    RawRgbaTexturePayload payload{};
+    if (!textures_->GetRawRgba(tex.guest_key, payload) || payload.width == 0u ||
+        payload.height == 0u || payload.width > 2048u || payload.height > 2048u) {
+      return;
+    }
+    const size_t px_bytes = size_t(payload.width) * size_t(payload.height) * 4u;
+    if (payload.rgba.size() < px_bytes) return;
+    ShiftUi4CmdUploadRgbaTex up{};
+    up.hdr.opcode = static_cast<uint32_t>(SHIFT_UI4_CMD_UPLOAD_RGBA_TEX);
+    up.hdr.total_bytes = static_cast<uint32_t>((sizeof(up) + px_bytes + 3u) & ~3u);
+    up.stable_id = payload.guest_key;
+    up.width = payload.width;
+    up.height = payload.height;
+    up.is_srgb = payload.is_srgb ? 1u : 0u;
+    AppendBytes(packed_binary_, &up, sizeof(up));
+    AppendBytes(packed_binary_, payload.rgba.data(), px_bytes);
+    AppendZeroPadTo4(packed_binary_);
+    uploaded_raw_versions_[payload.guest_key] = payload.version;
+    ++diag_.uploaded_raw_textures;
+    ++emitted_count;
+  };
+
+  std::vector<RecordedUi4Command> map_prefix;
+  {
+    std::lock_guard<std::mutex> mlock(map_mutex_);
+    const bool has_begin = !map_committed_pass_.empty() &&
+                           map_committed_pass_[0].opcode == SHIFT_UI4_CMD_MAP_PASS_BEGIN;
+    const bool committed_is_inline = has_begin && map_committed_pass_[0].map_begin.use_rtt == 0u;
+    const bool committed_is_rtt = has_begin && map_committed_pass_[0].map_begin.use_rtt != 0u;
+    const bool rtt_map_alive = committed_is_rtt && ActiveCommandsReferenceMapRt(*active_cmds);
+    const bool inline_map_alive =
+        committed_is_inline && ActiveCommandsReferenceInlineCustomMap(*active_cmds);
+    if (!map_committed_pass_.empty() &&
+        (map_updated_this_frame_ || rtt_map_alive || inline_map_alive)) {
+      map_prefix = map_committed_pass_;
+    }
+  }
+  std::vector<const RecordedUi4Command*> combined_cmds;
+  combined_cmds.reserve(map_prefix.size() + active_cmds->size());
+  for (const auto& mc : map_prefix) combined_cmds.push_back(&mc);
+  for (const auto& uc : *active_cmds) combined_cmds.push_back(&uc);
+
   struct PassFrame {
     uint64_t rt_target_id = 0u;
     bool suppressed = false;
   };
   std::vector<PassFrame> pass_stack;
-  for (const auto& cmd : *active_cmds) {
+  for (const auto* cmd_ptr : combined_cmds) {
+    const auto& cmd = *cmd_ptr;
+    if (cmd.opcode == SHIFT_UI4_CMD_DRAW_FF_MESH &&
+        (pass_stack.empty() || !pass_stack.back().suppressed)) {
+      const auto& m_pre = cmd.ff_mesh;
+      const uint32_t stride_pre = (m_pre.vb_stride >= 32u) ? m_pre.vb_stride : 32u;
+      if (m_pre.vertex_count == 0u ||
+          m_pre.vertex_bytes.size() < static_cast<size_t>(m_pre.vertex_count) * stride_pre) {
+        continue;
+      }
+      const uint32_t ns_pre = std::min<uint32_t>(m_pre.stage_count, SHIFT_UI4_MAX_STAGES);
+      for (uint32_t s = 0; s < ns_pre; ++s) {
+        emit_pending_raw_upload(m_pre.stages[s].tex);
+      }
+    } else if (cmd.opcode == SHIFT_UI4_CMD_DRAW_OVERLAY &&
+               (pass_stack.empty() || !pass_stack.back().suppressed)) {
+      emit_pending_raw_upload(cmd.overlay.tex);
+    }
     const size_t rec_start = packed_binary_.size();
     if (cmd.opcode == SHIFT_UI4_CMD_BEGIN_PASS) {
       // Verified FH2 TU2 sub_82481978: rt_sub == 2 marks pass_id >= 5 (DigitalGauge RTT).
@@ -997,7 +1151,19 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
       }
       for (uint32_t s = 0; s < ns; ++s) {
         ShiftUi4TexStageState st{};
-        st.tex = ToWireTextureRef(m.stages[s].tex);
+        const auto& src_tex = m.stages[s].tex;
+        st.tex = ToWireTextureRef(src_tex);
+        if (src_tex.kind == SHIFT_UI4_TEX_MOVIE_YUV && src_tex.guest_key != 0u &&
+            textures_ != nullptr) {
+          RegisteredUi4Texture latest{};
+          if (textures_->Resolve(src_tex.guest_key, latest) &&
+              latest.kind == SHIFT_UI4_TEX_RAW_RGBA) {
+            st.tex.kind = static_cast<uint8_t>(SHIFT_UI4_TEX_RAW_RGBA);
+            st.tex.is_srgb = latest.is_srgb ? 1u : 0u;
+            st.tex.width = latest.width;
+            st.tex.height = latest.height;
+          }
+        }
         std::memcpy(st.uv_transform, m.stages[s].uv_transform, sizeof(st.uv_transform));
         std::memcpy(st.color_stage, m.stages[s].color_stage, sizeof(st.color_stage));
         std::memcpy(st.alpha_stage, m.stages[s].alpha_stage, sizeof(st.alpha_stage));
@@ -1087,12 +1253,16 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
       ++emitted_count;
     } else if (cmd.opcode == SHIFT_UI4_CMD_DRAW_OVERLAY) {
       const auto& ov = cmd.overlay;
-      const uint32_t wire_vtx = std::min(ov.vertex_count, 4096u);
+      const uint32_t stride = 32u;
+      const bool has_real_vb =
+          ov.vertex_count > 0u &&
+          ov.vertex_bytes.size() >= static_cast<size_t>(ov.vertex_count) * stride;
+      const uint32_t wire_vtx = has_real_vb ? ov.vertex_count : std::min(ov.vertex_count, 4096u);
       ShiftUi4CmdDrawOverlay rec{};
       rec.hdr.opcode = SHIFT_UI4_CMD_DRAW_OVERLAY;
       rec.prim_type = OverlayPrimTypeToWire(ov.prim_type);
       rec.vertex_count = wire_vtx;
-      rec.vertex_stride = 32u;  // FH2 TU2 32B overlay vertex (pos3 + argb + uv2 + pad2)
+      rec.vertex_stride = stride;  // FH2 TU2 32B overlay vertex (pos3 + argb + uv2 + pad2)
       rec.tex_path_bytes = static_cast<uint32_t>(ov.tex.vfs_path.size());
       std::memcpy(rec.transform, ov.transform, sizeof(rec.transform));
       rec.uv_scale[0] = ov.uv_scale[0];
@@ -1114,8 +1284,10 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
         AppendBytes(packed_binary_, ov.tex.vfs_path.data(), ov.tex.vfs_path.size());
       }
       AppendZeroPadTo4(packed_binary_);
-      if (wire_vtx > 0u) {
-        packed_binary_.insert(packed_binary_.end(), size_t(wire_vtx) * 32u, 0u);
+      if (has_real_vb) {
+        AppendBytes(packed_binary_, ov.vertex_bytes.data(), static_cast<size_t>(wire_vtx) * stride);
+      } else if (wire_vtx > 0u) {
+        packed_binary_.insert(packed_binary_.end(), size_t(wire_vtx) * stride, 0u);
       }
       AppendZeroPadTo4(packed_binary_);
       const uint32_t total_bytes = static_cast<uint32_t>(packed_binary_.size() - rec_start);
@@ -1126,36 +1298,128 @@ ShiftUi4FixedFuncCommandStream Ui4CommandRecorder::BuildCommandStream(uint8_t pr
       const auto& c = cmd.custom;
       ShiftUi4CmdCustomMap rec{};
       rec.hdr.opcode = SHIFT_UI4_CMD_CUSTOM_MAP;
-      rec.hdr.total_bytes = static_cast<uint32_t>(sizeof(rec));
       std::memcpy(rec.viewport, c.rect, sizeof(rec.viewport));
       rec.map_id = static_cast<uint32_t>(c.handle & 0xFFFFFFFFu);
       rec.profile_id = c.mode_or_track;
       rec.alpha = c.alpha;
+      ShiftUi4CustomMapExt ext{};
+      ext.rtt_stable_id = c.rtt_stable_id;
+      ext.use_material_vp = c.use_material_vp;
+      std::memcpy(ext.viewport, c.viewport, sizeof(ext.viewport));
+      std::memcpy(ext.view, c.view_mat, sizeof(ext.view));
+      std::memcpy(ext.proj, c.proj_mat, sizeof(ext.proj));
+      std::memcpy(ext.view_proj, c.view_proj_mat, sizeof(ext.view_proj));
+      std::memcpy(ext.focus_xyz, c.focus_xyz, sizeof(ext.focus_xyz));
+      ext.heading_rad = 0.0f;
+      rec.hdr.total_bytes = static_cast<uint32_t>((sizeof(rec) + sizeof(ext) + 3u) & ~3u);
       AppendBytes(packed_binary_, &rec, sizeof(rec));
+      AppendBytes(packed_binary_, &ext, sizeof(ext));
+      AppendZeroPadTo4(packed_binary_);
       ++emitted_count;
     } else if (cmd.opcode == SHIFT_UI4_CMD_CUSTOM_MOVIE) {
       const auto& c = cmd.custom;
       ShiftUi4CmdCustomMovie rec{};
       rec.hdr.opcode = SHIFT_UI4_CMD_CUSTOM_MOVIE;
-      rec.hdr.total_bytes = static_cast<uint32_t>(sizeof(rec));
       rec.movie_id = c.handle;
       std::memcpy(rec.rect, c.rect, sizeof(rec.rect));
       rec.alpha = c.alpha;
+      ShiftUi4CustomMovieExt ext{};
+      ext.tex_stable_id = c.rtt_stable_id;
+      if (!c.label.empty()) {
+        const size_t n = std::min(c.label.size(), sizeof(ext.vfs_path) - 1u);
+        std::memcpy(ext.vfs_path, c.label.data(), n);
+      }
+      std::memcpy(ext.grade, c.color_grade, sizeof(ext.grade));
+      ext.loop = 1u;
+      ext.autoplay = 1u;
+      ext.playing = c.movie_playing;
+      ShiftUi4CustomMovieSyncExt sync_ext{};
+      sync_ext.guest_frame_index = c.movie_frame_index;
+      sync_ext.guest_pts_sec = c.movie_pts_sec;
+      const bool emit_sync = (sync_ext.guest_frame_index > 0u || sync_ext.guest_pts_sec >= 0.0f);
+      rec.hdr.total_bytes = static_cast<uint32_t>(
+          (sizeof(rec) + sizeof(ext) + (emit_sync ? sizeof(sync_ext) : 0u) + 3u) & ~3u);
       AppendBytes(packed_binary_, &rec, sizeof(rec));
+      AppendBytes(packed_binary_, &ext, sizeof(ext));
+      if (emit_sync) AppendBytes(packed_binary_, &sync_ext, sizeof(sync_ext));
+      AppendZeroPadTo4(packed_binary_);
       ++emitted_count;
     } else if (cmd.opcode == SHIFT_UI4_CMD_CUSTOM_PRESENT) {
       const auto& c = cmd.custom;
       ShiftUi4CmdCustomPresent rec{};
       rec.hdr.opcode = SHIFT_UI4_CMD_CUSTOM_PRESENT;
-      rec.hdr.total_bytes = static_cast<uint32_t>(sizeof(rec));
       rec.view_id = c.handle;
       std::memcpy(rec.rect, c.rect, sizeof(rec.rect));
       rec.alpha = c.alpha;
+      ShiftUi4CustomPresentExt ext{};
+      ext.target_rtt_id = c.rtt_stable_id;
+      ext.mask_tex_id = c.mask_tex_id;
+      ext.lighting_preset_id = c.lighting_preset_id;
+      ext.target_w = static_cast<uint32_t>(std::max(0.0f, c.rect[2]));
+      ext.target_h = static_cast<uint32_t>(std::max(0.0f, c.rect[3]));
+      ext.rotate_90 = c.rotate_90;
+      ext.is_rtt = (c.rtt_stable_id != 0u) ? 1u : 0u;
+      std::memcpy(ext.camera_mat, c.view_mat, sizeof(ext.camera_mat));
+      ext.fov = c.fov;
+      ext.near_z = c.near_z;
+      ext.far_z = c.far_z;
+      std::memcpy(ext.viewport, c.viewport, sizeof(ext.viewport));
+      rec.hdr.total_bytes = static_cast<uint32_t>((sizeof(rec) + sizeof(ext) + 3u) & ~3u);
       AppendBytes(packed_binary_, &rec, sizeof(rec));
+      AppendBytes(packed_binary_, &ext, sizeof(ext));
+      AppendZeroPadTo4(packed_binary_);
+      ++emitted_count;
+    } else if (cmd.opcode == SHIFT_UI4_CMD_MAP_PASS_BEGIN) {
+      ShiftUi4CmdMapPassBegin mp{};
+      mp.hdr.opcode = static_cast<uint32_t>(SHIFT_UI4_CMD_MAP_PASS_BEGIN);
+      mp.hdr.total_bytes = static_cast<uint32_t>(sizeof(mp));
+      mp.rtt_stable_id = cmd.map_begin.rtt_stable_id;
+      mp.width = cmd.map_begin.width;
+      mp.height = cmd.map_begin.height;
+      mp.clear_argb = cmd.map_begin.clear_argb;
+      mp.use_rtt = cmd.map_begin.use_rtt;
+      std::memcpy(mp.viewport, cmd.map_begin.viewport, sizeof(mp.viewport));
+      std::memcpy(mp.view_proj, cmd.map_begin.view_proj, sizeof(mp.view_proj));
+      AppendBytes(packed_binary_, &mp, sizeof(mp));
+      AppendZeroPadTo4(packed_binary_);
+      ++emitted_count;
+    } else if (cmd.opcode == SHIFT_UI4_CMD_MAP_DRAW) {
+      const auto& md_in = cmd.map_draw;
+      if (md_in.vertices.empty() || md_in.indices.empty()) continue;
+      ShiftUi4CmdMapDraw md{};
+      md.hdr.opcode = static_cast<uint32_t>(SHIFT_UI4_CMD_MAP_DRAW);
+      md.shader_mode = md_in.shader_mode;
+      md.blend_mode = md_in.blend_mode;
+      md.chunk_alpha = md_in.chunk_alpha;
+      md.vertex_count = static_cast<uint32_t>(md_in.vertices.size());
+      md.index_count = static_cast<uint32_t>(md_in.indices.size());
+      md.tex_path_bytes = static_cast<uint32_t>(md_in.tex.vfs_path.size());
+      md.tex = ToWireTextureRef(md_in.tex);
+      AppendBytes(packed_binary_, &md, sizeof(md));
+      if (!md_in.tex.vfs_path.empty()) {
+        AppendBytes(packed_binary_, md_in.tex.vfs_path.data(), md_in.tex.vfs_path.size());
+      }
+      AppendZeroPadTo4(packed_binary_);
+      AppendBytes(packed_binary_, md_in.vertices.data(),
+                  md_in.vertices.size() * sizeof(ShiftUi4MapVertex));
+      AppendBytes(packed_binary_, md_in.indices.data(),
+                  md_in.indices.size() * sizeof(uint16_t));
+      AppendZeroPadTo4(packed_binary_);
+      const uint32_t total = static_cast<uint32_t>(packed_binary_.size() - rec_start);
+      std::memcpy(packed_binary_.data() + rec_start + offsetof(ShiftUi4CmdHeader, total_bytes),
+                  &total, sizeof(total));
+      ++emitted_count;
+    } else if (cmd.opcode == SHIFT_UI4_CMD_MAP_PASS_END) {
+      ShiftUi4CmdMapPassEnd me{};
+      me.hdr.opcode = static_cast<uint32_t>(SHIFT_UI4_CMD_MAP_PASS_END);
+      me.hdr.total_bytes = static_cast<uint32_t>(sizeof(me));
+      me.rtt_stable_id = cmd.map_end_rtt_id;
+      AppendBytes(packed_binary_, &me, sizeof(me));
+      AppendZeroPadTo4(packed_binary_);
       ++emitted_count;
     } else {
       // Host-diagnostic-only records (e.g. SHIFT_UI4_CMD_OFFSCREEN_RTT) stay in JSON dumps
-      // and are omitted from the canonical 1..8 wire stream.
+      // and are omitted from the canonical 1..13 wire stream.
       continue;
     }
     (void)Align4;
@@ -1180,15 +1444,36 @@ std::string Ui4CommandRecorder::ExportFrameJson() const {
      << ",\"frame_index\":" << frame_index_
      << ",\"canvas\":[" << canvas_w_ << ',' << canvas_h_ << ']'
      << ",\"unresolved_textures\":" << diag_.unresolved_textures
+     << ",\"profile_xdc_unloaded\":" << diag_.profile_xdc_unloaded
      << ",\"draws\":[";
   const auto* active_cmds = &frame_commands_;
   if (frame_commands_.empty() && !last_nonempty_commands_.empty() &&
       consecutive_empty_frames_ < kMaxEmptyCarryFrames) {
     active_cmds = &last_nonempty_commands_;
   }
+  std::vector<RecordedUi4Command> map_prefix;
+  {
+    std::lock_guard<std::mutex> mlock(map_mutex_);
+    const bool has_begin = !map_committed_pass_.empty() &&
+                           map_committed_pass_[0].opcode == SHIFT_UI4_CMD_MAP_PASS_BEGIN;
+    const bool committed_is_inline = has_begin && map_committed_pass_[0].map_begin.use_rtt == 0u;
+    const bool committed_is_rtt = has_begin && map_committed_pass_[0].map_begin.use_rtt != 0u;
+    const bool rtt_map_alive = committed_is_rtt && ActiveCommandsReferenceMapRt(*active_cmds);
+    const bool inline_map_alive =
+        committed_is_inline && ActiveCommandsReferenceInlineCustomMap(*active_cmds);
+    if (!map_committed_pass_.empty() &&
+        (map_updated_this_frame_ || rtt_map_alive || inline_map_alive)) {
+      map_prefix = map_committed_pass_;
+    }
+  }
+  std::vector<const RecordedUi4Command*> combined_cmds;
+  combined_cmds.reserve(map_prefix.size() + active_cmds->size());
+  for (const auto& mc : map_prefix) combined_cmds.push_back(&mc);
+  for (const auto& uc : *active_cmds) combined_cmds.push_back(&uc);
+
   size_t emitted_json = 0u;
-  for (size_t i = 0; i < active_cmds->size(); ++i) {
-    const auto& cmd = (*active_cmds)[i];
+  for (size_t i = 0; i < combined_cmds.size(); ++i) {
+    const auto& cmd = *combined_cmds[i];
     if (cmd.opcode == SHIFT_UI4_CMD_DRAW_FF_MESH) {
       const auto& m = cmd.ff_mesh;
       const uint32_t stride = (m.vb_stride >= 32u) ? m.vb_stride : 32u;
@@ -1272,12 +1557,47 @@ std::string Ui4CommandRecorder::ExportFrameJson() const {
       os << ",\"global_alpha\":" << ov.global_alpha
          << ",\"vertex_count\":" << ov.vertex_count
          << ",\"render_state\":"; AppendRenderStateJson(os, ov.rs);
+    } else if (cmd.opcode == SHIFT_UI4_CMD_MAP_PASS_BEGIN) {
+      const auto& mp = cmd.map_begin;
+      os << ",\"rtt_stable_id\":" << mp.rtt_stable_id
+         << ",\"width\":" << mp.width
+         << ",\"height\":" << mp.height
+         << ",\"use_rtt\":" << int(mp.use_rtt)
+         << ",\"viewport\":";
+      AppendFloatArray(os, mp.viewport, 6);
+    } else if (cmd.opcode == SHIFT_UI4_CMD_MAP_DRAW) {
+      const auto& md = cmd.map_draw;
+      os << ",\"shader_mode\":" << int(md.shader_mode)
+         << ",\"blend_mode\":" << int(md.blend_mode)
+         << ",\"type_id\":" << md.debug_type_id
+         << ",\"chunk_alpha\":" << md.chunk_alpha
+         << ",\"vertex_count\":" << md.vertices.size()
+         << ",\"index_count\":" << md.indices.size()
+         << ",\"tex\":";
+      AppendTexRefJson(os, md.tex);
+    } else if (cmd.opcode == SHIFT_UI4_CMD_MAP_PASS_END) {
+      os << ",\"rtt_stable_id\":" << cmd.map_end_rtt_id;
     } else {
       const auto& c = cmd.custom;
       os << ",\"handle\":" << c.handle
+         << ",\"rtt_stable_id\":" << c.rtt_stable_id
+         << ",\"mask_tex_id\":" << c.mask_tex_id
          << ",\"mode_or_track\":" << c.mode_or_track
+         << ",\"lighting_preset_id\":" << c.lighting_preset_id
+         << ",\"use_material_vp\":" << int(c.use_material_vp)
+         << ",\"rotate_90\":" << int(c.rotate_90)
+         << ",\"movie_playing\":" << int(c.movie_playing)
+         << ",\"movie_frame_index\":" << c.movie_frame_index
+         << ",\"movie_pts_sec\":" << c.movie_pts_sec
+         << ",\"dirty_side_mask\":" << int(c.dirty_side_mask)
          << ",\"label\":"; AppendJsonEscaped(os, c.label);
       os << ",\"rect\":"; AppendFloatArray(os, c.rect, 4);
+      os << ",\"viewport\":"; AppendFloatArray(os, c.viewport, 6);
+      os << ",\"focus_xyz\":"; AppendFloatArray(os, c.focus_xyz, 3);
+      os << ",\"fov\":" << c.fov
+         << ",\"near_z\":" << c.near_z
+         << ",\"far_z\":" << c.far_z
+         << ",\"color_grade\":"; AppendFloatArray(os, c.color_grade, 7);
       os << ",\"alpha\":" << c.alpha;
     }
     os << '}';
@@ -1319,8 +1639,15 @@ Ui4RecorderDiagnostics Ui4CommandRecorder::diagnostics() const {
   auto d = diag_;
   if (textures_ != nullptr) {
     d.unresolved_textures = std::max(d.unresolved_textures, textures_->unresolved_count());
+    d.profile_xdc_unloaded =
+        std::max(d.profile_xdc_unloaded, textures_->profile_xdc_unloaded_count());
   }
   return d;
+}
+
+void Ui4CommandRecorder::ResetUploadedTextureCache() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  uploaded_raw_versions_.clear();
 }
 
 bool Ui4CommandRecorder::ParseBinaryStreamOpcodes(const ShiftUi4FixedFuncCommandStream& stream,
@@ -1337,7 +1664,7 @@ bool Ui4CommandRecorder::ParseBinaryStreamOpcodes(const ShiftUi4FixedFuncCommand
     if (hdr.total_bytes < sizeof(ShiftUi4CmdHeader) || (hdr.total_bytes & 3u) != 0u) {
       return false;
     }
-    if (hdr.opcode < SHIFT_UI4_CMD_BEGIN_PASS || hdr.opcode > SHIFT_UI4_CMD_CUSTOM_PRESENT) {
+    if (hdr.opcode < SHIFT_UI4_CMD_BEGIN_PASS || hdr.opcode > SHIFT_UI4_CMD_MAP_PASS_END) {
       return false;
     }
     if (off + hdr.total_bytes > stream.command_bytes_size) return false;

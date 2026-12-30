@@ -106,16 +106,55 @@ struct RecordedOverlayDraw {
   float global_alpha = 1.0f;
   RegisteredUi4Texture tex{};
   uint32_t vertex_count = 0;
+  std::vector<uint8_t> vertex_bytes;
   ShiftUi4RenderState rs{};
 };
 
 struct RecordedCustomDraw {
   ShiftUi4CmdOpcode opcode = SHIFT_UI4_CMD_CUSTOM_MAP;
   uint64_t handle = 0;
+  uint64_t rtt_stable_id = 0;
+  uint64_t mask_tex_id = 0;
   uint32_t mode_or_track = 0;
+  uint32_t lighting_preset_id = 0;
+  uint8_t use_material_vp = 0;
+  uint8_t rotate_90 = 0;
+  uint8_t movie_playing = 0;
+  uint8_t dirty_side_mask = 0;
+  uint32_t movie_frame_index = 0;
+  float movie_pts_sec = -1.0f;
   std::string label;
   float rect[4]{0, 0, 0, 0};
+  float viewport[6]{0, 0, 0, 0, 0, 1};
+  float view_mat[16]{};
+  float proj_mat[16]{};
+  float view_proj_mat[16]{};
+  float focus_xyz[3]{0, 0, 0};
+  float fov = 0.0f;
+  float near_z = 0.0f;
+  float far_z = 0.0f;
+  float color_grade[7]{1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f};
   float alpha = 1.0f;
+};
+
+struct RecordedMapPassBegin {
+  uint64_t rtt_stable_id = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t clear_argb = 0;
+  uint8_t use_rtt = 0;
+  float viewport[6]{0, 0, 256, 256, 0, 1};
+  float view_proj[16]{};
+};
+
+struct RecordedMapDraw {
+  uint8_t shader_mode = 0;
+  uint8_t blend_mode = 0;
+  float chunk_alpha = 1.0f;
+  uint32_t debug_type_id = 0;
+  RegisteredUi4Texture tex{};
+  std::vector<ShiftUi4MapVertex> vertices;
+  std::vector<uint16_t> indices;
 };
 
 struct RecordedUi4Command {
@@ -131,6 +170,9 @@ struct RecordedUi4Command {
   RecordedTextDraw text{};
   RecordedOverlayDraw overlay{};
   RecordedCustomDraw custom{};
+  RecordedMapPassBegin map_begin{};
+  RecordedMapDraw map_draw{};
+  uint64_t map_end_rtt_id = 0;
 };
 
 struct Ui4RecorderDiagnostics {
@@ -141,6 +183,8 @@ struct Ui4RecorderDiagnostics {
   uint64_t overlay_draws = 0;
   uint64_t custom_draws = 0;
   uint64_t unresolved_textures = 0;
+  uint64_t profile_xdc_unloaded = 0;
+  uint64_t uploaded_raw_textures = 0;
   uint64_t carried_frames = 0;
   uint64_t torn_group_avoided = 0;
   uint64_t torn_pass_deferred = 0;
@@ -153,6 +197,7 @@ class Ui4CommandRecorder {
   explicit Ui4CommandRecorder(Ui4TextureRegistry* texture_registry = nullptr);
 
   void SetTextureRegistry(Ui4TextureRegistry* registry) noexcept { textures_ = registry; }
+  void ResetUploadedTextureCache();
   void ResetFrame(uint32_t frame_index, uint32_t canvas_w = 1280, uint32_t canvas_h = 720);
 
   // Fixed-function pass & command-group ring lifecycle
@@ -226,6 +271,11 @@ class Ui4CommandRecorder {
                          float alpha);
   void RecordCustomPresentation(uint64_t view_handle, const float rect[4]);
   void RecordOffscreenRtt(uint32_t track_or_kind, const std::string& rtt_name, uint64_t handle);
+  void RecordCustomDetailed(const RecordedCustomDraw& custom);
+  void RecordMapPassBegin(const RecordedMapPassBegin& begin);
+  void RecordMapDraw(const RecordedMapDraw& draw);
+  void RecordMapDraws(std::vector<RecordedMapDraw>&& draws);
+  void RecordMapPassEnd(uint64_t rtt_stable_id);
 
   // Packed binary C ABI stream + oracle JSON export
   ShiftUi4FixedFuncCommandStream BuildCommandStream(uint8_t projection_mode = 0);
@@ -294,7 +344,12 @@ class Ui4CommandRecorder {
   std::vector<RecordedUi4Command> frame_commands_;
   std::vector<RecordedUi4Command> last_nonempty_commands_;
   uint32_t consecutive_empty_frames_ = 0u;
+  mutable std::mutex map_mutex_;
+  std::vector<RecordedUi4Command> map_staging_pass_;
+  std::vector<RecordedUi4Command> map_committed_pass_;
+  bool map_updated_this_frame_ = false;
   std::vector<uint8_t> packed_binary_;
+  std::unordered_map<uint64_t, uint32_t> uploaded_raw_versions_;
   Ui4RecorderDiagnostics diag_{};
 };
 

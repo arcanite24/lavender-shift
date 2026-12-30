@@ -237,3 +237,63 @@ what = """In CUserInterface4::RenderPass (0x82481978), offscreen DigitalGauge RT
 how = """Generated TU2 PPC trace of sub_824906F0, sub_82481978, sub_82516850, sub_8252C890, sub_827AA5C8, sub_827A4910, sub_82DD8DD0, and sub_823F2480; Ghidra TU2 vtable dump of 0x820036D4; live 4K compare=0 + compare=5 + ui4_frames.jsonl capture (fh2_cockpit_rtt_fix)."""
 confidence = """confirmed"""
 source = """src/native_renderer/ui4_bridge/ui4_command_recorder.cpp; src/guest_native/ui4_passive_ppc_hooks.cpp; tests/native_renderer/ui4_command_recorder_test.cpp"""
+
+[[finding]]
+group = """HUD"""
+name = """CUIMapRenderer and Navigation::CMapRenderer UI4 map pass hooks"""
+v2 = """CUIMapRenderer vt 0x8204FF68 ([3]=0x82789198, Update=0x82789C38); Navigation::CMapRenderer vt 0x82241EA4 / 0x82001BB4 ([9]=0x82476F48, [11]=0x8245A098, [12]=0x8241ED68, [13]=0x824097F0, [14]=0x823FB180); CTypeInfo* globals 0x835FC340 (Normal), 0x835FC34C (Soft), 0x835FC35C (Wrap), 0x835FC36C (Line), 0x835FC378 (Ellipse), 0x835FC388 (SignedDistance), 0x835FC394 (Background/BackgroundSimple)"""
+fh1_v4 = """CUIMapRenderer::Render 0x826E2380; Navigation::CMapRenderer 0x82497048, 0x8247A140, 0x8243E598, 0x82429008, 0x8241B050"""
+what = """FH2 preserves the FH1 CUIMapRenderer (+116..+120 entry vector, +132 updated byte) and Navigation::CMapRenderer (+32 use_rtt, +36..+56 viewport, +192 view_proj, 28 B chunk entry, 24 B map vertex) layouts while adding RenderMap_SignedDistance (0x835FC388, shader_mode 2) and RenderMap_Background / RenderMap_BackgroundSimple (0x835FC394, shader_mode 4). Under native UI4 elision, sub_82789198 must clear entry+29 and self+132 so CUIMapRenderer::Update keeps scheduling map updates."""
+how = """TU2 Ghidra vtable/xref verification and generated PPC inspection of sub_82789198 and Navigation::CMapRenderer methods."""
+confidence = """confirmed"""
+source = """src/guest_native/ui4_passive_ppc_hooks.cpp; src/native_renderer/ui4_bridge/ui4_command_recorder.cpp"""
+
+[[finding]]
+group = """HUD"""
+name = """CWMVMovie and CUIMovieRenderer YUV plane capture and color grading"""
+v2 = """CWMVMovie::RenderFrame 0x82FF8018, RenderToTexture 0x82FF60B0 (direct caller 0x82FF8478), Play 0x82FEB9D0, YUV shader global 0x833E8F9C; CUIMovieRenderer vt 0x820501B4 ([3]=0x82786778); CMovieRenderer::Render 0x823F5B88"""
+fh1_v4 = """CWMVMovie::RenderFrame 0x82EAB2E0, RenderToTexture 0x82EA9340; CUIMovieRenderer::Render 0x826DF998"""
+what = """CWMVMovie keeps the FH1 object layout (+16..+40 width/height/stride/colorimetry, +100 player, +112 path, +156 frame count, +164 target CTextureResource*, +34848..+34960 3-slot Y/U/V plane pointers). Because sub_82FF8478 calls sub_82FF60B0 directly, 0x82FF60B0 must be listed in host_overridden_functions under direct_calls_bypass_thunk=true. The native UI4 bridge converts guest YUV420 planes using retail BT.709/BT.601 color-grade constants and emits SHIFT_UI4_CMD_UPLOAD_RGBA_TEX (opcode 9)."""
+how = """TU2 Ghidra disassembly, direct-caller audit in generated PPC, and retail YUV shader constant verification."""
+confidence = """confirmed"""
+source = """src/native_renderer/ui4_bridge/ui4_wmv_color_grade.h; src/guest_native/ui4_passive_ppc_hooks.cpp"""
+
+[[finding]]
+group = """Render scenarios"""
+name = """ForzaUI::CUI4ForzaUIManager showroom RTT singleton and slot vector shift"""
+v2 = """g_ui4_forza_ui_mgr 0x8342220C (slots vector +4856..+4860, 32B stride: +16 renderer, +24 CPresentationCar*, +28 CSceneManager*); CSceneManager +12 track_name, +48..+50 readiness/env-map-ready bytes; CPresentationCar +32 media_name, +92 car_id, +208 livery_res, +2144 world_mat, +2528 visible, +2608 alpha; CDrawContext +0/+64/+128/+192 showroom camera/matrices"""
+fh1_v4 = """CPresentationManager 0x833C9BB8 (slots vector +3800..+3804)"""
+what = """FH2 replaces FH1's CPresentationManager showroom singleton with ForzaUI::CUI4ForzaUIManager at 0x8342220C and shifts the presentation slot vector by +1056 bytes to +4856..+4860. Interactive showroom tracks map UIAutoshow -> 300, UIPaintshop -> 301, and UIWorkshop -> 304, while UIThumbnail (302) / UIThumBig (303) are offscreen thumbnail studios and Anthem is the open world."""
+how = """TU2 Ghidra singleton/xref trace of ForzaUI::CUI4ForzaUIManager and mounted FH2 studio track tables."""
+confidence = """confirmed"""
+source = """src/native_renderer/forzatech_bridge/presentation_showroom.h; src/native_renderer/forzatech_bridge/presentation_showroom.cpp"""
+
+[[finding]]
+group = """HUD"""
+name = """CSimpleModelRenderer::Draw 3D UI widget mesh layout"""
+v2 = """CSimpleModelRenderer vt 0x82001954 ([12]=0x82DD4430); folded-bounds threshold 1.0e-8f at 0x8200F4E4"""
+fh1_v4 = """CSimpleModelRenderer::Draw 0x82D0DB78"""
+what = """CSimpleModelRenderer keeps the FH1 struct layout (+72 CModelResource*, +76 diffuse ARGB, +80 diffuse weight, +84 global alpha, +112 fit_scale, +128/+192/+256 W/V/P matrices, +352/+356 ambient flag/ARGB; model +40/+41 ready, +112 mesh list, +256/+272 AABB). Indexed X360 trilst/tristrip/trifan subsets expand directly into 32 B UI4 overlay vertices under native elision."""
+how = """TU2 Ghidra vtable/body inspection of sub_82DD4430 and constant pool verification at 0x8200F4E4."""
+confidence = """confirmed"""
+source = """src/native_renderer/ui4_bridge/ui4_simple_model.h; src/guest_native/ui4_passive_ppc_hooks.cpp"""
+
+[[finding]]
+group = """HUD"""
+name = """CLiveryRenderManager and ILiveryVisitor native livery baker hooks"""
+v2 = """CLiveryRenderManager vt 0x8223E394 (0x82E24830, 0x82E248C8, 0x82E24970, 0x82E24A00, 0x82E21C58); ILiveryVisitor vt 0x8223E04C (VisitLeaf 0x82E247E0); lock global 0x835DA944; helpers 0x82E0D2E0, 0x82E0D348, 0x82E11DE8, 0x82E189A0, 0x82E0CE40, 0x82E0F698, 0x82E0F748, 0x82E0E3D0, 0x82E0F7C0, 0x824789D8, 0x82E13DE0, 0x82E18B78, 0x82E15360, 0x82E1C388, 0x82E22BD8, 0x82F0DF18, 0x82F221A8, 0x82F484E0, 0x8250D028; side-view vectors 0x82000F10, 0x8204FFD0, 0x8205B730; skip mesh string 0x8223DF78"""
+fh1_v4 = """CLiveryRenderManager 0x82D540B0, 0x82D54148, 0x82D541F0, 0x82D54280, 0x82D514D0; VisitLeaf 0x82D54060"""
+what = """All five FH2 retail livery .fxobj shaders (LiveryRender, LiveryRenderBlit, LiveryRenderCompose, LiveryRenderComposeDamage, LiveryRenderDownsample) are byte-identical to FH1, and the CLiveryRenderJob / CLiveryResource field layouts match FH1. Native elision intercepts VisitLeaf during node traversal, rasterizes premultiplied vinyl leaves, blits masked sides onto the linear base texture, packs into tiled X360 guest physical memory, sets ctex+38=1, and invokes completion callbacks."""
+how = """TU2 Ghidra vtable/xref trace, generated PPC inspection of sub_82E243B8, and binary comparison of all five retail FH2 .fxobj shaders against FH1."""
+confidence = """confirmed"""
+source = """src/native_renderer/ui4_bridge/ui4_livery_baker.h; src/native_renderer/ui4_bridge/ui4_livery_baker.cpp; src/guest_native/ui4_passive_ppc_hooks.cpp"""
+
+[[finding]]
+group = """HUD"""
+name = """CCarThumbnailManager, CThumbnailShotTask, and RenderViewToTexture writeback"""
+v2 = """g_car_thumbnail_mgr 0x83427808 (+112 CPresentationCar*, +116 CSceneManager*, +120 active u8); CThumbnailShotTask::Start 0x82528CA0 (helper 0x82528BE0); CUI4PresentationRenderer::RenderViewToTexture vt 0x8205ED64 ([19]=0x827D4A78)"""
+fh1_v4 = """CCarThumbnailManager 0x833CE4C8; CThumbnailShotTask::Start 0x825343C8; RenderViewToTexture 0x8272BD10"""
+what = """CThumbnailShotTask::Start maps mode 2 to UIThumbnail (track 302, 288x160, fov 17.5 deg) and non-2 to UIThumBig (track 303, 608x288, fov 20.0 deg) with FH2 retail media/thumbnailcamsettings.xml camera defaults. Saved profile thumbnails live under <user_data_root>/<xuid>/4D530AA4/00000001/ForzaProfile/Thumbnails/<filename>.xdc (FH2 Title ID 4D530AA4). Under native UI4 elision, RenderViewToTexture renders the car via shift_render_car_thumbnail_rgba, writes tiled RGBA8 back into guest physical memory (with optional 90-degree rotation), triggers physical memory callbacks, marks ctex+38 ready, and invokes the guest completion callback."""
+how = """TU2 Ghidra disassembly, mounted media/thumbnailcamsettings.xml extraction, and unit tests in ui4_command_recorder_test.cpp and forzatech_thumbnail_renderer_tests.cpp."""
+confidence = """confirmed"""
+source = """src/native_renderer/ui4_bridge/ui4_profile_thumbnail.cpp; src/native_renderer/ui4_bridge/ui4_thumbnail_writeback.cpp; src/guest_native/ui4_passive_ppc_hooks.cpp"""

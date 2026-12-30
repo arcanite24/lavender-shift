@@ -109,9 +109,13 @@ set(LAVENDER_SHIFT_SOURCES
     ${LAVENDER_SHIFT_SDK_SOURCE_DIR}/thirdparty/crypto/sha256.cpp
     src/native_renderer/forzatech_bridge/forzatech_bridge.cpp
     src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
+    src/native_renderer/forzatech_bridge/presentation_showroom.cpp
     src/native_renderer/guest_output_renderer.cpp
     src/native_renderer/shader_capture.cpp
     src/native_renderer/ui4_bridge/ui4_texture_registry.cpp
+    src/native_renderer/ui4_bridge/ui4_livery_baker.cpp
+    src/native_renderer/ui4_bridge/ui4_profile_thumbnail.cpp
+    src/native_renderer/ui4_bridge/ui4_thumbnail_writeback.cpp
     src/native_renderer/ui4_bridge/ui4_command_recorder.cpp
     src/native_renderer/ui4_bridge/ui4_passive_hooks.cpp
     src/native_audio/forzatech_audio_bridge.cpp
@@ -129,13 +133,17 @@ set(LAVENDER_SHIFT_SOURCES
     src/guest_native/lzx_decoder.cpp
     src/guest_native/fmod_output.cpp
     src/guest_native/fmod_dsp.cpp
+    src/guest_native/fmod_reverb.cpp
+    src/guest_native/fmod_stereo.cpp
     src/guest_native/voice_chat.cpp
     src/guest_native/loading_screen.cpp
+    src/guest_native/title_waits.cpp
     src/guest_native/audio_update.cpp
     src/guest_native/ui_update.cpp
     src/guest_native/ui4_passive_ppc_hooks.cpp
     src/guest_native/scene_cull.cpp
     src/ring_wait.cpp
+    src/runtime_guards.cpp
     src/simulation_hooks.cpp
     src/graphics_hooks.cpp
     src/render_settings.cpp
@@ -483,11 +491,18 @@ if(NOT ANDROID)
 
     add_executable(fh2_ui4_bridge_tests
         tests/native_renderer/ui4_command_recorder_test.cpp
+        src/native_renderer/forzatech_bridge/presentation_showroom.cpp
         src/native_renderer/ui4_bridge/ui4_texture_registry.cpp
+        src/native_renderer/ui4_bridge/ui4_livery_baker.cpp
+        src/native_renderer/ui4_bridge/ui4_profile_thumbnail.cpp
+        src/native_renderer/ui4_bridge/ui4_thumbnail_writeback.cpp
         src/native_renderer/ui4_bridge/ui4_command_recorder.cpp
         src/native_renderer/ui4_bridge/ui4_passive_hooks.cpp
+        src/ui/hostui/xds_texture.cpp
     )
     target_include_directories(fh2_ui4_bridge_tests PRIVATE src)
+    target_compile_definitions(fh2_ui4_bridge_tests PRIVATE
+        LAVENDER_UI4_FULL_SLICE_CPP_TESTS=1)
     if(LAVENDER_SHIFT_HAS_FORZATECH_RENDER)
         target_include_directories(fh2_ui4_bridge_tests PRIVATE
             "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")

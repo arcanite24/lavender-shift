@@ -6,6 +6,7 @@
 #include "native_renderer/forzatech_bridge/coherent_pose_snapshot.h"
 #include "native_renderer/forzatech_bridge/fh2_world_markers.h"
 #include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
+#include "native_renderer/forzatech_bridge/presentation_showroom.h"
 #include "native_renderer/forzatech_bridge/readable_page_cache.h"
 #include "native_renderer/forzatech_bridge/ui4_stream_latch.h"
 
@@ -320,6 +321,7 @@ CoherentPoseRing<> g_coherent_pose_ring;
 std::atomic<uint64_t> g_coherent_sim_step_seq{0u};
 std::atomic<uint64_t> g_observed_world_pass9_count{0u};
 std::atomic<uint32_t> g_observed_particle_mgr{0u};
+std::atomic<uint64_t> g_livery_bake_generation{0u};
 
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
 Fh2AuthLightingStore g_auth_lighting_store;
@@ -345,6 +347,9 @@ struct RenderApi {
   decltype(&shift_render_set_car_livery_blocks) set_car_livery_blocks = nullptr;
   decltype(&shift_render_compose_car_livery) compose_car_livery = nullptr;
   decltype(&shift_render_clear_car_livery) clear_car_livery = nullptr;
+  decltype(&shift_render_set_car_digital_gauge_rgba) set_car_digital_gauge_rgba = nullptr;
+  decltype(&shift_render_set_car_digital_gauge_blocks) set_car_digital_gauge_blocks = nullptr;
+  decltype(&shift_render_clear_car_digital_gauge) clear_car_digital_gauge = nullptr;
   decltype(&shift_render_set_car_damage) set_car_damage = nullptr;
   decltype(&shift_render_set_car_damage_ex) set_car_damage_ex = nullptr;
   decltype(&shift_render_trigger_collision_vfx) trigger_collision_vfx = nullptr;
@@ -353,6 +358,7 @@ struct RenderApi {
   decltype(&shift_render_record_frame) record_frame = nullptr;
   decltype(&shift_render_record_hud_overlay) record_hud_overlay = nullptr;
   decltype(&shift_render_submit_ui4_stream) submit_ui4_stream = nullptr;
+  decltype(&shift_render_car_thumbnail_rgba) car_thumbnail_rgba = nullptr;
   decltype(&shift_render_set_quality) set_quality = nullptr;
   decltype(&shift_render_set_graphics) set_graphics = nullptr;
   decltype(&shift_render_trim_caches) trim_caches = nullptr;
@@ -439,6 +445,12 @@ struct RenderApi {
         reinterpret_cast<decltype(compose_car_livery)>(sym("shift_render_compose_car_livery"));
     clear_car_livery =
         reinterpret_cast<decltype(clear_car_livery)>(sym("shift_render_clear_car_livery"));
+    set_car_digital_gauge_rgba = reinterpret_cast<decltype(set_car_digital_gauge_rgba)>(
+        sym("shift_render_set_car_digital_gauge_rgba"));
+    set_car_digital_gauge_blocks = reinterpret_cast<decltype(set_car_digital_gauge_blocks)>(
+        sym("shift_render_set_car_digital_gauge_blocks"));
+    clear_car_digital_gauge = reinterpret_cast<decltype(clear_car_digital_gauge)>(
+        sym("shift_render_clear_car_digital_gauge"));
     set_car_damage =
         reinterpret_cast<decltype(set_car_damage)>(sym("shift_render_set_car_damage"));
     set_car_damage_ex =
@@ -454,6 +466,8 @@ struct RenderApi {
         reinterpret_cast<decltype(record_hud_overlay)>(sym("shift_render_record_hud_overlay"));
     submit_ui4_stream =
         reinterpret_cast<decltype(submit_ui4_stream)>(sym("shift_render_submit_ui4_stream"));
+    car_thumbnail_rgba =
+        reinterpret_cast<decltype(car_thumbnail_rgba)>(sym("shift_render_car_thumbnail_rgba"));
     set_quality = reinterpret_cast<decltype(set_quality)>(sym("shift_render_set_quality"));
     set_graphics = reinterpret_cast<decltype(set_graphics)>(sym("shift_render_set_graphics"));
     trim_caches = reinterpret_cast<decltype(trim_caches)>(sym("shift_render_trim_caches"));
@@ -496,12 +510,16 @@ struct RenderApi {
     set_world = nullptr;
     prewarm = nullptr;
     get_title_caps = nullptr;
+    set_car_digital_gauge_rgba = nullptr;
+    set_car_digital_gauge_blocks = nullptr;
+    clear_car_digital_gauge = nullptr;
     set_car_damage_ex = nullptr;
     trigger_collision_vfx_ex = nullptr;
     trigger_world_vfx = nullptr;
     record_frame = nullptr;
     record_hud_overlay = nullptr;
     submit_ui4_stream = nullptr;
+    car_thumbnail_rgba = nullptr;
     get_parity_summary = nullptr;
     dump_frame_manifest = nullptr;
     set_session_recording = nullptr;
@@ -520,6 +538,7 @@ struct TargetSlot {
 
 struct LiveryMirrorEntry {
   uint64_t stable_id = 0;
+  uint64_t generation = 0;
   int32_t car_id = 0;
   uint32_t track_id = 0;
   bool has_baked = false;
@@ -3294,6 +3313,13 @@ class BridgeState {
       mount_ = mount;
       graphics_system_ = gs;
     }
+    if (!mount.cache_dir.empty() &&
+        ui4_bridge::Ui4PassiveBridge::Instance().UserDataRoot().empty()) {
+      const auto cache_parent = mount.cache_dir.parent_path();
+      if (cache_parent.filename() == "cache" && cache_parent.has_parent_path()) {
+        ui4_bridge::Ui4PassiveBridge::Instance().SetUserDataRoot(cache_parent.parent_path());
+      }
+    }
     if (!gs) return;
     rex::system::NativeSceneBridge bridge{};
     bridge.user = this;
@@ -3643,6 +3669,181 @@ class BridgeState {
 
     const uint32_t world_raw = lavender_shift::render_settings::World();
     const uint32_t world = (world_raw && GuestReadable(mem, world_raw, 0x104u)) ? world_raw : 0u;
+    // Slice 3 & 6: FH2 TU2 CCarThumbnailManager (0x83427808) & ForzaUI::CUI4ForzaUIManager
+    // (0x8342220C, slots at +4856..+4860) env-map ready progression & interactive showroom.
+    {
+      auto read_thumb_mem = [](void* user, uint32_t guest_addr, void* dst, size_t size) -> bool {
+        auto* m = static_cast<rex::memory::Memory*>(user);
+        if (!m || !dst || size == 0u || size > 65536u) return false;
+        if (!GuestReadable(m, guest_addr, uint32_t(size))) return false;
+        const uint8_t* p = m->TranslateVirtual<const uint8_t*>(guest_addr);
+        if (!p) return false;
+        std::memcpy(dst, p, size);
+        return true;
+      };
+      uint32_t thumb_tid = 0u;
+      if (IsGuestThumbnailGeneratorActive(read_thumb_mem, mem, kGuestThumbnailManagerPtrAddr,
+                                          &thumb_tid)) {
+        if (ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled()) {
+          // Zero-Xenos path: advance CSceneManager+50 (sub_827A1F18 event 0x10005 effect)
+          // once +48 and +49 are ready so RenderViewToTexture (0x827D4A78) runs natively.
+          const uint32_t gen = ReadGuestPtr(mem, kGuestThumbnailManagerPtrAddr, 128u);
+          const uint32_t sc_mgr = gen ? ReadGuestPtr(mem, gen + kThumbGenSceneMgrOfs, 64u) : 0u;
+          if (sc_mgr && ReadU8(mem, sc_mgr + kSceneMgrLoaded48Ofs) != 0u &&
+              ReadU8(mem, sc_mgr + kSceneMgrStreamed49Ofs) != 0u &&
+              ReadU8(mem, sc_mgr + kSceneMgrEnvMapReady50Ofs) == 0u) {
+            if (uint8_t* p50 = mem->TranslateVirtual<uint8_t*>(sc_mgr + kSceneMgrEnvMapReady50Ofs)) {
+              *p50 = 1u;
+            }
+          }
+        } else {
+          out.valid_3d = false;
+          had_live_driving_frame_ = false;
+          lavender_shift::native_audio::forzatech_audio_bridge::NotifyNotDriving();
+          return;
+        }
+      }
+      if (ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled()) {
+        auto write_guest_mem = [](void* user, uint32_t guest_addr, const void* src,
+                                  size_t size) -> bool {
+          auto* m = static_cast<rex::memory::Memory*>(user);
+          if (!m || !src || size == 0u || size > 64u) return false;
+          if (!GuestReadable(m, guest_addr, uint32_t(size))) return false;
+          uint8_t* p = m->TranslateVirtual<uint8_t*>(guest_addr);
+          if (!p) return false;
+          std::memcpy(p, src, size);
+          return true;
+        };
+        const uint32_t advanced = AdvancePresentationShowroomEnvMapReady(
+            read_thumb_mem, write_guest_mem, mem, kGuestUi4ForzaUiManagerPtrAddr);
+        if (advanced > 0u) {
+          REXLOG_INFO("[UI4_SHOWROOM_READY] advanced={} CSceneManager+50 under Zero-Xenos",
+                      advanced);
+        }
+      }
+    }
+    {
+      const uint64_t sr_now_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                              std::chrono::steady_clock::now().time_since_epoch())
+                                              .count());
+      PresentationShowroomSnapshot sr{};
+      if (TryGetFreshPresentationShowroom(sr_now_ns, sr)) {
+        const bool host_ui_open = rex::kernel::xam::xeXamIsUIActive();
+        out.host_ui_open = host_ui_open;
+        out.is_paused = host_ui_open;
+        out.is_showroom = true;
+        out.is_rewinding = false;
+        out.pure_driving_stage4 = false;
+        out.load_game_ready = true;
+        out.camera_mode = 0u;
+        out.track_id = sr.track_id;
+        if (world) {
+          const uint32_t session = ReadGuestPtr(mem, world + 124, 68);
+          if (session) out.game_mode = ReadBeU32(mem, session + 56);
+        }
+        out.auth_lighting = {};
+        out.has_auth_constant_bank = false;
+        {
+          Fh2ObservedAuthLighting obs{};
+          if (g_auth_lighting_store.SnapshotForFrame(out.track_id, out.time_of_day_sec, true, obs,
+                                                     300.0f)) {
+            out.auth_lighting = obs.state;
+            std::memcpy(out.auth_c216, obs.c216, sizeof(out.auth_c216));
+            std::memcpy(out.auth_c222, obs.c222, sizeof(out.auth_c222));
+            std::memcpy(out.auth_c223, obs.c223, sizeof(out.auth_c223));
+            std::memcpy(out.auth_c247, obs.c247, sizeof(out.auth_c247));
+            out.has_auth_constant_bank = true;
+            out.frame_flags |= SHIFT_FRAME_FLAG_AUTH_LIGHTING;
+          }
+        }
+        const float native_aspect = g_native_active_aspect.load(std::memory_order_relaxed);
+        const float aspect = (native_aspect > 0.25f)
+                                 ? native_aspect
+                                 : ((16.0f / 9.0f) * g_aspect_scale.load(std::memory_order_relaxed));
+        const bool camera_valid = BuildVulkanShowroomCameraFromDrawContext(
+            sr.dctx_view_t, sr.dctx_proj_t, sr.dctx_inv_view, aspect, out.view_proj_d, out.eye_d,
+            out.fov_y, out.near_plane, out.proj00, out.proj11);
+        out.car_count = 0u;
+        if (sr.car_visible && (sr.car_id > 0u || sr.media_name[0] != '\0')) {
+          ShiftCarState& cs = out.cars[0];
+          cs = {};
+          cs.stable_id = sr.car_addr;
+          cs.car_id = int32_t(sr.car_id);
+          std::memcpy(cs.media_name, sr.media_name, sizeof(cs.media_name));
+          cs.is_player = 1u;
+          cs.is_cockpit_view = 0u;
+          cs.prefer_slod = 0u;
+          cs.fade_alpha = sr.fade_alpha;
+          const float rx[3] = {sr.car_world_row_major[0], sr.car_world_row_major[1],
+                               sr.car_world_row_major[2]};
+          const float ry[3] = {sr.car_world_row_major[4], sr.car_world_row_major[5],
+                               sr.car_world_row_major[6]};
+          const float rz[3] = {sr.car_world_row_major[8], sr.car_world_row_major[9],
+                               sr.car_world_row_major[10]};
+          BasisRowsToQuat(rx, ry, rz, cs.orientation_quat);
+          cs.position[0] = double(sr.car_world_row_major[12]);
+          cs.position[1] = double(sr.car_world_row_major[13]);
+          cs.position[2] = double(sr.car_world_row_major[14]);
+          cs.exact_chassis_transform = 1u;
+          if (sr.has_primary_paint) {
+            std::memcpy(cs.paint_rgb, sr.paint_rgb, sizeof(cs.paint_rgb));
+            cs.has_paint_override = 1u;
+          }
+          if (sr.has_secondary_paint) {
+            std::memcpy(cs.stripe_rgb, sr.stripe_rgb, sizeof(cs.stripe_rgb));
+            cs.has_stripe_override = 2u;
+          }
+          cs.paint_finish = uint8_t(sr.paint_finish);
+          cs.has_lamp_vectors = 1u;
+          for (uint32_t w = 0u; w < 4u; ++w) {
+            cs.wheels[w].right_side = (w == 1u || w == 3u) ? 1u : 0u;
+            cs.wheels[w].radius = 0.33f;
+            if (sr.has_wheels) {
+              cs.wheels[w].local_centre[0] = sr.wheel_pos_local[w][0];
+              cs.wheels[w].local_centre[1] = sr.wheel_pos_local[w][1];
+              cs.wheels[w].local_centre[2] = sr.wheel_pos_local[w][2];
+            }
+          }
+          cs.has_wheel_suspension = sr.has_wheels ? 1u : 0u;
+          out.car_count = 1u;
+          out.liveries[0] = {};
+          if (sr.baked_livery.has_baked) {
+            out.liveries[0].stable_id = sr.car_addr;
+            out.liveries[0].generation = GetGuestLiveryBakeGeneration();
+            out.liveries[0].car_id = int32_t(sr.car_id);
+            out.liveries[0].track_id = sr.track_id;
+            out.liveries[0].has_baked = true;
+            out.liveries[0].base_addr = sr.baked_livery.base_addr;
+            out.liveries[0].data_format = sr.baked_livery.data_format;
+            out.liveries[0].width = sr.baked_livery.width;
+            out.liveries[0].height = sr.baked_livery.height;
+            out.liveries[0].pitch_px = sr.baked_livery.pitch_px;
+            out.liveries[0].endian = sr.baked_livery.endian;
+            out.liveries[0].tiled = sr.baked_livery.tiled;
+          }
+        } else {
+          out.liveries[0] = {};
+        }
+        const uint64_t pass9_now = g_observed_world_pass9_count.load(std::memory_order_acquire);
+        const bool world_pass9_ever = (pass9_now > 0u);
+        if (pass9_now != last_seen_pass9_count_) {
+          last_seen_pass9_count_ = pass9_now;
+          last_pass9_seq_ = out.seq;
+        }
+        const bool world_pass9_recent =
+            world_pass9_ever && (out.seq >= last_pass9_seq_) && ((out.seq - last_pass9_seq_) <= 6u);
+        out.valid_3d = ShouldAllowNativeValid3d(
+            out.car_count > 0u, true, camera_valid, /*is_showroom=*/true, /*pause_open=*/false,
+            /*rewind_active=*/false, /*game_view_active=*/false, /*narrow_view=*/false,
+            out.host_ui_open, world_pass9_ever, world_pass9_recent, /*map_active=*/false);
+        if (out.valid_3d && g_native_fmv_active.load(std::memory_order_acquire)) {
+          CloseNativeFmv();
+        }
+        had_live_driving_frame_ = false;
+        lavender_shift::native_audio::forzatech_audio_bridge::NotifyNotDriving();
+        return;
+      }
+    }
     if (!world) {
       had_live_driving_frame_ = false;
       lavender_shift::native_audio::forzatech_audio_bridge::NotifyNotDriving();
@@ -5030,6 +5231,83 @@ class BridgeState {
     ui4_stream_latch_.Publish(*stream);
   }
 
+  bool RenderNativeCarThumbnailRgba(const ShiftCarThumbnailDesc& desc,
+                                    std::vector<uint8_t>& out_rgba, std::string* err_out) {
+    out_rgba.clear();
+    if (!g_renderer_ready.load(std::memory_order_acquire) || !api_.car_thumbnail_rgba) {
+      if (err_out) *err_out = "shift_render_car_thumbnail_rgba not loaded";
+      return false;
+    }
+    if (desc.width == 0u || desc.height == 0u) {
+      if (err_out) *err_out = "invalid thumbnail dimensions";
+      return false;
+    }
+    out_rgba.resize(size_t(desc.width) * size_t(desc.height) * 4u);
+    char err_buf[256]{};
+    std::lock_guard<std::mutex> lock(ctx_mutex_);
+    if (!ctx_) {
+      out_rgba.clear();
+      if (err_out) *err_out = "native render context is null";
+      return false;
+    }
+    const int32_t rc = api_.car_thumbnail_rgba(ctx_, &desc, out_rgba.data(), out_rgba.size(),
+                                               err_buf, sizeof(err_buf));
+    if (rc != 0) {
+      out_rgba.clear();
+      if (err_out) *err_out = err_buf[0] ? std::string(err_buf) : ("rc=" + std::to_string(rc));
+      return false;
+    }
+    return true;
+  }
+
+  bool SetCarDigitalGaugeRgba(uint64_t stable_id, const uint8_t* rgba, uint32_t width,
+                              uint32_t height, std::string* err_out) {
+    if (!g_renderer_ready.load(std::memory_order_acquire) || !api_.set_car_digital_gauge_rgba) {
+      if (err_out) *err_out = "shift_render_set_car_digital_gauge_rgba not loaded";
+      return false;
+    }
+    char err_buf[256]{};
+    std::lock_guard<std::mutex> lock(ctx_mutex_);
+    if (!ctx_) {
+      if (err_out) *err_out = "native render context is null";
+      return false;
+    }
+    const int32_t rc = api_.set_car_digital_gauge_rgba(ctx_, stable_id, rgba, width, height,
+                                                       err_buf, sizeof(err_buf));
+    if (rc != 0 && err_out) {
+      *err_out = err_buf[0] ? std::string(err_buf) : ("rc=" + std::to_string(rc));
+    }
+    return rc == 0;
+  }
+
+  bool SetCarDigitalGaugeBlocks(uint64_t stable_id, const uint8_t* data, size_t data_bytes,
+                                uint32_t width, uint32_t height, uint32_t format,
+                                std::string* err_out) {
+    if (!g_renderer_ready.load(std::memory_order_acquire) || !api_.set_car_digital_gauge_blocks) {
+      if (err_out) *err_out = "shift_render_set_car_digital_gauge_blocks not loaded";
+      return false;
+    }
+    char err_buf[256]{};
+    std::lock_guard<std::mutex> lock(ctx_mutex_);
+    if (!ctx_) {
+      if (err_out) *err_out = "native render context is null";
+      return false;
+    }
+    const int32_t rc = api_.set_car_digital_gauge_blocks(ctx_, stable_id, data, data_bytes, width,
+                                                         height, format, err_buf, sizeof(err_buf));
+    if (rc != 0 && err_out) {
+      *err_out = err_buf[0] ? std::string(err_buf) : ("rc=" + std::to_string(rc));
+    }
+    return rc == 0;
+  }
+
+  void ClearCarDigitalGauge(uint64_t stable_id) {
+    if (!g_renderer_ready.load(std::memory_order_acquire) || !api_.clear_car_digital_gauge) return;
+    std::lock_guard<std::mutex> lock(ctx_mutex_);
+    if (!ctx_) return;
+    api_.clear_car_digital_gauge(ctx_, stable_id);
+  }
+
  private:
 
   bool PlayerCarMovedFarFromPrimed() const {
@@ -6127,6 +6405,7 @@ class BridgeState {
             (liv.content_hash != 0ull && prev.content_hash != 0ull &&
              liv.content_hash != prev.content_hash);
         const bool changed = (need_clear || liv.has_baked != prev.has_baked ||
+                              liv.generation != prev.generation ||
                               liv.car_id != prev.car_id || liv.base_addr != prev.base_addr ||
                               liv.data_format != prev.data_format || liv.width != prev.width ||
                               liv.height != prev.height || liv.pitch_px != prev.pitch_px ||
@@ -6135,7 +6414,7 @@ class BridgeState {
         if (liv.has_baked) {
           // Skip queuing CPU Xenos untiling while this car's async .carbin bake is still in flight.
           if (api_.has_car_asset && api_.has_car_asset(ctx_, liv.stable_id) == 0) continue;
-          const LiveryJobKey key{liv.car_id,      liv.track_id,  liv.base_addr,
+          const LiveryJobKey key{liv.generation, liv.car_id,      liv.track_id,  liv.base_addr,
                                  liv.data_format, liv.width,     liv.height,
                                  liv.pitch_px,    liv.tiled,     liv.content_hash};
           (void)livery_worker_.Enqueue(liv.stable_id, liv, key);
@@ -6978,6 +7257,7 @@ class BridgeState {
     uint64_t content_hash = 0;
   };
   struct LiveryJobKey {
+    uint64_t generation = 0u;
     int32_t car_id = 0;
     uint32_t track_id = 0u;
     uint32_t base_addr = 0u;
@@ -6989,6 +7269,8 @@ class BridgeState {
     uint64_t content_hash = 0ull;
     bool operator==(const LiveryJobKey&) const = default;
   };
+  uint64_t last_seen_pass9_count_ = 0u;
+  uint64_t last_pass9_seq_ = 0u;
   uint32_t last_synced_track_id_ = 0u;
   std::unordered_map<uint64_t, CapturedLiveryHashCache> last_captured_livery_hash_;
   std::unordered_map<uint64_t, LiveryMirrorEntry> last_liveries_by_id_;
@@ -7350,6 +7632,66 @@ void SubmitUi4CommandStream(const void* stream_ptr) {
 #endif
 }
 
+bool RenderNativeCarThumbnailRgba(const ::ShiftCarThumbnailDesc& desc,
+                                  std::vector<uint8_t>& out_rgba, std::string* err_out) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  return State().RenderNativeCarThumbnailRgba(desc, out_rgba, err_out);
+#else
+  (void)desc;
+  out_rgba.clear();
+  if (err_out) *err_out = "native ForzaTech renderer disabled at compile time";
+  return false;
+#endif
+}
+
+bool SetCarDigitalGaugeRgba(uint64_t stable_id, const uint8_t* rgba, uint32_t width,
+                            uint32_t height, std::string* err_out) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  return State().SetCarDigitalGaugeRgba(stable_id, rgba, width, height, err_out);
+#else
+  (void)stable_id;
+  (void)rgba;
+  (void)width;
+  (void)height;
+  if (err_out) *err_out = "native ForzaTech renderer disabled at compile time";
+  return false;
+#endif
+}
+
+bool SetCarDigitalGaugeBlocks(uint64_t stable_id, const uint8_t* data, size_t data_bytes,
+                              uint32_t width, uint32_t height, uint32_t format,
+                              std::string* err_out) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  return State().SetCarDigitalGaugeBlocks(stable_id, data, data_bytes, width, height, format,
+                                          err_out);
+#else
+  (void)stable_id;
+  (void)data;
+  (void)data_bytes;
+  (void)width;
+  (void)height;
+  (void)format;
+  if (err_out) *err_out = "native ForzaTech renderer disabled at compile time";
+  return false;
+#endif
+}
+
+void ClearCarDigitalGauge(uint64_t stable_id) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  State().ClearCarDigitalGauge(stable_id);
+#else
+  (void)stable_id;
+#endif
+}
+
+void NotifyGuestLiveryBakeCompleted() noexcept {
+  g_livery_bake_generation.fetch_add(1u, std::memory_order_release);
+}
+
+uint64_t GetGuestLiveryBakeGeneration() noexcept {
+  return g_livery_bake_generation.load(std::memory_order_acquire);
+}
+
 void PublishCoherentSimPoseSnapshot() {
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
   if (!g_renderer_ready.load(std::memory_order_acquire)) return;
@@ -7542,6 +7884,29 @@ void ObserveWorldDrawContext(uint32_t draw_ctx_guest_addr) {
     }
     const uint32_t session = ReadGuestPtr(mem, world + 124u, 68u);
     if (session) live_track_id = ReadBeU32(mem, session + 60u);
+  }
+  const uint32_t pres_mgr =
+      ReadGuestPtr(mem, kGuestUi4ForzaUiManagerPtrAddr, kPresMgrSlotsEndOfs + 4u);
+  auto read_guest_mem = [](void* user, uint32_t guest_addr, void* dst, size_t size) -> bool {
+    auto* m = static_cast<rex::memory::Memory*>(user);
+    if (!m || !dst || size == 0u || size > 65536u) return false;
+    if (!GuestReadable(m, guest_addr, uint32_t(size))) return false;
+    const uint8_t* p = m->TranslateVirtual<const uint8_t*>(guest_addr);
+    if (!p) return false;
+    std::memcpy(dst, p, size);
+    return true;
+  };
+  const uint64_t obs_now_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           std::chrono::steady_clock::now().time_since_epoch())
+                                           .count());
+  PresentationShowroomSnapshot sr_snap{};
+  if (pres_mgr && DecodePresentationShowroom(read_guest_mem, mem, pres_mgr, draw_ctx_guest_addr,
+                                             obs_now_ns, sr_snap)) {
+    live_track_id = sr_snap.track_id;
+    live_tod_sec = -1.0f;
+    UpdateObservedPresentationShowroom(sr_snap);
+  } else {
+    ClearObservedPresentationShowroom();
   }
   obs.dctx_addr = draw_ctx_guest_addr;
   obs.track_id = live_track_id;

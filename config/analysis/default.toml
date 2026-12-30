@@ -25,19 +25,25 @@ direct_calls_bypass_thunk = true
 # (src/guest_native/lzx_decoder.cpp); FMOD's output and the XAudio2
 # methods it uses, the ParamEQ read thunk and the voice-chat tick
 # (src/guest_native/fmod_output.cpp, fmod_dsp.cpp, voice_chat.cpp).
-# 0x8261C510: the loading screen's show method (loading_screen.cpp); the
-# four audio command thunks (audio_update.cpp); the interface update and
+# 0x8261C510: the loading screen's show method (loading_screen.cpp);
+# 0x8260C010: the boot disclaimer screen show method (loading_screen.cpp);
+# 0x82BF0D50: SleepEx wrapper for render-idle sub-quantum waits (title_waits.cpp);
+# 0x830A89F8: FMOD SFXReverb::read (fmod_reverb.cpp);
+# 0x83070450 / 0x83070650: FMOD System::setSpeakerMode / init (fmod_stereo.cpp);
+# the four audio command thunks (audio_update.cpp); the interface update and
 # the custom renderer submit (ui_update.cpp); the pass and procedural-model
 # culling, the model asset walk and the helpers their verify mode records
 # (scene_cull.cpp).
 host_overridden_functions = [0x82B72EA8, 0x82448D90, 0x831DDA78,
     0x8319A498, 0x8319A310, 0x83199FD0, 0x8319A128, 0x8319FF18, 0x83198B38,
     0x83191FA8, 0x83192F58, 0x831999C8, 0x831999A0, 0x830B1B30, 0x8246D418,
-    0x8261C510, 0x82D404E8, 0x824F81E0, 0x824F8310, 0x824F8488,
+    0x8261C510, 0x8260C010, 0x82BF0D50, 0x830A89F8, 0x83070450, 0x83070650,
+    0x82D404E8, 0x824F81E0, 0x824F8310, 0x824F8488,
     0x83000358, 0x829435A0, 0x82450288, 0x82446498, 0x82451660, 0x8244F030,
     0x824516C0, 0x8244EFF0, 0x824517C8, 0x82F6A310,
     0x824268E8, 0x82426268, 0x82425E50, 0x8241DB40, 0x82418A70, 0x82464680,
-    0x82449A58]
+    0x82449A58,
+    0x82FF60B0, 0x82460408, 0x82DDA0F8, 0x829F23F0]
 fold_rodata_loads = true
 host_local_register_saves = true
 host_local_lr = true
@@ -1121,13 +1127,10 @@ name = "LavenderViewportAspect"
 registers = ["r3", "f1"]
 context = true
 
-# The render thread's idle SleepEx(0, TRUE) call, before it: sleep on a host
-# timer first (src/simulation_hooks.cpp; FH1 v4 0x82616CD0, aligned; the
-# called wrapper maps exactly).
-[[midasm_hook]]
-address = 0x82618530
-name = "LavenderRenderIdleSleep"
-registers = []
+# The render thread's idle SleepEx(0, TRUE) call at 0x82618530 (bl 0x82BF0D50)
+# is handled by src/guest_native/title_waits.cpp via host_overridden_functions
+# (0x82BF0D50) with sub-quantum _mm_pause() wake, replacing the old
+# LavenderRenderIdleSleep midasm hook to avoid double-sleeping.
 
 # The pause menu's ONLINE ROAD TRIP tile opens the host settings
 # (docs/PINYON_PARITY.md LP-2.11). Offline, a tile that needs Xbox Live
@@ -1311,3 +1314,98 @@ registers = ["r30"]
 address = 0x82F768E8
 name = "LavenderClearParticleMgrComp"
 registers = ["r3"]
+
+# Wave 3.1 & 3.2 runtime stability guards, simulation step backpressure gate,
+# and SQLite Restrictions_Data_Car indexing (src/runtime_guards.cpp; all FH2
+# TU2 addresses verified against default.xex + default.xexp).
+
+# sub_82DA97F0 +0x40: guard stale child vtable before Release at [vt+12].
+[[midasm_hook]]
+address = 0x82DA9830
+name = "LavenderGuardChildDispatch"
+registers = ["r11"]
+jump_address_on_true = 0x82DA9844
+
+# sub_83089298 +0x208: skip null output handle or null owner at [r31+68].
+[[midasm_hook]]
+address = 0x830894A0
+name = "LavenderGuardNullOutputHandle"
+registers = ["r31"]
+jump_address_on_true = 0x830894D4
+
+# sub_82FD5FC8 +0x48: skip corrupted queue vector append at [r31+80].
+[[midasm_hook]]
+address = 0x82FD6010
+name = "LavenderGuardQueueAppend"
+registers = ["r31"]
+jump_address_on_true = 0x82FD601C
+
+# sub_82EE1F00 +0x2C / +0x4C: guard intrusive-ptr AddRef and Release on
+# dangling objects with non-image vtables.
+[[midasm_hook]]
+address = 0x82EE1F2C
+name = "LavenderGuardAssignAddRef"
+registers = ["r11", "r30", "r31"]
+jump_address_on_true = 0x82EE1F38
+
+[[midasm_hook]]
+address = 0x82EE1F4C
+name = "LavenderGuardAssignRelease"
+registers = ["r3", "r11", "r30"]
+jump_address_on_true = 0x82EE1F58
+
+# sub_82B19E18 +0x2C: sibling intrusive-ptr AddRef vtable guard.
+[[midasm_hook]]
+address = 0x82B19E44
+name = "LavenderTraceRetainVtable"
+registers = ["r4", "r11", "r30", "r31"]
+jump_address_on_true = 0x82B19E50
+
+# sub_82D76990 +0x38: fail cleanly before null tyre-physics vtable deref.
+[[midasm_hook]]
+address = 0x82D769C8
+name = "LavenderRequireTyrePhysicsRecord"
+registers = ["r30"]
+
+# sub_82EC8898 +0x10 / +0x38: validate geometry output count (max 19) and
+# triplet lookup pointer at [r5+0] / r11.
+[[midasm_hook]]
+address = 0x82EC88A8
+name = "LavenderValidateGeometryOutput"
+registers = ["r4", "r5", "r6"]
+
+[[midasm_hook]]
+address = 0x82EC88D0
+name = "LavenderValidateGeometryLookup"
+registers = ["r4", "r5", "r6", "r11"]
+
+# sub_82EC96B8 +0x54 / +0xF4: validate primary (max 8) and secondary geometry
+# byte-index lists at [r29+4]/[r29+9] and [r29+0]/[r29+8].
+[[midasm_hook]]
+address = 0x82EC970C
+name = "LavenderValidateGeometryIndexList"
+registers = ["r8", "r29", "r31"]
+
+[[midasm_hook]]
+address = 0x82EC97AC
+name = "LavenderValidateGeometrySecondaryIndexList"
+registers = ["r6", "r29", "r31"]
+
+# sub_825A15B0 +0x58: rebuild cached car upgrade views on fresh load.
+[[midasm_hook]]
+address = 0x825A1608
+name = "LavenderInitializeCarUpgradeViews"
+registers = ["r31"]
+
+# sub_8248BC70 +0x78: vblank step-event gate for sim/render backpressure.
+[[midasm_hook]]
+address = 0x8248BCE8
+name = "LavenderGateSimulationStep"
+registers = ["r11"]
+
+# sub_82D9FA78 +0x94: right after sqlite3_prepare_v2 (0x83165D70) for
+# Restrictions_Data_Car index/view rewrite and SQL profiling.
+[[midasm_hook]]
+address = 0x82D9FB0C
+name = "LavenderTraceDlcSqlPrepare"
+registers = ["r3", "r15", "r30"]
