@@ -17,6 +17,7 @@
 
 #include "graphics_hooks.h"
 #include "guest_memory.h"
+#include "guest_native/render_profile.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "native_renderer/ui4_bridge/ui4_passive_hooks.h"
 #include "render_settings.h"
@@ -145,6 +146,7 @@ void LavenderCameraFieldOfView(PPCRegister& f1) {
 // Guest VdSwap call site (TU v2 0x82B728B8 inside sub_82B72530).
 void LavenderObserveGraphicsFrame() {
   PROFILE_SOURCE_FRAME();
+  lavender_shift::guest_native::NoteTitleSwap();
   const uint64_t source_frame =
       uint64_t(rex::perf::GetTotalCounter(rex::perf::CounterId::kSourceFrameCount));
   lavender_shift::native_renderer::forzatech_bridge::ObserveVdSwap(source_frame);

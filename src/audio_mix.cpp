@@ -24,8 +24,11 @@
 #include <rex/system/xmemory.h>
 
 #include "ai_driver.h"
+#include "diagnostics.h"
 #include "guest_memory.h"
 #include "native_audio/fh2_audio_l7.h"
+
+#include <fmt/format.h>
 
 REXCVAR_DEFINE_INT32(lavender_mix_engine, 100, "Lavender Shift",
                      "Your car's engine level in percent (0-200)")
@@ -45,6 +48,10 @@ REXCVAR_DEFINE_INT32(lavender_mix_ambience, 100, "Lavender Shift",
 REXCVAR_DEFINE_INT32(lavender_mix_music, 100, "Lavender Shift",
                      "Radio and music level in percent (0-200)")
     .range(0, 200);
+REXCVAR_DEFINE_BOOL(lavender_mix_full_dynamic_range, false, "Lavender Shift",
+                    "Bypass the game's output compressor and saturator: loud sounds keep "
+                    "their peaks, for headphones and good speakers")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace {
 
@@ -99,6 +106,28 @@ constexpr uint32_t kCurrentByGroup = 24968;
 constexpr std::array<uint32_t, 2> kSwitchBookkeeping = {24952, 24964};
 constexpr uint32_t kSwitchSnapshot = 0x82D34400u;
 
+// Verified FH2 TU2 CAudioEngine live compressor/saturator bypass layout
+// (sub_82D3B470/sub_82D3BFC0 store CAudioEngine* at 0x83588ECC; sub_82D2FF18
+// applies +22948 TV / +22976 standard to DSP at +22840 indexed by +23984;
+// sub_82D333F0 applies +23004 saturatorBypass to DSP at +22932 via
+// FMOD::DSP::setBypass 0x830716C8).
+constexpr uint32_t kAudioEngineGlobal = 0x83588ECCu;
+constexpr uint32_t kAudioEngineVtable = 0x82149284u;
+constexpr uint32_t kCompressorDspOffset = 22840u;
+constexpr uint32_t kSaturatorDspOffset = 22932u;
+constexpr uint32_t kCompressorBypassTvOffset = 22948u;
+constexpr uint32_t kCompressorBypassOffset = 22976u;
+constexpr uint32_t kSaturatorBypassOffset = 23004u;
+constexpr uint32_t kCompressorProfileIndexOffset = 23984u;
+constexpr uint32_t kFmodDspSetBypass = 0x830716C8u;
+
+uint32_t fdr_engine_addr = 0;
+uint8_t orig_compressor_bypass_tv = 0;
+uint8_t orig_compressor_bypass = 0;
+uint8_t orig_saturator_bypass = 0;
+bool fdr_applied = false;
+bool fdr_initialized = false;
+
 uint32_t Call(uint32_t address, uint32_t a0, uint32_t a1) {
   auto* kernel_state = rex::system::kernel_state();
   if (!kernel_state || !kernel_state->function_dispatcher()->GetFunction(address)) return 0;
@@ -143,11 +172,52 @@ uint32_t Find() {
   return 0;
 }
 
+void UpdateDynamicRange() {
+  if (!Readable(kAudioEngineGlobal, 4u)) return;
+  const uint32_t engine = LoadU32(kAudioEngineGlobal);
+  if (engine < 0x10000u || !Readable(engine, kCompressorProfileIndexOffset + 4u)) return;
+  if (LoadU32(engine) != kAudioEngineVtable) return;
+  if (engine != fdr_engine_addr) {
+    fdr_engine_addr = engine;
+    orig_compressor_bypass_tv = LoadU8(engine + kCompressorBypassTvOffset);
+    orig_compressor_bypass = LoadU8(engine + kCompressorBypassOffset);
+    orig_saturator_bypass = LoadU8(engine + kSaturatorBypassOffset);
+    fdr_applied = false;
+    fdr_initialized = true;
+  }
+  const bool want_fdr = REXCVAR_GET(lavender_mix_full_dynamic_range);
+  if (fdr_initialized && want_fdr == fdr_applied) return;
+  fdr_applied = want_fdr;
+  const uint8_t comp_tv = want_fdr ? 1u : orig_compressor_bypass_tv;
+  const uint8_t comp_std = want_fdr ? 1u : orig_compressor_bypass;
+  const uint8_t sat = want_fdr ? 1u : orig_saturator_bypass;
+  StoreU8(engine + kCompressorBypassTvOffset, comp_tv);
+  StoreU8(engine + kCompressorBypassOffset, comp_std);
+  StoreU8(engine + kSaturatorBypassOffset, sat);
+  const uint32_t comp_dsp = LoadU32(engine + kCompressorDspOffset);
+  const uint32_t sat_dsp = LoadU32(engine + kSaturatorDspOffset);
+  const uint32_t profile = LoadU32(engine + kCompressorProfileIndexOffset);
+  const uint8_t active_comp = (profile == 0u) ? comp_tv : comp_std;
+  if (comp_dsp >= 0x10000u) Call(kFmodDspSetBypass, comp_dsp, active_comp);
+  if (sat_dsp >= 0x10000u) Call(kFmodDspSetBypass, sat_dsp, sat);
+  REXLOG_INFO(
+      "Audio mix: full dynamic range {} (engine {:08X}, profile={}, comp_dsp={:08X}, "
+      "sat_dsp={:08X})",
+      want_fdr ? "on" : "off", engine, profile, comp_dsp, sat_dsp);
+  lavender_shift::diagnostics::RecordEvent(
+      "audio.mix.full_dynamic_range",
+      {{"enabled", want_fdr ? "1" : "0"},
+       {"engine", fmt::format("{:08X}", engine)},
+       {"comp_dsp", fmt::format("{:08X}", comp_dsp)},
+       {"sat_dsp", fmt::format("{:08X}", sat_dsp)}});
+}
+
 }  // namespace
 
 namespace lavender_shift::audio_mix {
 
 void Update() {
+  UpdateDynamicRange();
   if (!table) {
     // The table is parsed at start; scan once any active gameplay/showroom mode is running.
     // Retry a small bounded number of times if CAudioDynamics is still initializing.

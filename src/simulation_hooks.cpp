@@ -21,6 +21,7 @@
 #include "dev_options.h"
 #include "graphics_hooks.h"
 #include "guest_memory.h"
+#include "guest_native/render_profile.h"
 #include "head_tracking/head_tracking.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "oracle_trace.h"
@@ -101,6 +102,7 @@ void LavenderObserveSimulationDelta(PPCRegister& f31) {
   if (REXCVAR_GET(lavender_simulation_log)) LogSimulationRate(seconds);
   PROFILE_SIMULATION_TICK();
   PROFILE_SIMULATION_TIME_NS(int64_t(std::llround(seconds * 1e9)));
+  lavender_shift::guest_native::NoteSimulationStep(seconds);
   lavender_shift::graphics::UpdateHud();
   lavender_shift::graphics::ApplyMotionBlur();
   lavender_shift::render_settings::Apply();
@@ -167,29 +169,9 @@ void LavenderReleaseLateSwap(PPCRegister& r7, PPCRegister& r8, PPCRegister& r10)
   }
 }
 
-// The render thread's idle path: when the simulation has no new frame for
-// it, its frame function rebuilds the gamma ramp, reads the time and calls
-// SleepEx(0, TRUE), which returns at once on the host, so the path runs
-// back to back. Before that call (TU v2 0x82618530, the call to the SleepEx
-// wrapper 0x82BF0D50; FH1 v4 0x82616CD0 and 0x82B2A848, aligned and exact),
-// wait on a host timer first; the guest call then delivers any APC that
-// arrived meanwhile. Pinyon Shift's #431: the Odin render thread's CPU fell
-// from 477-839 to 242-253 ms a second.
-REXCVAR_DEFINE_UINT32(lavender_render_idle_sleep_us, 200, "Lavender Shift",
-                      "Microseconds the render thread sleeps when it has no new frame to draw "
-                      "(0 = the game's own spin)");
-
-namespace {
-std::atomic<uint64_t> g_render_idle_calls{0};
-}
-
-void LavenderRenderIdleSleep() {
-  g_render_idle_calls.fetch_add(1, std::memory_order_relaxed);
-  if (const uint32_t us = REXCVAR_GET(lavender_render_idle_sleep_us)) {
-    rex::thread::WaitUntil(std::chrono::steady_clock::now() + std::chrono::microseconds(us));
-  }
-}
-
 namespace lavender_shift::simulation {
-uint64_t RenderIdleCalls() { return g_render_idle_calls.load(std::memory_order_relaxed); }
+uint64_t RenderIdleCalls() {
+  return lavender_shift::guest_native::GetRenderProfileCounters().sleep_calls.load(
+      std::memory_order_relaxed);
+}
 }  // namespace lavender_shift::simulation

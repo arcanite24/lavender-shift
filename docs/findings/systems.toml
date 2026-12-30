@@ -368,3 +368,53 @@ what = """RegisterGuestTextureIfNeeded previously fell through to SHIFT_UI4_TEX_
 how = """Generated TU2 PPC audit of sub_82481978 (recomp.61.cpp:4399-4589), live odin_cert_final.log:1740, and zoomed crops of odin_cockpit.png vs cam_2_cockpit.png."""
 confidence = """confirmed"""
 source = """src/native_renderer/ui4_bridge/ui4_texture_registry.cpp; src/guest_native/ui4_passive_ppc_hooks.cpp; tests/native_renderer/ui4_command_recorder_test.cpp"""
+
+[[finding]]
+group = """Stability"""
+name = """runtime stability guards (object, queue, intrusive-ptr, geometry, tyre physics, upgrade views)"""
+v2 = """0x82DA9830 (exit 0x82DA9844, sub_82DA97F0); 0x830894A0 (exit 0x830894D4, sub_83089298); 0x82FD6010 (exit 0x82FD601C, sub_82FD5FC8); 0x82EE1F2C / 0x82EE1F4C (exits 0x82EE1F38 / 0x82EE1F58, sub_82EE1F00); 0x82B19E44 (exit 0x82B19E50, sub_82B19E18); 0x82D769C8 (sub_82D76990); 0x82EC88A8 / 0x82EC88D0 (sub_82EC8898); 0x82EC970C / 0x82EC97AC (sub_82EC96B8); 0x825A1608 (sub_825A15B0; guard global 0x8342A814, sub_82596018, sub_825C1080)"""
+fh1_v4 = """0x82CE2A78; 0x830605E0; 0x82F0A3B0; 0x82E1810C / 0x82E1812C; 0x8247184C; 0x82CAF1A0; 0x82DFEE38 / 0x82DFEE60; 0x82DFFC9C / 0x82DFFD3C; 0x825A32A8"""
+what = """Twelve Pinyon Shift runtime stability guards map directly onto FH2 TU2 with identical struct offsets and register contracts: stale child vtable Release guard (r11), null output handle guard (r31+68), queue vector append guard (r31+80), intrusive-ptr AddRef/Release/Retain vtable guards, missing tyre physics record fatal check (r30), geometry output count (max 19), triplet lookup pointer, primary/secondary byte-index lists (max 8), and fresh-load car upgrade view rebuild. Negative results: GuardEmptyAudioChild (sub_830E7B28) already includes the native null check in TU2, and GuardUiInvalidRttiCast (__RTDynamicCast sub_823F48C0) was an FH1 pause scene-insert trace."""
+how = """Direct instruction, register, and offset verification on unpacked FH2 TU2 (default.xex + default.xexp) against FH1 TU4."""
+confidence = """confirmed"""
+source = """src/runtime_guards.cpp; config/analysis/default.toml"""
+
+[[finding]]
+group = """Pacing"""
+name = """render queue idle wait and simulation step backpressure gate"""
+v2 = """render frame sub_82617D30 (queue r24 = r31+2520, last_rendered r31+2380, mode r31+3248, published r24+120 via sub_82D90A88, depth r24+60/128 via sub_82404DD0); SleepEx wrapper sub_82BF0D50 (56B, call 0x82618530, LR 0x82618534); vblank step callback sub_8248BC70 (gate 0x8248BCE8, event 0x83424460, vblank count 0x8342446C, flag 0x83424469)"""
+fh1_v4 = """sub_826164D0; sub_82B2A848 (LR 0x82616CD4); sub_824ABBD8"""
+what = """FH2 TU2 uses the exact same render queue struct offsets and 56-byte SleepEx wrapper as FH1 TU4 (identical FNV-1a 0x55426CA58921F8BE), enabling sub-quantum _mm_pause() wake on published frame changes (lavender_render_idle_sleep_us=25) and empty-queue wake into the simulation step backpressure gate at 0x8248BCE8 (lavender_step_backpressure). Launch-option flag bytes read by sub_8248BC70 shifted +8 to +2403/+2402."""
+how = """Unpacked FH2 TU2 disassembly and generated PPC audit of sub_82617D30, sub_82BF0D50, and sub_8248BC70."""
+confidence = """confirmed"""
+source = """src/guest_native/title_waits.cpp; src/guest_native/render_profile.h; src/runtime_guards.cpp"""
+
+[[finding]]
+group = """Boot"""
+name = """boot copyright and legal disclaimer screen skip"""
+v2 = """sub_8260C010 (560B, called from 0x826151A4 in sub_82614D50); CLoadingScreen +3292 active byte (read in sub_82615BE8 at 0x82615C20); path global 0x8335AA34"""
+fh1_v4 = """sub_8260A010"""
+what = """sub_8260C010 shows the boot legal disclaimer (P_STA_Disclaimer.xds / Forza_Text.xds) and clears *(u8*)(r3 + 3292) = 0 on its empty-path early-out. Overriding sub_8260C010 (44-byte FNV-1a 0xEBC97BD0AFB4E3C8) to mirror that early-out skips the boot disclaimer cleanly under lavender_skip_copyright_screen."""
+how = """Unpacked FH2 TU2 verification of sub_8260C010, sub_82615BE8, and sub_82493F88."""
+confidence = """confirmed"""
+source = """src/guest_native/loading_screen.cpp; config/analysis/default.toml"""
+
+[[finding]]
+group = """Database"""
+name = """SQLite prepare hook and Restrictions_Data_Car view indexing"""
+v2 = """0x82D9FB0C in sub_82D9FA78 (after sqlite3_prepare_v2 0x83165D70); query vt[+32] sub_82DA02D8; record vt 0x82153BA4 (+184 sub_82D961B8, +80 sub_82D97508); release sub_82F484E0; CREATE VIEW string 0x82004DC0 (sub_824920A0)"""
+fh1_v4 = """0x82CD880C; sub_824CEAB0"""
+what = """FH2 TU2's gamedb.slt (260 tables, 0 views, 1 index) has zero indexes on the four upgrade join tables (List_UpgradeSpringDamper, List_UpgradeTireCompound, List_UpgradeDrivetrain, List_UpgradeDrivetrainTransmission), and its 818-byte CREATE VIEW Restrictions_Data_Car SQL at 0x82004DC0 is char-for-char identical to FH1 TU4. Indexing the four join columns and replacing the view with equivalent plain joins via RunGameSql avoids repeated full-table rescans."""
+how = """Direct inspection of mounted disc + TU2 update/media.zip db/gamedb.slt and generated TU2 PPC audit of sub_824920A0, sub_82DA02D8, and sub_82D9FA78."""
+confidence = """confirmed"""
+source = """src/runtime_guards.cpp; config/analysis/default.toml"""
+
+[[finding]]
+group = """Audio"""
+name = """FMOD SFXReverb, stereo speaker mode, and live CAudioEngine compressor bypass"""
+v2 = """SFXReverb::read sub_830A89F8 (196B, FNV-1a 0x46391CC1044A91CA); System::setSpeakerMode sub_83070450 (68B, 0x7FC8437930FC7C2D); System::init sub_83070650 (68B, 0xC354C63A2D0B96DE); FMOD::DSP::setBypass sub_830716C8; CAudioEngine* global 0x83588ECC (vt 0x82149284, comp DSP +22840, sat DSP +22932, bypassTV +22948, bypass +22976, satBypass +23004, profile +23984; sub_82D2FF18 / sub_82D333F0); CAudioDynamics* global 0x83588ED0"""
+fh1_v4 = """sub_8307F9B8; sub_83047350; sub_83047550"""
+what = """FMOD Ex's SFXReverb::read, System::setSpeakerMode, and System::init map identically from FH1 TU4, enabling native SIMD/bypass reverb (fmod_reverb.cpp) and automatic stereo mixing on <=2-channel host devices (fmod_stereo.cpp). For full dynamic range (lavender_mix_full_dynamic_range), rather than editing dirty-disc-hashed media/audio/AudioEngineConfig.xml, Lavender toggles CAudioEngine's live bypass bytes (+22948, +22976, +23004) through 0x83588ECC and immediately applies FMOD::DSP::setBypass (0x830716C8) to the master compressor (+22840) and saturator (+22932) DSPs with hot reload."""
+how = """Unpacked FH2 TU2 FNV-1a verification and generated TU2 PPC audit of sub_82D3B470, sub_82D3BFC0, sub_82D3C408, sub_82D2FF18, sub_82D333F0, and sub_830716C8."""
+confidence = """confirmed"""
+source = """src/guest_native/fmod_reverb.cpp; src/guest_native/fmod_stereo.cpp; src/audio_mix.cpp"""

@@ -886,6 +886,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   rows.push_back(Setting("MASTER VOLUME", std::move(volumes)));
   rows.push_back(Toggle("MUTE", "audio_mute"));
   rows.push_back(Toggle("NATIVE AUDIO ENGINE (SHIFT ENGINE)", "lavender_native_audio"));
+  rows.push_back(Toggle("FULL DYNAMIC RANGE", "lavender_mix_full_dynamic_range"));
   const auto mix = [&](std::string label, std::string name) {
     std::vector<Choice> levels;
     for (int percent = 0; percent <= 200; percent += 10) {
