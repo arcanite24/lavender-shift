@@ -161,6 +161,15 @@ def run_suite(
                 f"--native-arg=--lavender_parity_trace_path={trace_path}",
                 "--native-arg=--lavender_parity_strict_retail=true",
             ]
+        elif suite["mode"] == "hud":
+            cmd += [
+                "--extra-arg=--draw_resolution_scale_x=1",
+                "--extra-arg=--draw_resolution_scale_y=1",
+                "--extra-arg=--anisotropic_override=-1",
+                "--native-arg=--lavender_native_renderer_bypass_stage=4",
+                "--native-arg=--lavender_ui4_passive_capture=true",
+                "--native-arg=--lavender_ui4_native_elide=false",
+            ]
         for a in extra_args:
             cmd.append(f"--extra-arg={a}")
         for a in native_args:

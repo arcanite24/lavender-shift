@@ -588,6 +588,15 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
   }
   js += "]\n  },\n";
 
+  // In HUD-less 3D lockstep (compare_mode == 3), both Xenos and Native intentionally suppress
+  // HUD/minimap submission (`fd.hud = nullptr`), so reflect the suppressed HUD state in
+  // guest_state.json rather than comparing active guest blips against an intentionally empty HUD.
+  // HUD-inclusive modes (`compare_mode == 4/5/0`) export the full live HUD & AI blip list.
+  const bool hud_suppressed_3d_compare = (in.compare_mode == 3u);
+  const bool eff_hud_enabled = (!hud_suppressed_3d_compare) && (in.hud.enabled != 0u);
+  const uint32_t eff_hud_blip_count = hud_suppressed_3d_compare ? 0u : in.hud_blip_count;
+  const uint32_t eff_hud_gps_route_count = hud_suppressed_3d_compare ? 0u : in.hud_gps_route_count;
+
   js += "  \"hud\": {\n";
   std::snprintf(
       b, sizeof(b),
@@ -601,15 +610,15 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
       "    \"blip_count\": %u,\n    \"gps_route_count\": %u,\n"
       "    \"xp_total\": %u,\n    \"driver_level\": %u,\n    \"xp_next_level\": %u,\n"
       "    \"skill_bank\": %d,\n    \"bucket_list_active\": %s,\n    \"road_trip_dest\": ",
-      in.hud.enabled ? "true" : "false",
-      (in.frame_flags & SHIFT_FRAME_FLAG_AUTH_HUD) ? "true" : "false",
+      eff_hud_enabled ? "true" : "false",
+      (!hud_suppressed_3d_compare && (in.frame_flags & SHIFT_FRAME_FLAG_AUTH_HUD)) ? "true" : "false",
       in.hud.speed_mps * 3.6f, in.hud.rpm, in.hud.redline_rpm, int(in.hud.gear),
       in.hud.wrong_way ? "true" : "false", unsigned(in.hud.countdown_digit),
       in.hud.autosave_active ? "true" : "false", in.hud.speed_trap_active ? "true" : "false",
       in.hud.notify_active ? "true" : "false", in.hud.skill_active ? "true" : "false",
       in.hud.skill_points, in.hud.skill_mult, unsigned(in.hud.prompt_icon_id),
       in.hud.prompt_raw_icon_type, in.hud.prompt_locked ? "true" : "false",
-      in.hud.popularity_points, in.hud.popularity_rank, in.hud_blip_count, in.hud_gps_route_count,
+      in.hud.popularity_points, in.hud.popularity_rank, eff_hud_blip_count, eff_hud_gps_route_count,
       in.horizon_hud_ext.xp_total, in.horizon_hud_ext.driver_level,
       in.horizon_hud_ext.xp_next_level, in.horizon_hud_ext.skill_bank,
       in.horizon_hud_ext.bucket_list_active ? "true" : "false");
@@ -619,7 +628,7 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
   AppendEscapedJsonString(js, in.horizon_hud_ext.satnav_prompt);
   auto append_ai_blips = [&]() {
     js += "[";
-    if (in.hud_blips && in.hud_blip_count > 0u) {
+    if (!hud_suppressed_3d_compare && in.hud_blips && in.hud_blip_count > 0u) {
       uint32_t emitted = 0u;
       for (uint32_t i = 0u; i < in.hud_blip_count && emitted < 32u; ++i) {
         const auto& bl = in.hud_blips[i];

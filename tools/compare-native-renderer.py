@@ -824,25 +824,59 @@ def score_temporal_bursts(pairs: dict[str, tuple[np.ndarray, np.ndarray]]) -> di
 # Hitch Profiling & Hard Anti-Gaming Runtime Integrity Audit
 # ---------------------------------------------------------------------------
 
-def parse_hitch_stats(state_dir: Path) -> dict[str, Any] | None:
+def parse_hitch_stats(
+    state_dir: Path,
+    boot_cutoff_seq: int | None = None,
+    capture_frame_seqs: list[int] | set[int] | None = None,
+    capture_window: int = 4,
+) -> dict[str, Any] | None:
     csvs = sorted(glob.glob(str(state_dir / "user" / "logs" / "*.perf.csv")))
     if not csvs:
         return None
     with open(csvs[-1], encoding="utf-8", errors="ignore") as f:
         rows = list(csv.DictReader(f))
-    ft = [float(r["frame_time_us"]) / 1000.0 for r in rows if float(r.get("frame_time_us", 0) or 0) > 0]
-    if not ft:
+    if not rows:
         return None
-    steady = ft[int(len(ft) * 0.35) :]
+    cap_seqs = sorted({int(x) for x in (capture_frame_seqs or []) if int(x) > 0})
+    has_src_col = "source_frame_count" in (rows[0].keys() if rows else ())
+    ft_all: list[float] = []
+    steady: list[float] = []
+    capture_stalls: list[float] = []
+    use_seq_filter = (boot_cutoff_seq is not None or bool(cap_seqs)) and has_src_col
+    if use_seq_filter:
+        cutoff = int(boot_cutoff_seq or 0)
+        cum_src = 0
+        for r in rows:
+            cum_src += int(r.get("source_frame_count", 0) or 0)
+            ms = float(r.get("frame_time_us", 0) or 0) / 1000.0
+            if ms <= 0.0:
+                continue
+            ft_all.append(ms)
+            if cum_src < cutoff:
+                continue
+            if cap_seqs and any(abs(cum_src - cs) <= capture_window for cs in cap_seqs):
+                capture_stalls.append(ms)
+            else:
+                steady.append(ms)
+    else:
+        ft_all = [float(r["frame_time_us"]) / 1000.0 for r in rows if float(r.get("frame_time_us", 0) or 0) > 0]
+        steady = ft_all[int(len(ft_all) * 0.35) :]
+    if not ft_all:
+        return None
+    if not steady:
+        steady = ft_all[-1:]
     st_sorted = sorted(steady)
     return {
-        "frames": len(ft),
+        "frames": len(ft_all),
         "steady_frames": len(steady),
+        "capture_stall_frames": len(capture_stalls),
+        "boot_cutoff_seq": int(boot_cutoff_seq) if use_seq_filter and boot_cutoff_seq is not None else None,
         "median_ms": round(statistics.median(steady), 2),
         "p95_ms": round(st_sorted[int(len(st_sorted) * 0.95)], 2),
         "p99_ms": round(st_sorted[int(len(st_sorted) * 0.99)], 2),
         "max_steady_ms": round(max(steady), 2),
-        "max_overall_ms": round(max(ft), 2),
+        "max_capture_stall_ms": round(max(capture_stalls), 2) if capture_stalls else 0.0,
+        "max_overall_ms": round(max(ft_all), 2),
         "hitches_over_35ms": sum(1 for x in steady if x > 35.0),
         "hitches_over_50ms": sum(1 for x in steady if x > 50.0),
         "hitches_over_100ms": sum(1 for x in steady if x > 100.0),
@@ -1176,6 +1210,24 @@ def main() -> int:
                 ap.error("--state-root is required when --scenario is set")
             lockstep_dir = args.out_dir / ("hud_lockstep_run" if is_hud else "lockstep_run")
             cmp_mode = "5" if is_hud else "3"
+            launch_args = list(args.extra_arg) + list(args.native_arg)
+            if is_hud:
+                # Promote Stage 4 HUD lockstep (`compare=5`) to the verified Native UI4 path
+                # (matching run-ui4-multiframe-oracle.py) unless the caller explicitly overrides them.
+                def _has_flag(prefix: str) -> bool:
+                    return any(a == prefix or a.startswith(prefix + "=") for a in launch_args)
+
+                for flag_name, flag_val in (
+                    ("--lavender_native_renderer_bypass_stage", "4"),
+                    ("--lavender_ui4_passive_capture", "true"),
+                    ("--lavender_ui4_native_elide", "false"),
+                    ("--anisotropic_override", "-1"),
+                    ("--draw_resolution_scale_x", "1"),
+                    ("--draw_resolution_scale_y", "1"),
+                ):
+                    if not _has_flag(flag_name):
+                        launch_args.append(f"{flag_name}={flag_val}")
+            launch_args.append(f"--lavender_native_renderer_compare={cmp_mode}")
             run_capture(
                 repo_root,
                 args.scenario,
@@ -1183,7 +1235,7 @@ def main() -> int:
                 args.build_directory,
                 lockstep_dir,
                 "native",
-                args.extra_arg + args.native_arg + [f"--lavender_native_renderer_compare={cmp_mode}"],
+                launch_args,
                 args.timeout,
             )
         else:
@@ -1290,24 +1342,54 @@ def main() -> int:
 
     active_run_dir = lockstep_dir or native_dir
     active_state_dir = Path(str(active_run_dir) + ".state") if active_run_dir else None
-    lockstep_hitches = parse_hitch_stats(Path(str(lockstep_dir) + ".state")) if lockstep_dir else None
-    native_hitches = parse_hitch_stats(Path(str(native_dir) + ".state")) if native_dir else None
-    bundle_frame_seqs: list[int] = []
+    capture_frame_seqs: set[int] = set()
     if args.bundle_dir is not None and args.bundle_dir.is_dir():
         for gsp in sorted(args.bundle_dir.glob("*/guest_state.json")):
             try:
                 gsd = json.loads(gsp.read_text(encoding="utf-8"))
                 fseq = int(gsd.get("frame_seq", 0) or 0)
                 if fseq > 0:
-                    bundle_frame_seqs.append(fseq)
+                    capture_frame_seqs.add(fseq)
             except Exception:
                 pass
-    hitch_boot_cutoff = max(120, min(bundle_frame_seqs)) if bundle_frame_seqs else 120
+    if active_run_dir is not None:
+        rjson = active_run_dir / "result.json"
+        if rjson.is_file():
+            try:
+                rd = json.loads(rjson.read_text(encoding="utf-8"))
+                for cap in rd.get("captures") or []:
+                    tseq = int(cap.get("trigger_source_frame", 0) or 0)
+                    if tseq > 0:
+                        capture_frame_seqs.add(tseq)
+            except Exception:
+                pass
+    sorted_cap_seqs = sorted(capture_frame_seqs)
+    hitch_boot_cutoff = max(120, min(sorted_cap_seqs)) if sorted_cap_seqs else 120
+    lockstep_hitches = (
+        parse_hitch_stats(
+            Path(str(lockstep_dir) + ".state"),
+            boot_cutoff_seq=hitch_boot_cutoff if sorted_cap_seqs else None,
+            capture_frame_seqs=sorted_cap_seqs,
+            capture_window=4,
+        )
+        if lockstep_dir
+        else None
+    )
+    native_hitches = (
+        parse_hitch_stats(
+            Path(str(native_dir) + ".state"),
+            boot_cutoff_seq=hitch_boot_cutoff if sorted_cap_seqs else None,
+            capture_frame_seqs=sorted_cap_seqs,
+            capture_window=4,
+        )
+        if native_dir
+        else None
+    )
     jsonl_hitches = (
         parse_jsonl_hitches(
             active_state_dir,
             boot_cutoff_seq=hitch_boot_cutoff,
-            capture_frame_seqs=bundle_frame_seqs,
+            capture_frame_seqs=sorted_cap_seqs,
             capture_window=4,
         )
         if active_state_dir
