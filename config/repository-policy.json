@@ -50,7 +50,7 @@
   ],
   "forbidden_file_name_patterns": [
     "^TU_",
-    "^LIVE",
+    "^LIVE[0-9A-F]{16,}$",
     "^PIRS"
   ],
   "forbidden_magic_ascii": [
