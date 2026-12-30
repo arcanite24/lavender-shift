@@ -305,6 +305,7 @@ std::atomic<bool> g_map_view_active{false};
 std::atomic<bool> g_pause_menu_open{false};
 std::atomic<bool> g_bypass_active{false};
 std::atomic<bool> g_full_bypass_active{false};
+std::atomic<bool> g_boot_zero_xenos_primed{false};
 std::atomic<bool> g_pure_driving_active{false};
 std::atomic<bool> g_host_ui_suppress_guest_ui4{false};
 std::atomic<bool> g_renderer_ready{false};
@@ -3308,6 +3309,7 @@ class BridgeState {
   static constexpr uint32_t kTargetSlots = 4;
 
   void Install(rex::system::IGraphicsSystem* gs, const MountConfig& mount) {
+    g_boot_zero_xenos_primed.store(false, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       mount_ = mount;
@@ -3341,6 +3343,7 @@ class BridgeState {
     g_renderer_ready.store(false, std::memory_order_release);
     g_bypass_active.store(false, std::memory_order_release);
     g_full_bypass_active.store(false, std::memory_order_release);
+    g_boot_zero_xenos_primed.store(false, std::memory_order_release);
     g_pure_driving_active.store(false, std::memory_order_release);
     ui4_bridge::Ui4PassiveBridge::Instance().SetNativeExecutorReady(false);
     SyncReadbackTargetsForZeroXenos(false);
@@ -3381,7 +3384,8 @@ class BridgeState {
         cap_active || parity_lockstep || (REXCVAR_GET(lavender_native_renderer) == "native") ||
         compare_mode != 0u;
     const bool want_audio = REXCVAR_GET(lavender_native_audio);
-    if (!want_native && !want_audio) {
+    const bool render_test_active = lavender_shift::fh2_render_test::Enabled();
+    if (!want_native && !want_audio && !render_test_active) {
       if (g_bypass_active.load(std::memory_order_acquire) && has_last_valid_snap_) {
         exit_hold_until_seq_.store(seq, std::memory_order_release);
         if (g_full_bypass_active.load(std::memory_order_acquire)) {
@@ -3412,6 +3416,15 @@ class BridgeState {
     const double cap_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ct0).count();
     last_capture_ms_.store(cap_ms, std::memory_order_relaxed);
+    // Always publish game_mode and player vehicle pose to scripted render tests
+    // before the !want_native early return so --lavender_native_renderer=xenos
+    // (xenos_bisect_nc) properly satisfies `wait ... freeroam` / `vehicle` gates.
+    lavender_shift::fh2_render_test::ObserveGameMode(snap.game_mode);
+    if (snap.car_count > 0u) {
+      lavender_shift::fh2_render_test::ObserveVehiclePose(
+          float(snap.cars[0].position[0]), float(snap.cars[0].position[1]),
+          float(snap.cars[0].position[2]));
+    }
     if (IsParityBundleConfigured()) {
       OnVdSwapParity(seq, snap.valid_3d, compare_mode != 0u);
     }
@@ -3431,12 +3444,6 @@ class BridgeState {
     const uint32_t slot = ring_write_.load(std::memory_order_relaxed) & (kRingSize - 1u);
     ring_[slot] = snap;
     ring_write_.fetch_add(1u, std::memory_order_release);
-    lavender_shift::fh2_render_test::ObserveGameMode(snap.game_mode);
-    if (snap.car_count > 0u) {
-      lavender_shift::fh2_render_test::ObserveVehiclePose(
-          float(snap.cars[0].position[0]), float(snap.cars[0].position[1]),
-          float(snap.cars[0].position[2]));
-    }
     {
       const uint32_t gsig = (uint32_t(snap.valid_3d ? 1u : 0u)) |
                             (uint32_t(snap.load_game_ready ? 1u : 0u) << 1) |
@@ -3605,6 +3612,10 @@ class BridgeState {
       lavender_shift::diagnostics::PublishCpuProfilerWorldContext(wctx);
     }
     lavender_shift::diagnostics::RecordProfilerFrame(seq, float(cap_ms), can_bypass);
+  }
+
+  bool IsGraphicsSystemFullBypassLatched() const noexcept {
+    return graphics_system_ && graphics_system_->IsNativeFullBypassActive();
   }
 
  private:
@@ -8072,7 +8083,106 @@ bool ShouldSkipDirect3dDraw(uint32_t device, const uint8_t* base) {
   return ShouldSkipDeviceDrawState(device, base);
 }
 
+// FH2 TU2 Zero-Xenos Frame-0 boot prime:
+// Verified via XXH3_64bits on default_tu2.bin: all 4 pre-VdSwap(0) draws
+// (VS 1E6883FCCDE1F688 @ 0x820D3C00, PS A4A965C189287B99 @ 0x820D3BD8) are
+// D3DDevice_ClearF (sub_8241E000) calls starting in sub_82DC6D20 -> sub_82476E58
+// right after Direct3D_CreateDevice (sub_82B734A0 -> sub_82B80208) finishes.
+// Because shiftglue-sdk Fh1NativeExecutor latches native_full_bypass_frame_ on
+// OnSwap(), emitting a single zero-draw PM4_XE_SWAP immediately after
+// Direct3D_CreateDevice (from sub_82464680 SetDepthStencilSurface inside
+// sub_824656D0, right before D3DDevice_Clear #1) latches full bypass before
+// any clear/surface executes on Xenos while leaving xenos/compare modes intact.
+void TryPrimeZeroXenosBeforeFirstDraw(uint32_t device, uint32_t caller_lr, PPCContext& ctx,
+                                      uint8_t* base);
+
 }  // namespace lavender_shift::native_renderer::forzatech_bridge
+
+extern "C" REX_FUNC(__imp__sub_8241D0C8);
+extern "C" REX_FUNC(__imp__sub_8241CE38);
+extern "C" REX_FUNC(__imp__sub_82464680);
+
+namespace lavender_shift::native_renderer::forzatech_bridge {
+
+void TryPrimeZeroXenosBeforeFirstDraw(uint32_t device, uint32_t caller_lr, PPCContext& ctx,
+                                      uint8_t* base) {
+#if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
+  if (g_boot_zero_xenos_primed.load(std::memory_order_acquire)) return;
+  if (!g_full_bypass_active.load(std::memory_order_acquire)) return;
+  // Skip the mid-D3DDevice_Init call inside sub_82B7FF88 (LR 0x82B8013C); wait
+  // for the first post-CreateDevice SetDepthStencilSurface (sub_824656D0 -> 0x82465764).
+  if (!device || !base || caller_lr == 0x82B8013Cu) return;
+  if (State().IsGraphicsSystemFullBypassLatched()) {
+    g_boot_zero_xenos_primed.store(true, std::memory_order_release);
+    return;
+  }
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (!mem) return;
+  ScopedReadablePageCache page_cache_scope(g_tl_page_cache, mem, mem->access_epoch(),
+                                           mem->access_epochs());
+  if (!GuestReadable(mem, device, 11072u)) return;
+  const uint8_t record_flags = ReadU8(mem, device + 11068u);
+  if ((record_flags & 0x81u) != 0u) return;  // Ignore command-buffer devices & occlusion queries.
+  if (ReadBeU32(mem, device + 11024u) == 0u || ReadBeU32(mem, device + 48u) == 0u) return;
+  if (g_boot_zero_xenos_primed.exchange(true, std::memory_order_acq_rel)) return;
+
+  const auto t0 = std::chrono::steady_clock::now();
+  const PPCContext saved_ctx = ctx;
+  ctx.r3.u64 = device;
+  ctx.r4.u64 = 64u;
+  __imp__sub_8241D0C8(ctx, base);
+  const uint32_t ring_ptr = ctx.r3.u32;
+  if (ring_ptr != 0u && GuestReadable(mem, ring_ptr + 4u, 256u)) {
+    auto* dwords = mem->TranslateVirtual<uint32_t*>(ring_ptr + 4u);
+    // Match VdSwap_entry (PM4_XE_SWAP count=4, kSwapSignature='SWAP', frontbuffer=0, 1280x720)
+    // padded with PM4 Type-2 NOPs to the 64-dword block reserved by sub_8241D0C8(device, 64).
+    dwords[0] = rex::byte_swap(0xC0036400u);  // MakePacketType3(PM4_XE_SWAP=0x64, count=4)
+    dwords[1] = rex::byte_swap(0x53574150u);  // kSwapSignature = make_fourcc("SWAP")
+    dwords[2] = 0u;                           // frontbuffer_ptr=0 (skipped under skip_eager_swap_texture)
+    dwords[3] = rex::byte_swap(1280u);        // frontbuffer_width
+    dwords[4] = rex::byte_swap(720u);         // frontbuffer_height
+    const uint32_t nop_be = rex::byte_swap(0x80000000u);  // MakePacketType2()
+    for (uint32_t i = 5u; i < 64u; ++i) dwords[i] = nop_be;
+    *mem->TranslateVirtual<uint32_t*>(device + 48u) = rex::byte_swap(ring_ptr + 256u);
+    ctx.r3.u64 = device;
+    __imp__sub_8241CE38(ctx, base);
+  }
+  ctx = saved_ctx;
+
+  bool latched = State().IsGraphicsSystemFullBypassLatched();
+  while (!latched) {
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    if (elapsed >= std::chrono::milliseconds(500)) break;
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    latched = State().IsGraphicsSystemFullBypassLatched();
+  }
+  const double wait_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  REXLOG_INFO(
+      "ForzaTech Zero-Xenos: primed Frame-0 bypass before first guest D3D clear "
+      "(caller=0x{:08X} latched={} wait_ms={:.2f})",
+      caller_lr, latched ? 1 : 0, wait_ms);
+#else
+  (void)device;
+  (void)caller_lr;
+  (void)ctx;
+  (void)base;
+#endif
+}
+
+}  // namespace lavender_shift::native_renderer::forzatech_bridge
+
+// D3DDevice_SetDepthStencilSurface (0x82464680): never bypassed (mutates
+// device depth-stencil shadow state), used once post-CreateDevice to latch
+// Frame-0 Zero-Xenos full bypass before the first D3DDevice_Clear emits draws.
+extern "C" REX_FUNC(sub_82464680) {
+  const uint32_t device = ctx.r3.u32;
+  const uint32_t caller_lr = static_cast<uint32_t>(ctx.lr);
+  __imp__sub_82464680(ctx, base);
+  lavender_shift::native_renderer::forzatech_bridge::TryPrimeZeroXenosBeforeFirstDraw(
+      device, caller_lr, ctx, base);
+}
 
 // Stage 2 PM4 bypass: strong override of FH2 TU v2 D3DDevice_RunCommandBuffer
 // (0x824268E8) that elides non-HUD 3D display-list execution on the CPU when

@@ -14,43 +14,45 @@ input 1200 1000 0 0 0 0 0 0
 input 1220 0000 0 0 0 0 0 0
 input 1440 1000 0 0 0 0 0 0
 input 1460 0000 0 0 0 0 0 0
-wait 1560 4800 freeroam
-cvar 1740 lavender_cheat_time_of_day 12
-capture 1980 parked
+input 1680 1000 0 0 0 0 0 0
+input 1700 0000 0 0 0 0 0 0
+wait 1800 4800 freeroam
+cvar 1980 lavender_cheat_time_of_day 12
+capture 2220 parked
 # 4-frame parked burst after world streaming settles
-capture 1986 burst_parked_f00
-capture 1988 burst_parked_f01
-capture 1990 burst_parked_f02
-capture 1992 burst_parked_f03
+capture 2226 burst_parked_f00
+capture 2228 burst_parked_f01
+capture 2230 burst_parked_f02
+capture 2232 burst_parked_f03
 # Accelerate gently down road without colliding with festival barriers
-input 2040 0000 0 255 0 0 0 0
-capture 2280 driving_chase
+input 2280 0000 0 255 0 0 0 0
+capture 2520 driving_chase
 # 5-frame consecutive driving burst for temporal flicker / specular starlight detection
-capture 2290 burst_drive_f00
-capture 2292 burst_drive_f01
-capture 2294 burst_drive_f02
-capture 2296 burst_drive_f03
-capture 2298 burst_drive_f04
+capture 2530 burst_drive_f00
+capture 2532 burst_drive_f01
+capture 2534 burst_drive_f02
+capture 2536 burst_drive_f03
+capture 2538 burst_drive_f04
 # Brake hard for skidmarks / brake lights
-input 2320 0000 255 0 0 0 0 0
-capture 2380 braking_skid
-input 2440 0000 0 0 0 0 0 0
+input 2560 0000 255 0 0 0 0 0
+capture 2620 braking_skid
+input 2680 0000 0 0 0 0 0 0
 # Cycle cameras (RB = 0200) cleanly while clear of obstacles
-input 2500 0200 0 0 0 0 0 0
-input 2512 0000 0 0 0 0 0 0
-capture 2580 cam_1_chase_far
-input 2620 0200 0 0 0 0 0 0
-input 2632 0000 0 0 0 0 0 0
-capture 2700 cam_2_cockpit
 input 2740 0200 0 0 0 0 0 0
 input 2752 0000 0 0 0 0 0 0
-capture 2820 cam_3_hood
+capture 2820 cam_1_chase_far
 input 2860 0200 0 0 0 0 0 0
 input 2872 0000 0 0 0 0 0 0
-capture 2940 cam_4_bumper
-# Cycle back to normal chase cam and switch to night lighting
+capture 2940 cam_2_cockpit
 input 2980 0200 0 0 0 0 0 0
 input 2992 0000 0 0 0 0 0 0
-cvar 3020 lavender_cheat_time_of_day 23
-capture 3180 night_freeroam
-stop 3240
+capture 3060 cam_3_hood
+input 3100 0200 0 0 0 0 0 0
+input 3112 0000 0 0 0 0 0 0
+capture 3180 cam_4_bumper
+# Cycle back to normal chase cam and switch to night lighting
+input 3220 0200 0 0 0 0 0 0
+input 3232 0000 0 0 0 0 0 0
+cvar 3260 lavender_cheat_time_of_day 23
+capture 3420 night_freeroam
+stop 3480

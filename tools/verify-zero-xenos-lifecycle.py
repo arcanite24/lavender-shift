@@ -106,7 +106,7 @@ def build_lifecycle_suites(repo_root: Path) -> dict[str, LifecycleSuite]:
             expect_ui4_elide=False,
             expect_xenos_nonzero=True,
             extra_args=DEFAULT_XENOS_BISECT_ARGS,
-            timeout_sec=240,
+            timeout_sec=360,
         ),
     ]
     if fmv_scenario.is_file():
