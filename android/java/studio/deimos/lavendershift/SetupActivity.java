@@ -3,30 +3,46 @@ package studio.deimos.lavendershift;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
-import android.graphics.Color;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.RadioButton;
@@ -53,6 +69,7 @@ import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -62,29 +79,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * The app's entry point, after Pinyon Shift's. With the game files in place
- * it starts the game at once. Without them, or when opened from the "Get
- * files from PC" shortcut, it gets them without adb or developer options:
- * from the PC launcher's Android panel over the local network, found by a
- * UDP broadcast and paired with the six-digit code the panel shows, or from
- * a folder copied to the device over USB, through the system's folder
- * picker.
+ * Unified console-style Android launcher and setup entry point for Lavender Shift.
  *
- * Files go where LavenderShiftActivity plays them from, under one of the
- * app's external files folders (internal storage or an SD card, chosen here
- * before the first copy): the game in game/disc and game/update, the saves,
- * settings and caches in user. A copy that stops resumes where it was. The
- * save and the settings are replaced only when chosen here, after a backup
- * into user/backups.
- *
- * The launcher shares on TCP 47625 and answers discovery on UDP 47626
- * (Pinyon Shift's launcher uses 47615 and 47616), so each app finds only
- * its own launcher.
- *
- * When the share offers a newer build of this app than the one installed,
- * this screen says so and hands it to the system installer.
+ * Matches the desktop launcher's visual identity (violet-to-obsidian horizon
+ * backdrop, lavender sprig mark, surface cards, lavender Play CTA) with
+ * handheld controller-first navigation (D-pad, Left Stick, LB/RB tabs,
+ * A/B/Start) and full support for Graphics pre-configuration, PC Wi-Fi
+ * pairing/transfer (TCP 47625 / UDP 47626), multi-volume storage selection,
+ * standalone ISO / TU2 ZIP / STFS / folder import, and in-app APK updates.
  */
 public class SetupActivity extends Activity implements View.OnClickListener {
     private static final String TAG = "LavenderShiftSetup";
@@ -95,14 +101,22 @@ public class SetupActivity extends Activity implements View.OnClickListener {
     private static final String API = "/lavender/v1/";
     private static final String CODE_HEADER = "X-Lavender-Code";
     private static final int REQUEST_FOLDER = 0x4C53;
-    private static final int BACKGROUND = Color.rgb(14, 11, 18);
-    private static final int ACCENT = Color.rgb(181, 154, 240);
-    private static final int MUTED = Color.rgb(165, 154, 179);
+    private static final int REQUEST_FILES = 0x4C55;
+
+    private static final int TAB_PLAY = 0;
+    private static final int TAB_GRAPHICS = 1;
+    private static final int TAB_FILES = 2;
+    private static final int TAB_SYSTEM = 3;
+    private static final String[] TAB_LABELS = {"Play", "Graphics", "Files & Wi-Fi", "System"};
+
     static final String GAME_FILE = "game/disc/default.xex";
-    // Game files being copied: the game does not start from a partial copy.
+    // Game / TU2 files being copied: the game does not start from a partial copy.
     static final String INCOMPLETE = "game/.copy-incomplete";
-    // The game's settings file, replaced by the PC's only when chosen.
-    private static final String SETTINGS_FILE = "user/config/lavender_shift.toml";
+    static final String UPDATE_INCOMPLETE = "game/update/.copy-incomplete";
+    // The game's settings file, where graphics & enabled_mods live.
+    static final String SETTINGS_FILE = "user/config/lavender_shift.toml";
+    // enabled_mods to set once the game has written its settings file.
+    static final String PENDING_MODS_FILE = "user/config/pending-enabled-mods.txt";
     // The PC's save being copied, after the device's moved to a backup.
     private static final String SAVE_INCOMPLETE = "user/backups/.pc-save-incomplete";
     // Profiles shared by every player (DLC packages): not part of the save.
@@ -111,49 +125,106 @@ public class SetupActivity extends Activity implements View.OnClickListener {
     // (Mali), skipping vertex shader memory export.
     private static final String[] VERTEX_STORES_FALLBACK = {
             "--vulkan_require_vertex_pipeline_stores_and_atomics=false"};
-    // The app shortcut "Get files from PC" opens this screen with the game installed.
-    private static final String SETUP_ACTION = "studio.deimos.lavendershift.SETUP";
+    // The app shortcut and in-game RETURN TO LAUNCHER action open this screen
+    // with the game installed.
+    static final String SETUP_ACTION = "studio.deimos.lavendershift.SETUP";
     // The system installer's answer for an app update.
     private static final String INSTALL_STATUS = "studio.deimos.lavendershift.INSTALL_STATUS";
 
     private File base;
     private final List<File> volumes = new ArrayList<>();
-    private TextView intro;
+    private LauncherConfig config;
+    private int currentTab = TAB_PLAY;
+    private final TextView[] tabButtons = new TextView[TAB_LABELS.length];
+    private final View[] tabPages = new View[TAB_LABELS.length];
+
+    // Play tab views
+    private TextView heroHeadline;
+    private TextView heroSubhead;
+    private LinearLayout pillBase;
+    private LinearLayout pillTu2;
+    private LinearLayout pillProfile;
+    private Button playButton;
+    private Button quickSetupButton;
+    private Button quickGraphicsButton;
+    private Button exitButton;
+    private LinearLayout playUpdateBanner;
+    private TextView playUpdateBannerText;
+    private Button playUpdateButton;
+    private TextView summaryRenderer;
+    private TextView summaryDisplay;
+    private TextView summaryDriver;
+    private TextView summaryMods;
+    private TextView summaryStorage;
+    private TextView nonAdrenoWarning;
+
+    // Graphics tab view
+    private ConsoleSettingsView settingsView;
+
+    // Files & Wi-Fi tab views
     private TextView storageTitle;
     private RadioGroup storageGroup;
-    private TextView discoveryText;
+    private LinearLayout discoveryPill;
     private EditText addressField;
     private EditText codeField;
     private Button connectButton;
+    private LinearLayout updateCard;
+    private TextView updateText;
+    private Button updateButton;
     private LinearLayout groupsBox;
     private TextView spaceText;
     private Button copyButton;
     private ProgressBar progress;
     private TextView progressText;
+    private Button filesButton;
     private Button folderButton;
-    private Button playButton;
-    private TextView updateText;
-    private Button updateButton;
+    private TextView fileCheckBase;
+    private TextView fileCheckTu2Xexp;
+    private TextView fileCheckTu2Media;
+
+    // System tab views
+    private TextView dataDirValue;
     private CheckBox vertexStoresCheck;
+    private Button refreshDiscoveryButton;
+    private Button systemExitButton;
+
+    // Bottom legend views
+    private TextView footerStatusText;
+    private LinearLayout footerLegendBox;
+
+    // State
     private BroadcastReceiver installReceiver;
     private final Map<String, CheckBox> groupChecks = new LinkedHashMap<>();
     private JSONObject manifest;
     private String server;
     private volatile boolean busy;
     private volatile boolean discovering;
+    private String installedVersionName = "";
+    private String installedBuildTime = "";
+
+    // Touch-mode-proof console focus cursor + left-stick throttling
+    private View selectedView;
+    private long lastStickMoveMs;
+    private int lastStickDir;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         base = chooseBase();
+        config = new LauncherConfig(base);
         Intent intent = getIntent();
-        boolean asked = intent != null && (SETUP_ACTION.equals(intent.getAction())
-                || intent.getBooleanExtra("setup", false));
-        if (gameReady() && !asked) {
+        if (gameReady() && intent != null && intent.getBooleanExtra("autostart", false)) {
             startGame();
             return;
         }
+        if (intent != null && intent.getBooleanExtra("show_when_locked", false)) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
+        readPackageMetadata();
         buildLayout();
+        int initialTab = intent != null ? intent.getIntExtra("tab", TAB_PLAY) : TAB_PLAY;
+        selectTab(initialTab, false);
         refresh();
         startDiscovery();
         installReceiver = new BroadcastReceiver() {
@@ -162,8 +233,54 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                 installStatus(status);
             }
         };
-        // Sent by the system through this app's own PendingIntent: not exported.
         registerReceiver(installReceiver, new IntentFilter(INSTALL_STATUS), Context.RECEIVER_NOT_EXPORTED);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (playButton == null) {
+            if (gameReady() && intent != null && intent.getBooleanExtra("autostart", false)) {
+                startGame();
+                return;
+            }
+            readPackageMetadata();
+            buildLayout();
+            startDiscovery();
+        }
+        int requestedTab = intent != null ? intent.getIntExtra("tab", -1) : -1;
+        if (requestedTab >= 0 && requestedTab < TAB_LABELS.length) {
+            selectTab(requestedTab, true);
+        } else {
+            selectTab(TAB_PLAY, true);
+        }
+        if (settingsView != null) settingsView.reload();
+        refresh();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        applyImmersiveFullscreen();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyImmersiveFullscreen();
+    }
+
+    private void applyImmersiveFullscreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+            }
+        }
     }
 
     @Override
@@ -189,19 +306,55 @@ public class SetupActivity extends Activity implements View.OnClickListener {
             if (new File(folder, GAME_FILE).isFile()) return folder;
         }
         for (File folder : volumes) {
-            if (new File(folder, INCOMPLETE).exists()) return folder;
+            if (new File(folder, INCOMPLETE).exists() || new File(folder, UPDATE_INCOMPLETE).exists()) {
+                return folder;
+            }
         }
         return volumes.isEmpty() ? getFilesDir() : volumes.get(0);
     }
 
-    // Whether the game files are on a volume already (complete or not): then
-    // the storage is not chosen any more.
+    private void readPackageMetadata() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(
+                    getPackageName(), PackageManager.PackageInfoFlags.of(0));
+            installedVersionName = info.versionName != null ? info.versionName : "";
+        } catch (PackageManager.NameNotFoundException ignored) {
+            installedVersionName = "";
+        }
+        try (InputStream in = getAssets().open("lavender_shift_build.json")) {
+            JSONObject own = new JSONObject(readAll(in));
+            String ts = own.optString("built_utc", own.optString("created_utc", ""));
+            installedBuildTime = ts.replaceFirst("\\..*$", "").replace('T', ' ');
+        } catch (IOException | JSONException ignored) {
+            installedBuildTime = "";
+        }
+    }
+
     private boolean gameStarted() {
-        return new File(base, GAME_FILE).isFile() || new File(base, INCOMPLETE).exists();
+        return new File(base, GAME_FILE).isFile()
+                || new File(base, INCOMPLETE).exists()
+                || new File(base, UPDATE_INCOMPLETE).exists()
+                || new File(base, "game/update/default.xexp").isFile();
+    }
+
+    private boolean baseReady() {
+        return new File(base, GAME_FILE).isFile() && !new File(base, INCOMPLETE).exists();
+    }
+
+    private boolean tu2PatchesReady() {
+        if (new File(base, UPDATE_INCOMPLETE).exists()) return false;
+        for (String name : GameArchiveImporter.TU2_REQUIRED_FILES) {
+            if (!new File(base, "game/update/" + name).isFile()) return false;
+        }
+        return true;
+    }
+
+    private boolean tu2Ready() {
+        return tu2PatchesReady();
     }
 
     private boolean gameReady() {
-        return new File(base, GAME_FILE).isFile() && !new File(base, INCOMPLETE).exists();
+        return baseReady() && tu2Ready();
     }
 
     private void startGame() {
@@ -210,89 +363,653 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         if (intent != null && intent.getExtras() != null) {
             game.putExtras(intent.getExtras());
             game.removeExtra("setup");
+            game.removeExtra("tab");
         }
         startActivity(game);
         finish();
     }
 
-    // ---- Layout -------------------------------------------------------
+    // ---- Gamepad & Left-Stick Console Navigation ------------------------
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        View focused = getCurrentFocus();
+        boolean editingText = currentTab == TAB_FILES
+                && focused instanceof EditText
+                && focused.hasFocus()
+                && focused.isShown();
+
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (code == KeyEvent.KEYCODE_BUTTON_L1) {
+                clearTextFocus();
+                selectTab((currentTab + TAB_LABELS.length - 1) % TAB_LABELS.length, true);
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_BUTTON_R1) {
+                clearTextFocus();
+                selectTab((currentTab + 1) % TAB_LABELS.length, true);
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_BUTTON_START && gameReady() && !busy) {
+                startGame();
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_BUTTON_B) {
+                if (editingText) {
+                    clearTextFocus();
+                    return true;
+                }
+                if (currentTab != TAB_PLAY) {
+                    selectTab(TAB_PLAY, true);
+                    return true;
+                }
+                if (exitButton != null && selectedView != exitButton) {
+                    setSelectedView(exitButton);
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
+            }
+            if (!editingText) {
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    moveSelection(View.FOCUS_LEFT);
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    moveSelection(View.FOCUS_RIGHT);
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                    moveSelection(View.FOCUS_UP);
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    moveSelection(View.FOCUS_DOWN);
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_DPAD_CENTER
+                        || code == KeyEvent.KEYCODE_ENTER) {
+                    activateSelection();
+                    return true;
+                }
+                if (currentTab == TAB_GRAPHICS && settingsView != null
+                        && (code == KeyEvent.KEYCODE_BUTTON_X || code == KeyEvent.KEYCODE_BUTTON_Y)) {
+                    if (settingsView.cycleBackward(selectedView)) return true;
+                }
+            }
+        } else if (event.getAction() == KeyEvent.ACTION_UP && !editingText) {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == KeyEvent.KEYCODE_BUTTON_L1 || code == KeyEvent.KEYCODE_BUTTON_R1
+                    || code == KeyEvent.KEYCODE_BUTTON_X || code == KeyEvent.KEYCODE_BUTTON_Y) {
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        int src = event.getSource();
+        boolean isPadMotion = (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                || (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (src & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD;
+        if (isPadMotion && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+            float x = dominantAxis(event.getAxisValue(MotionEvent.AXIS_X),
+                    event.getAxisValue(MotionEvent.AXIS_HAT_X));
+            float y = dominantAxis(event.getAxisValue(MotionEvent.AXIS_Y),
+                    event.getAxisValue(MotionEvent.AXIS_HAT_Y));
+            int dir = 0;
+            if (Math.abs(x) > Math.abs(y)) {
+                if (x < -0.50f) dir = View.FOCUS_LEFT;
+                else if (x > 0.50f) dir = View.FOCUS_RIGHT;
+            } else {
+                if (y < -0.50f) dir = View.FOCUS_UP;
+                else if (y > 0.50f) dir = View.FOCUS_DOWN;
+            }
+            if (dir == 0) {
+                if (Math.abs(x) < 0.22f && Math.abs(y) < 0.22f) {
+                    lastStickDir = 0;
+                }
+                return true;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (dir != lastStickDir || now - lastStickMoveMs >= 180L) {
+                lastStickDir = dir;
+                lastStickMoveMs = now;
+                clearTextFocus();
+                moveSelection(dir);
+            }
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private static float dominantAxis(float primary, float secondary) {
+        return Math.abs(secondary) > Math.abs(primary) ? secondary : primary;
+    }
+
+    private void clearTextFocus() {
+        View focused = getCurrentFocus();
+        if (focused instanceof EditText) {
+            focused.clearFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+        }
+    }
+
+    private List<View> navigableViewsForTab(int tab) {
+        List<View> list = new ArrayList<>();
+        if (tab == TAB_PLAY) {
+            addIfNavigable(list, playButton);
+            addIfNavigable(list, quickSetupButton);
+            addIfNavigable(list, quickGraphicsButton);
+            addIfNavigable(list, exitButton);
+            addIfNavigable(list, playUpdateButton);
+        } else if (tab == TAB_GRAPHICS && settingsView != null) {
+            list.addAll(settingsView.focusableViews());
+        } else if (tab == TAB_FILES) {
+            if (storageGroup != null && storageGroup.getVisibility() == View.VISIBLE) {
+                for (int i = 0; i < storageGroup.getChildCount(); i++) {
+                    addIfNavigable(list, storageGroup.getChildAt(i));
+                }
+            }
+            addIfNavigable(list, addressField);
+            addIfNavigable(list, codeField);
+            addIfNavigable(list, connectButton);
+            addIfNavigable(list, filesButton);
+            addIfNavigable(list, folderButton);
+            addIfNavigable(list, updateButton);
+            for (CheckBox cb : groupChecks.values()) addIfNavigable(list, cb);
+            addIfNavigable(list, copyButton);
+        } else if (tab == TAB_SYSTEM) {
+            addIfNavigable(list, vertexStoresCheck);
+            addIfNavigable(list, refreshDiscoveryButton);
+            addIfNavigable(list, systemExitButton);
+        }
+        return list;
+    }
+
+    private static void addIfNavigable(List<View> list, View view) {
+        if (view != null && view.getVisibility() == View.VISIBLE && view.isEnabled()) {
+            list.add(view);
+        }
+    }
+
+    private void setSelectedView(View target) {
+        if (selectedView == target) {
+            if (selectedView != null) selectedView.setSelected(true);
+            return;
+        }
+        if (selectedView != null) {
+            selectedView.setSelected(false);
+            float prevScale = selectedView.getTag() instanceof Float ? (Float) selectedView.getTag() : 1.025f;
+            LauncherTheme.animateHighlight(selectedView, false, prevScale);
+        }
+        selectedView = target;
+        if (selectedView != null) {
+            selectedView.setSelected(true);
+            float nextScale = selectedView.getTag() instanceof Float ? (Float) selectedView.getTag() : 1.025f;
+            LauncherTheme.animateHighlight(selectedView, true, nextScale);
+            selectedView.requestRectangleOnScreen(
+                    new android.graphics.Rect(0, 0, selectedView.getWidth(), selectedView.getHeight()), false);
+        }
+    }
+
+    private void moveSelection(int direction) {
+        List<View> candidates = navigableViewsForTab(currentTab);
+        if (candidates.isEmpty()) return;
+        if (selectedView == null || !candidates.contains(selectedView)) {
+            setSelectedView(candidates.get(0));
+            return;
+        }
+        int[] curPos = new int[2];
+        selectedView.getLocationOnScreen(curPos);
+        float curX = curPos[0] + selectedView.getWidth() * 0.5f;
+        float curY = curPos[1] + selectedView.getHeight() * 0.5f;
+
+        View best = null;
+        double bestScore = Double.MAX_VALUE;
+        int[] candPos = new int[2];
+        for (View cand : candidates) {
+            if (cand == selectedView) continue;
+            cand.getLocationOnScreen(candPos);
+            float cx = candPos[0] + cand.getWidth() * 0.5f;
+            float cy = candPos[1] + cand.getHeight() * 0.5f;
+            float dx = cx - curX;
+            float dy = cy - curY;
+            boolean matches;
+            double primary;
+            double cross;
+            if (direction == View.FOCUS_LEFT) {
+                matches = dx < -8f;
+                primary = -dx;
+                cross = Math.abs(dy);
+            } else if (direction == View.FOCUS_RIGHT) {
+                matches = dx > 8f;
+                primary = dx;
+                cross = Math.abs(dy);
+            } else if (direction == View.FOCUS_UP) {
+                matches = dy < -8f;
+                primary = -dy;
+                cross = Math.abs(dx);
+            } else {
+                matches = dy > 8f;
+                primary = dy;
+                cross = Math.abs(dx);
+            }
+            if (!matches) continue;
+            double score = primary + cross * 2.5;
+            if (score < bestScore) {
+                bestScore = score;
+                best = cand;
+            }
+        }
+        if (best != null) {
+            setSelectedView(best);
+        }
+    }
+
+    private void activateSelection() {
+        List<View> candidates = navigableViewsForTab(currentTab);
+        if (selectedView == null || !candidates.contains(selectedView)) {
+            if (!candidates.isEmpty()) setSelectedView(candidates.get(0));
+            return;
+        }
+        if (selectedView instanceof EditText) {
+            selectedView.requestFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(selectedView, InputMethodManager.SHOW_IMPLICIT);
+            return;
+        }
+        selectedView.performClick();
+    }
+
+    // ---- Layout ---------------------------------------------------------
 
     private int dp(float value) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
-                getResources().getDisplayMetrics()));
-    }
-
-    private TextView text(LinearLayout parent, String value, float size, int color, boolean bold) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
-        view.setTextColor(color);
-        view.setLineSpacing(0, 1.15f);
-        if (bold) view.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(8);
-        parent.addView(view, params);
-        return view;
-    }
-
-    private Button button(LinearLayout parent, String label) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setOnClickListener(this);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(8);
-        parent.addView(button, params);
-        return button;
-    }
-
-    private EditText field(LinearLayout parent, String hint, int type) {
-        EditText field = new EditText(this);
-        field.setHint(hint);
-        field.setInputType(type);
-        field.setSingleLine(true);
-        field.setTextColor(Color.WHITE);
-        field.setHintTextColor(MUTED);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                dp(320), LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(4);
-        parent.addView(field, params);
-        return field;
+        return LauncherTheme.dp(this, value);
     }
 
     private void buildLayout() {
-        getWindow().setStatusBarColor(BACKGROUND);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BACKGROUND);
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(28), dp(24), dp(28), dp(32));
-        scroll.addView(column);
+        getWindow().setStatusBarColor(LauncherTheme.INK);
+        getWindow().setNavigationBarColor(LauncherTheme.INK);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
 
-        text(column, "Lavender Shift", 26, Color.WHITE, true);
-        intro = text(column, "", 15, MUTED, false);
-        // No Qualcomm kernel GPU driver: probably Mali (Tensor, Exynos, Dimensity), which
-        // the game refuses at start unless the opt-in at the bottom is ticked.
-        if (!new File("/sys/class/kgsl/kgsl-3d0").exists() && !hasArguments(VERTEX_STORES_FALLBACK)) {
-            text(column, "This device does not look like a Snapdragon (Adreno). If the game closes at "
-                    + "start, scroll down to Experimental and tick \"Allow GPUs without vertex "
-                    + "shader stores\", then try again.", 14, ACCENT, false)
-                    .setPadding(0, dp(12), 0, 0);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(LauncherTheme.INK);
+        root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
+
+        // Layer 0: Lavender Shift atmospheric horizon backdrop
+        HorizonBackdropView backdrop = new HorizonBackdropView(this);
+        root.addView(backdrop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Layer 1: Console 3-zone shell (Top Bar / Stage / Bottom Legend)
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setClipChildren(false);
+        root.addView(shell, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        shell.addView(buildTopBar());
+
+        FrameLayout stage = new FrameLayout(this);
+        stage.setClipChildren(false);
+        LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        shell.addView(stage, stageLp);
+
+        tabPages[TAB_PLAY] = buildPlayTab();
+        tabPages[TAB_GRAPHICS] = buildGraphicsTab();
+        tabPages[TAB_FILES] = buildFilesTab();
+        tabPages[TAB_SYSTEM] = buildSystemTab();
+        for (View page : tabPages) {
+            page.setVisibility(View.GONE);
+            stage.addView(page, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
-        // Where the game goes, before the first copy, when there is an SD card.
-        storageTitle = text(column, "Storage", 18, ACCENT, true);
-        storageTitle.setPadding(0, dp(16), 0, 0);
+        shell.addView(buildBottomBar());
+        setContentView(root);
+        root.requestFocus();
+        applyImmersiveFullscreen();
+    }
+
+    private View buildTopBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(28), dp(12), dp(28), dp(8));
+        bar.setClipChildren(false);
+        bar.setClipToPadding(false);
+
+        // Left: Official Lavender Shift sprig mark + wordmark
+        LinearLayout brandRow = new LinearLayout(this);
+        brandRow.setOrientation(LinearLayout.HORIZONTAL);
+        brandRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        int logoId = getResources().getIdentifier("launcher_logo", "drawable", getPackageName());
+        if (logoId != 0) {
+            ImageView logo = new ImageView(this);
+            logo.setImageResource(logoId);
+            logo.setAdjustViewBounds(true);
+            logo.setScaleType(ImageView.ScaleType.FIT_START);
+            brandRow.addView(logo, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(22)));
+        } else {
+            Bitmap markBmp = HorizonBackdropView.buildBrandMarkBitmap(dp(24), LauncherTheme.FOG);
+            ImageView mark = new ImageView(this);
+            mark.setImageBitmap(markBmp);
+            LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(22));
+            mLp.rightMargin = dp(8);
+            brandRow.addView(mark, mLp);
+
+            TextView brand = new TextView(this);
+            brand.setText("LAVENDER SHIFT");
+            brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            brand.setTypeface(Typeface.DEFAULT_BOLD);
+            brand.setLetterSpacing(0.06f);
+            brand.setTextColor(LauncherTheme.FOG);
+            brandRow.addView(brand);
+        }
+        bar.addView(brandRow);
+
+        // Spacer
+        View spacer = new View(this);
+        bar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        // Right: [LB]  Play   Graphics   Files & Wi-Fi   System  [RB]
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setGravity(Gravity.CENTER_VERTICAL);
+        nav.setClipChildren(false);
+        nav.setClipToPadding(false);
+
+        TextView lb = LauncherTheme.makeKeycap(this, "LB");
+        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lbLp.rightMargin = dp(8);
+        nav.addView(lb, lbLp);
+
+        for (int i = 0; i < TAB_LABELS.length; i++) {
+            final int index = i;
+            TextView tab = new TextView(this);
+            tab.setText(TAB_LABELS[i]);
+            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            tab.setTypeface(Typeface.DEFAULT_BOLD);
+            tab.setPadding(dp(14), dp(7), dp(14), dp(7));
+            tab.setGravity(Gravity.CENTER);
+            tab.setFocusable(false);
+            tab.setClickable(true);
+            tab.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectTab(index, true);
+                }
+            });
+            LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) tabLp.leftMargin = dp(6);
+            nav.addView(tab, tabLp);
+            tabButtons[i] = tab;
+        }
+
+        TextView rb = LauncherTheme.makeKeycap(this, "RB");
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbLp.leftMargin = dp(8);
+        nav.addView(rb, rbLp);
+
+        bar.addView(nav);
+        return bar;
+    }
+
+    private View buildPlayTab() {
+        ScrollView scroll = makeStageScroll();
+        LinearLayout columns = new LinearLayout(this);
+        columns.setOrientation(LinearLayout.HORIZONTAL);
+        columns.setGravity(Gravity.CENTER_VERTICAL);
+        columns.setPadding(dp(32), dp(16), dp(32), dp(18));
+        columns.setClipChildren(false);
+        columns.setClipToPadding(false);
+        scroll.addView(columns, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Left column: Hero headline, status pills, lavender Play CTA
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setClipChildren(false);
+        left.setClipToPadding(false);
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f);
+        leftLp.rightMargin = dp(28);
+        columns.addView(left, leftLp);
+
+        heroHeadline = new TextView(this);
+        heroHeadline.setText("Forza Horizon 2");
+        heroHeadline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 36);
+        heroHeadline.setTypeface(Typeface.DEFAULT_BOLD);
+        heroHeadline.setLetterSpacing(-0.025f);
+        heroHeadline.setTextColor(LauncherTheme.FOG);
+        left.addView(heroHeadline);
+
+        heroSubhead = new TextView(this);
+        heroSubhead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        heroSubhead.setTextColor(LauncherTheme.MUTED);
+        heroSubhead.setLineSpacing(0, 1.25f);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(8);
+        left.addView(heroSubhead, subLp);
+
+        // Readiness pills row
+        LinearLayout pillsRow = new LinearLayout(this);
+        pillsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams pillsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillsLp.topMargin = dp(16);
+        left.addView(pillsRow, pillsLp);
+
+        pillBase = LauncherTheme.makeStatusPill(this, "Base Disc", LauncherTheme.ACCENT);
+        pillsRow.addView(pillBase);
+
+        pillTu2 = LauncherTheme.makeStatusPill(this, "Title Update 2", LauncherTheme.ACCENT);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p2.leftMargin = dp(8);
+        pillsRow.addView(pillTu2, p2);
+
+        pillProfile = LauncherTheme.makeStatusPill(this, "Native · 1080p", LauncherTheme.ACCENT);
+        LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p3.leftMargin = dp(8);
+        pillsRow.addView(pillProfile, p3);
+
+        // Primary action row
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setClipChildren(false);
+        actions.setClipToPadding(false);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actLp.topMargin = dp(24);
+        left.addView(actions, actLp);
+
+        playButton = LauncherTheme.stylePrimaryButton(this, new Button(this));
+        playButton.setText("Play");
+        playButton.setMinimumWidth(dp(188));
+        playButton.setOnClickListener(this);
+        actions.addView(playButton);
+
+        quickSetupButton = LauncherTheme.stylePrimaryButton(this, new Button(this));
+        quickSetupButton.setText("Get Game Files");
+        quickSetupButton.setMinimumWidth(dp(188));
+        quickSetupButton.setVisibility(View.GONE);
+        quickSetupButton.setOnClickListener(this);
+        actions.addView(quickSetupButton);
+
+        quickGraphicsButton = LauncherTheme.styleQuietButton(this, new Button(this), false);
+        quickGraphicsButton.setText("Graphics");
+        quickGraphicsButton.setOnClickListener(this);
+        LinearLayout.LayoutParams gfxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gfxLp.leftMargin = dp(10);
+        actions.addView(quickGraphicsButton, gfxLp);
+
+        exitButton = LauncherTheme.styleQuietButton(this, new Button(this), true);
+        exitButton.setText("Exit");
+        exitButton.setOnClickListener(this);
+        LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        exLp.leftMargin = dp(10);
+        actions.addView(exitButton, exLp);
+
+        // Dynamic APK update notice banner on Play tab (hidden unless PC offers newer build)
+        playUpdateBanner = new LinearLayout(this);
+        playUpdateBanner.setOrientation(LinearLayout.HORIZONTAL);
+        playUpdateBanner.setGravity(Gravity.CENTER_VERTICAL);
+        playUpdateBanner.setBackground(LauncherTheme.warningBannerBackground(this));
+        playUpdateBanner.setPadding(dp(14), dp(10), dp(14), dp(10));
+        playUpdateBanner.setVisibility(View.GONE);
+        LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        updLp.topMargin = dp(16);
+        left.addView(playUpdateBanner, updLp);
+
+        playUpdateBannerText = new TextView(this);
+        playUpdateBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        playUpdateBannerText.setTextColor(LauncherTheme.FOG);
+        playUpdateBanner.addView(playUpdateBannerText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        playUpdateButton = LauncherTheme.styleQuietButton(this, new Button(this), false);
+        playUpdateButton.setText("Update");
+        playUpdateButton.setOnClickListener(this);
+        LinearLayout.LayoutParams pubLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pubLp.leftMargin = dp(10);
+        playUpdateBanner.addView(playUpdateButton, pubLp);
+
+        // Right column: Surface summary card
+        LinearLayout summaryCard = new LinearLayout(this);
+        summaryCard.setOrientation(LinearLayout.VERTICAL);
+        summaryCard.setBackground(LauncherTheme.cardBackground(this));
+        summaryCard.setPadding(dp(20), dp(16), dp(20), dp(16));
+        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.92f);
+        columns.addView(summaryCard, rightLp);
+
+        summaryRenderer = addSummaryRow(summaryCard, "Renderer", false);
+        summaryDisplay = addSummaryRow(summaryCard, "Display & Upscaling", true);
+        summaryDriver = addSummaryRow(summaryCard, "GPU & Driver", true);
+        summaryMods = addSummaryRow(summaryCard, "Mods", true);
+        summaryStorage = addSummaryRow(summaryCard, "Free Storage", true);
+
+        nonAdrenoWarning = new TextView(this);
+        nonAdrenoWarning.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        nonAdrenoWarning.setTextColor(LauncherTheme.AMBER);
+        nonAdrenoWarning.setLineSpacing(0, 1.2f);
+        nonAdrenoWarning.setText("Non-Adreno GPU detected. If the game closes on launch, open System and enable the Mali vertex-stores fallback.");
+        nonAdrenoWarning.setVisibility(View.GONE);
+        LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        warnLp.topMargin = dp(10);
+        summaryCard.addView(nonAdrenoWarning, warnLp);
+
+        return scroll;
+    }
+
+    private TextView addSummaryRow(LinearLayout parent, String label, boolean withDivider) {
+        if (withDivider) {
+            parent.addView(LauncherTheme.divider(this, 9, 9));
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        parent.addView(row);
+
+        TextView k = new TextView(this);
+        k.setText(label);
+        k.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        k.setTextColor(LauncherTheme.MUTED);
+        row.addView(k);
+
+        TextView v = new TextView(this);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setTextColor(LauncherTheme.FOG);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.topMargin = dp(2);
+        row.addView(v, vlp);
+        return v;
+    }
+
+    private View buildGraphicsTab() {
+        ScrollView scroll = makeStageScroll();
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(32), dp(12), dp(32), dp(18));
+        wrap.setClipChildren(false);
+        wrap.setClipToPadding(false);
+        scroll.addView(wrap, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        settingsView = new ConsoleSettingsView(this, config, new ConsoleSettingsView.Listener() {
+            @Override
+            public void onSettingsChanged() {
+                refreshSummary();
+            }
+        });
+        wrap.addView(settingsView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return scroll;
+    }
+
+    private View buildFilesTab() {
+        ScrollView scroll = makeStageScroll();
+        LinearLayout columns = new LinearLayout(this);
+        columns.setOrientation(LinearLayout.HORIZONTAL);
+        columns.setPadding(dp(32), dp(12), dp(32), dp(22));
+        columns.setClipChildren(false);
+        columns.setClipToPadding(false);
+        scroll.addView(columns, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Left card: PC over Wi-Fi + Storage Volume choice
+        LinearLayout wifiCard = new LinearLayout(this);
+        wifiCard.setOrientation(LinearLayout.VERTICAL);
+        wifiCard.setBackground(LauncherTheme.cardBackground(this));
+        wifiCard.setPadding(dp(20), dp(16), dp(20), dp(16));
+        wifiCard.setClipChildren(false);
+        wifiCard.setClipToPadding(false);
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f);
+        leftLp.rightMargin = dp(14);
+        columns.addView(wifiCard, leftLp);
+
+        // Storage target selector (shown only when SD card exists and game not copied yet)
+        storageTitle = new TextView(this);
+        storageTitle.setText("Install Storage");
+        storageTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        storageTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        storageTitle.setTextColor(LauncherTheme.ACCENT);
+        wifiCard.addView(storageTitle);
+
         storageGroup = new RadioGroup(this);
+        storageGroup.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < volumes.size(); i++) {
             RadioButton choice = new RadioButton(this);
             choice.setId(View.generateViewId());
             choice.setTag(i);
-            choice.setTextColor(Color.WHITE);
+            choice.setTextColor(LauncherTheme.FOG);
+            choice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            choice.setButtonTintList(ColorStateList.valueOf(LauncherTheme.ACCENT));
             choice.setText(volumeName(volumes.get(i), i) + " (" + size(volumes.get(i).getUsableSpace()) + " free)");
-            storageGroup.addView(choice);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) rlp.leftMargin = dp(14);
+            storageGroup.addView(choice, rlp);
             if (volumes.get(i).equals(base)) choice.setChecked(true);
         }
         storageGroup.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
@@ -301,8 +1018,10 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                 View choice = group.findViewById(id);
                 if (choice == null || busy || gameStarted()) return;
                 base = volumes.get((Integer) choice.getTag());
-                // The launch arguments live beside the game: follow it.
-                if (vertexStoresCheck.isChecked()) {
+                config = new LauncherConfig(base);
+                if (settingsView != null) settingsView.setConfig(config);
+                if (dataDirValue != null) dataDirValue.setText(base.getAbsolutePath());
+                if (vertexStoresCheck != null && vertexStoresCheck.isChecked()) {
                     try {
                         setArguments(VERTEX_STORES_FALLBACK, true);
                     } catch (IOException error) {
@@ -310,72 +1029,205 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                     }
                 }
                 if (manifest != null) updateSpace();
+                refreshSummary();
             }
         });
-        column.addView(storageGroup);
+        LinearLayout.LayoutParams sgLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sgLp.topMargin = dp(4);
+        sgLp.bottomMargin = dp(10);
+        wifiCard.addView(storageGroup, sgLp);
 
-        text(column, "From your PC over Wi-Fi", 18, ACCENT, true).setPadding(0, dp(16), 0, 0);
-        text(column, "On the PC, open the Lavender Shift launcher, choose Android, then Share on Wi-Fi, "
-                + "and keep that panel open. This device and the PC must be on the same network.",
-                14, MUTED, false);
-        discoveryText = text(column, "Looking for the PC…", 14, Color.WHITE, false);
-        addressField = field(column, "PC address, such as 192.168.1.20",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        codeField = field(column, "Six-digit code from the launcher", InputType.TYPE_CLASS_NUMBER);
+        TextView wifiTitle = new TextView(this);
+        wifiTitle.setText("From your PC over Wi-Fi");
+        wifiTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        wifiTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        wifiTitle.setTextColor(LauncherTheme.FOG);
+        wifiCard.addView(wifiTitle);
+
+        TextView wifiHint = new TextView(this);
+        wifiHint.setText("Open the PC launcher's Android panel and choose Share on Wi-Fi on the same network.");
+        wifiHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        wifiHint.setTextColor(LauncherTheme.MUTED);
+        LinearLayout.LayoutParams whLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        whLp.topMargin = dp(4);
+        wifiCard.addView(wifiHint, whLp);
+
+        discoveryPill = LauncherTheme.makeStatusPill(this, "Looking for PC on local network…", LauncherTheme.AMBER);
+        LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dpLp.topMargin = dp(10);
+        wifiCard.addView(discoveryPill, dpLp);
+
+        // Input fields row (Address + 6-digit code + Connect)
+        LinearLayout inputsRow = new LinearLayout(this);
+        inputsRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputsRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputsRow.setClipChildren(false);
+        LinearLayout.LayoutParams irLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        irLp.topMargin = dp(12);
+        wifiCard.addView(inputsRow, irLp);
+
+        addressField = LauncherTheme.styleInputField(this, new EditText(this));
+        addressField.setHint("PC IP (192.168.x.x)");
+        addressField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        addressField.setPadding(dp(11), dp(9), dp(11), dp(9));
+        addressField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        addressField.setSingleLine(true);
+        LinearLayout.LayoutParams afLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f);
+        afLp.rightMargin = dp(8);
+        inputsRow.addView(addressField, afLp);
+
+        codeField = LauncherTheme.styleInputField(this, new EditText(this));
+        codeField.setHint("6-digit code");
+        codeField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        codeField.setPadding(dp(11), dp(9), dp(11), dp(9));
+        codeField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        codeField.setSingleLine(true);
+        codeField.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        codeField.setTextColor(LauncherTheme.AMBER);
         codeField.setFilters(new InputFilter[] {new InputFilter.LengthFilter(6)});
-        connectButton = button(column, "Connect");
-        updateText = text(column, "", 14, ACCENT, false);
-        updateText.setVisibility(View.GONE);
-        updateButton = button(column, "Install update");
+        LinearLayout.LayoutParams cfLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        cfLp.rightMargin = dp(8);
+        inputsRow.addView(codeField, cfLp);
+
+        connectButton = LauncherTheme.styleQuietButton(this, new Button(this), false);
+        connectButton.setText("Connect");
+        connectButton.setOnClickListener(this);
+        inputsRow.addView(connectButton);
+
+        // Update block inside Wi-Fi card
+        updateCard = new LinearLayout(this);
+        updateCard.setOrientation(LinearLayout.VERTICAL);
+        updateCard.setBackground(LauncherTheme.warningBannerBackground(this));
+        updateCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        updateCard.setVisibility(View.GONE);
+        LinearLayout.LayoutParams ucLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ucLp.topMargin = dp(10);
+        wifiCard.addView(updateCard, ucLp);
+
+        updateText = new TextView(this);
+        updateText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        updateText.setTextColor(LauncherTheme.FOG);
+        updateCard.addView(updateText);
+
+        updateButton = LauncherTheme.stylePrimaryButton(this, new Button(this));
+        updateButton.setText("Install Update");
         updateButton.setVisibility(View.GONE);
+        updateButton.setOnClickListener(this);
+        LinearLayout.LayoutParams ubLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ubLp.topMargin = dp(8);
+        updateCard.addView(updateButton, ubLp);
+
+        // Transfer groups
         groupsBox = new LinearLayout(this);
         groupsBox.setOrientation(LinearLayout.VERTICAL);
-        column.addView(groupsBox);
-        spaceText = text(column, "", 13, MUTED, false);
+        LinearLayout.LayoutParams gbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gbLp.topMargin = dp(8);
+        wifiCard.addView(groupsBox, gbLp);
+
+        spaceText = new TextView(this);
+        spaceText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        spaceText.setTextColor(LauncherTheme.MUTED);
         spaceText.setVisibility(View.GONE);
-        copyButton = button(column, "Copy to this device");
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = dp(6);
+        wifiCard.addView(spaceText, stLp);
+
+        copyButton = LauncherTheme.stylePrimaryButton(this, new Button(this));
+        copyButton.setText("Copy to this device");
         copyButton.setVisibility(View.GONE);
+        copyButton.setOnClickListener(this);
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cbLp.topMargin = dp(10);
+        wifiCard.addView(copyButton, cbLp);
+
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(1000);
+        progress.setProgressDrawable(LauncherTheme.progressBarDrawable(this));
         progress.setVisibility(View.GONE);
-        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        barParams.topMargin = dp(12);
-        column.addView(progress, barParams);
-        progressText = text(column, "", 13, Color.WHITE, false);
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        prLp.topMargin = dp(12);
+        wifiCard.addView(progress, prLp);
 
-        text(column, "From a folder", 18, ACCENT, true).setPadding(0, dp(20), 0, 0);
-        text(column, "Or copy the extracted game folder (the install folder's .local\\game on the PC, "
-                + "holding disc and update) to this device over USB, for example into Download, and "
-                + "choose it here. It is copied into the app; you can delete the copy afterwards.",
-                14, MUTED, false);
-        folderButton = button(column, "Choose folder…");
+        progressText = new TextView(this);
+        progressText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        progressText.setTextColor(LauncherTheme.FOG);
+        LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ptLp.topMargin = dp(6);
+        wifiCard.addView(progressText, ptLp);
 
-        text(column, "Experimental", 18, ACCENT, true).setPadding(0, dp(20), 0, 0);
-        text(column, "For GPUs the game closes on at start, such as Mali (Google Tensor, Exynos, "
-                + "Dimensity). Vertex shader memory writes are skipped, so some effects or results "
-                + "may differ. Leave it off on Snapdragon.",
-                14, MUTED, false);
-        vertexStoresCheck = new CheckBox(this);
-        vertexStoresCheck.setTextColor(Color.WHITE);
-        vertexStoresCheck.setText("Allow GPUs without vertex shader stores");
-        vertexStoresCheck.setChecked(hasArguments(VERTEX_STORES_FALLBACK));
-        vertexStoresCheck.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(CompoundButton view, boolean checked) {
-                try {
-                    setArguments(VERTEX_STORES_FALLBACK, checked);
-                } catch (IOException error) {
-                    Log.w(TAG, "launch arguments not written", error);
-                }
-            }
-        });
-        column.addView(vertexStoresCheck);
+        // Right card: Standalone ISO / ZIP / Folder Import + File checklist
+        LinearLayout folderCard = new LinearLayout(this);
+        folderCard.setOrientation(LinearLayout.VERTICAL);
+        folderCard.setBackground(LauncherTheme.cardBackground(this));
+        folderCard.setPadding(dp(20), dp(16), dp(20), dp(16));
+        folderCard.setClipChildren(false);
+        folderCard.setClipToPadding(false);
+        columns.addView(folderCard, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
 
-        playButton = button(column, "Play");
-        playButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        ((LinearLayout.LayoutParams) playButton.getLayoutParams()).topMargin = dp(24);
-        setContentView(scroll);
+        TextView folderTitle = new TextView(this);
+        folderTitle.setText("Standalone Import (ISO / ZIP / Folder)");
+        folderTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        folderTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        folderTitle.setTextColor(LauncherTheme.FOG);
+        folderCard.addView(folderTitle);
+
+        TextView folderDesc = new TextView(this);
+        folderDesc.setText("Import your USA disc (.iso or extracted folder) and Title Update v2 (.zip, tu00000001_00000000, or extracted folder). Select files directly or pick one folder holding both.");
+        folderDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        folderDesc.setTextColor(LauncherTheme.MUTED);
+        folderDesc.setLineSpacing(0, 1.2f);
+        LinearLayout.LayoutParams fdLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fdLp.topMargin = dp(6);
+        folderCard.addView(folderDesc, fdLp);
+
+        LinearLayout importButtons = new LinearLayout(this);
+        importButtons.setOrientation(LinearLayout.HORIZONTAL);
+        importButtons.setClipChildren(false);
+        importButtons.setClipToPadding(false);
+        LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ibLp.topMargin = dp(12);
+        folderCard.addView(importButtons, ibLp);
+
+        filesButton = LauncherTheme.styleQuietButton(this, new Button(this), false);
+        filesButton.setText("Choose file…");
+        filesButton.setOnClickListener(this);
+        importButtons.addView(filesButton);
+
+        folderButton = LauncherTheme.styleQuietButton(this, new Button(this), false);
+        folderButton.setText("Choose folder…");
+        folderButton.setOnClickListener(this);
+        LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fbLp.leftMargin = dp(10);
+        importButtons.addView(folderButton, fbLp);
+
+        folderCard.addView(LauncherTheme.divider(this, 14, 10));
+
+        TextView checkHeader = new TextView(this);
+        checkHeader.setText("Installed files");
+        checkHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        checkHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        checkHeader.setTextColor(LauncherTheme.MUTED);
+        folderCard.addView(checkHeader);
+
+        fileCheckBase = addChecklistLine(folderCard);
+        fileCheckTu2Xexp = addChecklistLine(folderCard);
+        fileCheckTu2Media = addChecklistLine(folderCard);
+
+        return scroll;
     }
 
     private static String volumeName(File folder, int index) {
@@ -388,16 +1240,273 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         return removable ? "SD card" + (index > 1 ? " " + index : "") : "Internal storage";
     }
 
+    private TextView addChecklistLine(LinearLayout parent) {
+        TextView tv = new TextView(this);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTypeface(Typeface.MONOSPACE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(5);
+        parent.addView(tv, lp);
+        return tv;
+    }
+
+    private View buildSystemTab() {
+        ScrollView scroll = makeStageScroll();
+        LinearLayout columns = new LinearLayout(this);
+        columns.setOrientation(LinearLayout.HORIZONTAL);
+        columns.setPadding(dp(32), dp(12), dp(32), dp(22));
+        columns.setClipChildren(false);
+        columns.setClipToPadding(false);
+        scroll.addView(columns, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Left card: Device & Build info
+        LinearLayout infoCard = new LinearLayout(this);
+        infoCard.setOrientation(LinearLayout.VERTICAL);
+        infoCard.setBackground(LauncherTheme.cardBackground(this));
+        infoCard.setPadding(dp(20), dp(16), dp(20), dp(16));
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f);
+        leftLp.rightMargin = dp(14);
+        columns.addView(infoCard, leftLp);
+
+        TextView devTitle = new TextView(this);
+        devTitle.setText("Device & Build");
+        devTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        devTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        devTitle.setTextColor(LauncherTheme.FOG);
+        infoCard.addView(devTitle);
+
+        TextView r1 = addSummaryRow(infoCard, "Device", true);
+        r1.setText(Build.MODEL + " · Android " + Build.VERSION.RELEASE);
+
+        TextView r2 = addSummaryRow(infoCard, "GPU & Recommended Driver", true);
+        String rec = LauncherConfig.recommendedDriver(LauncherConfig.detectAdrenoModel());
+        r2.setText(LauncherConfig.gpuLabel() + " · " + (rec != null ? rec : "System Vulkan"));
+
+        TextView r3 = addSummaryRow(infoCard, "Lavender Shift Build", true);
+        String verText = installedVersionName.isEmpty() ? "Android Build" : "v" + installedVersionName;
+        if (!installedBuildTime.isEmpty()) verText += " · " + installedBuildTime + " UTC";
+        r3.setText(verText);
+
+        dataDirValue = addSummaryRow(infoCard, "Data Directory", true);
+        dataDirValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        dataDirValue.setTypeface(Typeface.MONOSPACE);
+        dataDirValue.setTextColor(LauncherTheme.MUTED);
+        dataDirValue.setText(base.getAbsolutePath());
+
+        // Right card: Compatibility & Launcher Actions
+        LinearLayout compatCard = new LinearLayout(this);
+        compatCard.setOrientation(LinearLayout.VERTICAL);
+        compatCard.setBackground(LauncherTheme.cardBackground(this));
+        compatCard.setPadding(dp(20), dp(16), dp(20), dp(16));
+        compatCard.setClipChildren(false);
+        compatCard.setClipToPadding(false);
+        columns.addView(compatCard, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        TextView expTitle = new TextView(this);
+        expTitle.setText("Compatibility & Experimental");
+        expTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        expTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        expTitle.setTextColor(LauncherTheme.FOG);
+        compatCard.addView(expTitle);
+
+        TextView expDesc = new TextView(this);
+        expDesc.setText("For Mali GPUs (Tensor, Exynos, Dimensity) where the game closes at start. Skips vertex shader memory writes. Leave off on Snapdragon / Adreno.");
+        expDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        expDesc.setTextColor(LauncherTheme.MUTED);
+        expDesc.setLineSpacing(0, 1.2f);
+        LinearLayout.LayoutParams edLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        edLp.topMargin = dp(6);
+        compatCard.addView(expDesc, edLp);
+
+        vertexStoresCheck = new CheckBox(this);
+        vertexStoresCheck.setText("Allow GPUs without vertex shader stores");
+        vertexStoresCheck.setTextColor(LauncherTheme.FOG);
+        vertexStoresCheck.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        vertexStoresCheck.setButtonTintList(ColorStateList.valueOf(LauncherTheme.ACCENT));
+        vertexStoresCheck.setChecked(hasArguments(VERTEX_STORES_FALLBACK));
+        vertexStoresCheck.setFocusable(true);
+        vertexStoresCheck.setBackground(LauncherTheme.stepperRowBg(this));
+        vertexStoresCheck.setPadding(dp(10), dp(10), dp(12), dp(10));
+        vertexStoresCheck.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton view, boolean checked) {
+                try {
+                    setArguments(VERTEX_STORES_FALLBACK, checked);
+                    refreshSummary();
+                } catch (IOException error) {
+                    Log.w(TAG, "launch arguments not written", error);
+                }
+            }
+        });
+        LinearLayout.LayoutParams vcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vcLp.topMargin = dp(12);
+        compatCard.addView(vertexStoresCheck, vcLp);
+
+        compatCard.addView(LauncherTheme.divider(this, 16, 14));
+
+        LinearLayout sysActions = new LinearLayout(this);
+        sysActions.setOrientation(LinearLayout.HORIZONTAL);
+        sysActions.setClipChildren(false);
+        compatCard.addView(sysActions);
+
+        refreshDiscoveryButton = LauncherTheme.styleQuietButton(this, new Button(this), false);
+        refreshDiscoveryButton.setText("Retry PC Discovery");
+        refreshDiscoveryButton.setOnClickListener(this);
+        sysActions.addView(refreshDiscoveryButton);
+
+        systemExitButton = LauncherTheme.styleQuietButton(this, new Button(this), true);
+        systemExitButton.setText("Exit App");
+        systemExitButton.setOnClickListener(this);
+        LinearLayout.LayoutParams seLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        seLp.leftMargin = dp(10);
+        sysActions.addView(systemExitButton, seLp);
+
+        return scroll;
+    }
+
+    private View buildBottomBar() {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+
+        View topHairline = new View(this);
+        topHairline.setBackgroundColor(LauncherTheme.LINE);
+        container.addView(topHairline, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(LauncherTheme.BAR_BG);
+        bar.setPadding(dp(28), dp(7), dp(28), dp(7));
+        container.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+
+        footerStatusText = new TextView(this);
+        footerStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        footerStatusText.setTextColor(LauncherTheme.MUTED);
+        bar.addView(footerStatusText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        footerLegendBox = new LinearLayout(this);
+        footerLegendBox.setOrientation(LinearLayout.HORIZONTAL);
+        footerLegendBox.setGravity(Gravity.CENTER_VERTICAL);
+        bar.addView(footerLegendBox);
+
+        return container;
+    }
+
+    private ScrollView makeStageScroll() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipChildren(false);
+        return scroll;
+    }
+
+    private void selectTab(int index, boolean focusContent) {
+        if (index < 0 || index >= TAB_LABELS.length) index = TAB_PLAY;
+        currentTab = index;
+        for (int i = 0; i < TAB_LABELS.length; i++) {
+            boolean selected = (i == currentTab);
+            tabPages[i].setVisibility(selected ? View.VISIBLE : View.GONE);
+            tabButtons[i].setBackground(LauncherTheme.tabPillBg(this, selected));
+            tabButtons[i].setTextColor(selected ? LauncherTheme.FOG : LauncherTheme.MUTED);
+        }
+        if (currentTab == TAB_GRAPHICS && settingsView != null) {
+            settingsView.reload();
+        }
+        updateFooterLegend();
+        if (focusContent) {
+            focusPrimaryForTab(currentTab);
+        } else {
+            tabPages[currentTab].post(new Runnable() {
+                @Override
+                public void run() {
+                    focusPrimaryForTab(currentTab);
+                }
+            });
+        }
+    }
+
+    private void focusPrimaryForTab(int tab) {
+        View target = null;
+        if (tab == TAB_PLAY) {
+            target = gameReady() ? playButton : quickSetupButton;
+        } else if (tab == TAB_GRAPHICS && settingsView != null) {
+            target = settingsView.primaryFocusable();
+        } else if (tab == TAB_FILES) {
+            target = copyButton != null && copyButton.getVisibility() == View.VISIBLE
+                    ? copyButton : connectButton;
+        } else if (tab == TAB_SYSTEM) {
+            target = vertexStoresCheck;
+        }
+        if (target != null && target.getVisibility() == View.VISIBLE) {
+            setSelectedView(target);
+        }
+    }
+
+    private void updateFooterLegend() {
+        if (footerLegendBox == null) return;
+        footerLegendBox.removeAllViews();
+        addLegendItem("LB / RB", "Tabs");
+        if (currentTab == TAB_GRAPHICS) {
+            addLegendItem("A", "Cycle");
+            addLegendItem("X", "Previous");
+        } else {
+            addLegendItem("A", "Select");
+        }
+        if (currentTab == TAB_PLAY && gameReady()) {
+            addLegendItem("START", "Launch");
+        }
+        addLegendItem("B", currentTab == TAB_PLAY ? "Exit" : "Back");
+    }
+
+    private void addLegendItem(String key, String label) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.HORIZONTAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(12);
+        footerLegendBox.addView(item, lp);
+
+        TextView cap = LauncherTheme.makeKeycap(this, key);
+        item.addView(cap);
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTextColor(LauncherTheme.MUTED);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.leftMargin = dp(5);
+        item.addView(tv, tlp);
+    }
+
     @Override
     public void onClick(View view) {
         if (view == connectButton) connect();
         else if (view == copyButton) startCopy();
+        else if (view == filesButton) chooseFiles();
         else if (view == folderButton) chooseFolder();
         else if (view == playButton) startGame();
-        else if (view == updateButton) installUpdate();
+        else if (view == quickSetupButton) selectTab(TAB_FILES, true);
+        else if (view == quickGraphicsButton) selectTab(TAB_GRAPHICS, true);
+        else if (view == exitButton || view == systemExitButton) finishAndRemoveTask();
+        else if (view == updateButton || view == playUpdateButton) installUpdate();
+        else if (view == refreshDiscoveryButton) {
+            discovering = false;
+            LauncherTheme.updateStatusPill(discoveryPill, "Looking for PC on local network…", LauncherTheme.AMBER);
+            startDiscovery();
+            selectTab(TAB_FILES, true);
+        }
     }
 
-    // UI changes from the worker threads.
+    // UI changes from worker threads.
     private void later(final TextView view, final String text) {
         runOnUiThread(new Runnable() {
             @Override
@@ -417,22 +1526,107 @@ public class SetupActivity extends Activity implements View.OnClickListener {
     }
 
     private void refresh() {
-        boolean ready = gameReady();
-        intro.setText(ready
-                ? "The game is installed. Copy more from your PC here: DLC, the free-roam pipelines, "
-                  + "your PC's save or settings, or a fresh copy of the game files."
-                : "The game files are not on this device yet. They come from your PC, where the game was "
-                  + "built from your own disc and title update.");
-        // The storage is chosen once, before the game files are copied.
-        boolean choose = volumes.size() > 1 && !gameStarted();
-        storageTitle.setVisibility(choose ? View.VISIBLE : View.GONE);
-        storageGroup.setVisibility(choose ? View.VISIBLE : View.GONE);
-        for (int i = 0; i < storageGroup.getChildCount(); i++) storageGroup.getChildAt(i).setEnabled(!busy);
+        boolean haveBase = baseReady();
+        boolean haveTu2 = tu2Ready();
+        boolean ready = haveBase && haveTu2;
+
+        if (ready) {
+            heroHeadline.setText("Forza Horizon 2");
+            heroSubhead.setText("USA disc and Title Update v2 are ready on this device. Launch straight into Southern Europe, or tune Graphics and PC Wi-Fi sync above.");
+        } else if (haveBase) {
+            heroHeadline.setText("Title Update v2 needed");
+            heroSubhead.setText("Base disc is installed, but Title Update v2 (.zip, tu00000001_00000000, or extracted update folder) is required before launching.");
+        } else if (haveTu2) {
+            heroHeadline.setText("Base disc needed");
+            heroSubhead.setText("Title Update v2 is installed, but your Forza Horizon 2 (USA) .iso or extracted disc folder is missing.");
+        } else {
+            heroHeadline.setText("Set up Forza Horizon 2");
+            heroSubhead.setText("Import your USA disc (.iso or folder) and Title Update v2 (.zip / tu00000001_00000000) directly on this device, or copy from your PC over Wi-Fi (~8.7 GB).");
+        }
+
+        LauncherTheme.updateStatusPill(pillBase,
+                haveBase ? "Base Disc Ready" : "Base Disc Missing",
+                haveBase ? LauncherTheme.ACCENT : LauncherTheme.AMBER);
+        LauncherTheme.updateStatusPill(pillTu2,
+                haveTu2 ? "TU2 Ready" : "TU2 Missing",
+                haveTu2 ? LauncherTheme.ACCENT : LauncherTheme.AMBER);
+
+        boolean chooseStorage = volumes.size() > 1 && !gameStarted();
+        if (storageTitle != null && storageGroup != null) {
+            storageTitle.setVisibility(chooseStorage ? View.VISIBLE : View.GONE);
+            storageGroup.setVisibility(chooseStorage ? View.VISIBLE : View.GONE);
+            for (int i = 0; i < storageGroup.getChildCount(); i++) {
+                storageGroup.getChildAt(i).setEnabled(!busy);
+            }
+        }
+
+        playButton.setVisibility(ready ? View.VISIBLE : View.GONE);
         playButton.setEnabled(ready && !busy);
+        quickSetupButton.setVisibility(ready ? View.GONE : View.VISIBLE);
+        quickSetupButton.setEnabled(!busy);
+        quickGraphicsButton.setEnabled(!busy);
+        exitButton.setEnabled(!busy);
+        if (systemExitButton != null) systemExitButton.setEnabled(!busy);
         connectButton.setEnabled(!busy);
+        if (filesButton != null) filesButton.setEnabled(!busy);
         folderButton.setEnabled(!busy);
         copyButton.setEnabled(!busy);
         updateButton.setEnabled(!busy);
+        playUpdateButton.setEnabled(!busy);
+
+        updateFileCheck(fileCheckBase, "Base disc (game/disc/default.xex)", baseReady());
+        updateFileCheck(fileCheckTu2Xexp, "TU2 patches (game/update/*.xexp)", tu2PatchesReady());
+        updateFileCheck(fileCheckTu2Media, "TU2 media (game/update/media.zip)",
+                new File(base, "game/update/media.zip").isFile() && !new File(base, UPDATE_INCOMPLETE).exists());
+
+        refreshSummary();
+        updateFooterLegend();
+    }
+
+    private void updateFileCheck(TextView tv, String path, boolean present) {
+        if (tv == null) return;
+        tv.setText((present ? "[OK] " : "[--] ") + path);
+        tv.setTextColor(present ? LauncherTheme.ACCENT : LauncherTheme.MUTED);
+    }
+
+    private void refreshSummary() {
+        String rendererRaw = config.get("lavender_native_renderer", "native");
+        String qualityRaw = config.get("lavender_native_renderer_quality", "2");
+        String outW = config.get("lavender_native_target_width", "1920");
+        String outH = config.get("lavender_native_target_height", "1080");
+        if ("0".equals(outW)) outW = "1920";
+        if ("0".equals(outH)) outH = "1080";
+        String scale = config.get("lavender_native_render_scale_pct", "100");
+        String msaa = config.get("lavender_native_renderer_msaa", "2");
+        String upscaler = LauncherConfig.formatUpscaler(config.get("present_effect", "bilinear"));
+        String fg = LauncherConfig.formatFrameGen(config.get("present_frame_generation", "off"));
+        String fps = LauncherConfig.formatFrameRate(config.get("lavender_frame_rate", "60"));
+        String driver = LauncherConfig.formatDriver(config.getOrDefault("android_gpu_driver", "auto"));
+        String turbo = LauncherConfig.formatGpuTurboShort(
+                config.get("android_gpu_turbo", LauncherConfig.isAirCooledDevice() ? "true" : "false"));
+
+        String shortRenderer = "xenos".equalsIgnoreCase(rendererRaw) ? "Xenos" : "Native";
+        String aaTag = ("100".equals(scale) && !"1".equals(msaa)) ? (msaa + "x MSAA") : (scale + "%");
+        LauncherTheme.updateStatusPill(pillProfile,
+                shortRenderer + " · " + outH + "p · " + aaTag,
+                LauncherTheme.ACCENT);
+
+        String shortUpscaler = upscaler.replace("Qualcomm ", "");
+        String msaaPart = "1".equals(msaa) ? "" : (" · " + msaa + "x MSAA");
+        String fgPart = "Off".equalsIgnoreCase(fg) ? "" : " · " + fg;
+        summaryRenderer.setText(LauncherConfig.formatRenderer(rendererRaw) + " · " + LauncherConfig.formatQuality(qualityRaw));
+        summaryDisplay.setText(outW + " \u00D7 " + outH + " (" + scale + "%)" + msaaPart + " · " + shortUpscaler + fgPart + " · " + fps);
+        summaryDriver.setText(LauncherConfig.gpuLabel() + " · " + driver + " · " + turbo);
+
+        int mods = config.enabledModCount();
+        summaryMods.setText(mods == 0 ? "None enabled" : mods + (mods == 1 ? " mod enabled" : " mods enabled"));
+        summaryStorage.setText(size(base.getUsableSpace()) + " available");
+
+        boolean nonAdreno = !new File("/sys/class/kgsl/kgsl-3d0").exists() && !hasArguments(VERTEX_STORES_FALLBACK);
+        nonAdrenoWarning.setVisibility(nonAdreno ? View.VISIBLE : View.GONE);
+
+        String ver = installedVersionName.isEmpty() ? "" : " · v" + installedVersionName;
+        footerStatusText.setText(Build.MODEL + " · " + LauncherConfig.gpuLabel() + ver);
     }
 
     // ---- Discovery and pairing ------------------------------------------
@@ -458,7 +1652,6 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                     try {
                         socket.send(new DatagramPacket(request, request.length, target, DISCOVERY_PORT));
                     } catch (IOException ignored) {
-                        // An interface without broadcast; the others still try.
                     }
                 }
                 try {
@@ -469,26 +1662,37 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                             .trim().split(" ", 4);
                     if (parts.length >= 3 && parts[0].equals(HERE)) {
                         final String address = reply.getAddress().getHostAddress() + ":" + parts[2];
-                        final String name = parts.length > 3 ? parts[3] : "the PC";
+                        final String name = parts.length > 3 ? parts[3] : "PC";
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                discoveryText.setText("Found " + name + " at " + address
-                                        + ". Enter the code the launcher shows.");
+                                LauncherTheme.updateStatusPill(discoveryPill,
+                                        "Found " + name + " at " + address, LauncherTheme.ACCENT);
                                 if (addressField.getText().length() == 0) addressField.setText(address);
-                                codeField.requestFocus();
+                                if (currentTab == TAB_FILES) codeField.requestFocus();
                             }
                         });
                         return;
                     }
                 } catch (SocketTimeoutException ignored) {
-                    // Asked again below.
                 }
             }
-            later(discoveryText, "The PC was not found by itself. Enter the address the launcher shows.");
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    LauncherTheme.updateStatusPill(discoveryPill,
+                            "PC not found automatically — enter address manually", LauncherTheme.MUTED);
+                }
+            });
         } catch (IOException error) {
             Log.w(TAG, "discovery failed", error);
-            later(discoveryText, "Enter the address the launcher shows.");
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    LauncherTheme.updateStatusPill(discoveryPill,
+                            "Enter the PC address shown in the launcher", LauncherTheme.MUTED);
+                }
+            });
         }
     }
 
@@ -503,7 +1707,6 @@ public class SetupActivity extends Activity implements View.OnClickListener {
             }
             result.add(InetAddress.getByName("255.255.255.255"));
         } catch (IOException ignored) {
-            // No interfaces readable: nothing to send to.
         }
         return result;
     }
@@ -514,12 +1717,14 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         final String code = codeField.getText().toString().trim();
         if (address.isEmpty() || code.length() != 6) {
             progressText.setText("Enter the PC's address and the six-digit code.");
+            progressText.setTextColor(LauncherTheme.AMBER);
             return;
         }
         final String host = address.contains(":") ? address : address + ":" + HTTP_PORT;
         busy = true;
         refresh();
         progressText.setText("Connecting to " + host + "…");
+        progressText.setTextColor(LauncherTheme.FOG);
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -543,12 +1748,21 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                     manifest = result;
                     showGroups();
                     showUpdate();
+                    LauncherTheme.updateStatusPill(discoveryPill,
+                            "Connected to " + result.optString("name", host), LauncherTheme.ACCENT);
                     progressText.setText("Connected to " + result.optString("name", host) + ".");
+                    progressText.setTextColor(LauncherTheme.ACCENT);
                 }
             });
         } catch (IOException | JSONException error) {
-            later(progressText, "Could not connect: " + error.getMessage()
-                    + ". Check that the launcher is sharing and both are on the same network.");
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    progressText.setText("Could not connect: " + error.getMessage()
+                            + ". Check that the launcher is sharing and both are on the same network.");
+                    progressText.setTextColor(LauncherTheme.RED);
+                }
+            });
         } finally {
             busy = false;
             refreshLater();
@@ -589,21 +1803,22 @@ public class SetupActivity extends Activity implements View.OnClickListener {
             if (group == null) continue;
             final String id = group.optString("id");
             CheckBox check = new CheckBox(this);
-            check.setTextColor(Color.WHITE);
+            check.setTextColor(LauncherTheme.FOG);
+            check.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            check.setButtonTintList(ColorStateList.valueOf(LauncherTheme.ACCENT));
             String label = group.optString("label") + " (" + size(group.optLong("bytes")) + ")";
             if (id.equals("save")) {
-                label += ": replaces this device's save; the current one is backed up first";
+                label += " — replaces device save after backup";
             } else if (id.equals("settings")) {
-                label += ": replaces this device's settings, backed up first. Graphics options chosen "
-                        + "for the PC may be slow or unavailable here";
+                label += " — replaces device settings after backup";
             }
             check.setText(label);
+            boolean selected = group.optBoolean("selected");
             if (id.equals("game")) {
-                // Needed to play; a complete copy is only refreshed on request.
                 check.setChecked(!ready);
                 check.setEnabled(ready);
             } else {
-                check.setChecked(group.optBoolean("selected"));
+                check.setChecked(selected);
             }
             check.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
                 @Override
@@ -631,8 +1846,8 @@ public class SetupActivity extends Activity implements View.OnClickListener {
     }
 
     private void updateSpace() {
-        spaceText.setText("Selected: " + size(selectedBytes()) + ". Free on this device: "
-                + size(base.getUsableSpace()) + ".");
+        spaceText.setText("Selected: " + size(selectedBytes()) + " · Free on device: "
+                + size(base.getUsableSpace()));
     }
 
     private static String size(long bytes) {
@@ -660,17 +1875,16 @@ public class SetupActivity extends Activity implements View.OnClickListener {
             public void run() {
                 try {
                     copyFromPc(code, chosen);
-                    finish("Done. Press Play.", true);
+                    finish("Done. Return to Play to launch.", true);
                 } catch (IOException | JSONException error) {
                     Log.e(TAG, "copy failed", error);
-                    finish("The copy stopped: " + error.getMessage()
-                            + ". Press Copy again to continue where it stopped.", false);
+                    finish("Copy stopped: " + error.getMessage()
+                            + ". Press Copy again to resume where it stopped.", false);
                 }
             }
         }, "PcCopy").start();
     }
 
-    // The end of a copy, on a worker thread.
     private void finish(final String message, final boolean success) {
         busy = false;
         runOnUiThread(new Runnable() {
@@ -679,6 +1893,7 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 if (success) progress.setProgress(progress.getMax());
                 progressText.setText(message);
+                progressText.setTextColor(success ? LauncherTheme.ACCENT : LauncherTheme.RED);
                 refresh();
             }
         });
@@ -708,20 +1923,13 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                     + size(base.getUsableSpace()) + " free");
         }
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-        // The device's save moves aside whole, so no file of it mixes with
-        // the PC's; its files are then all fetched.
         if (chosen.contains("save")) backUpSave(stamp);
         if (chosen.contains("settings")) backUpSettings(stamp);
         File incomplete = new File(base, INCOMPLETE);
         if (game) {
             incomplete.getParentFile().mkdirs();
             new FileOutputStream(incomplete).close();
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    refresh();  // the storage is now fixed
-                }
-            });
+            refreshLater();
         }
         long[] done = {0};
         long started = System.currentTimeMillis();
@@ -740,12 +1948,44 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         if (chosen.contains("save")) new File(base, SAVE_INCOMPLETE).delete();
     }
 
+    // ---- Mods helper (shared with LavenderShiftActivity) ----------------
+
+    private static final Pattern ENABLED_MODS =
+            Pattern.compile("^enabled_mods[ \\t]*=[ \\t]*\"([^\"]*)\"[ \\t]*$", Pattern.MULTILINE);
+
+    private static void writeAtomically(File file, String text) throws IOException {
+        file.getParentFile().mkdirs();
+        File temp = new File(file.getPath() + ".tmp");
+        try (OutputStream out = new FileOutputStream(temp)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+        if (file.exists() && !file.delete()) throw new IOException("cannot replace " + file);
+        if (!temp.renameTo(file)) throw new IOException("cannot write " + file);
+    }
+
+    static void applyEnabledMods(File configFile, String mods) throws IOException {
+        String text;
+        try (InputStream in = new FileInputStream(configFile)) {
+            text = readAll(in);
+        }
+        String line = "enabled_mods = \"" + mods + "\"";
+        Matcher match = ENABLED_MODS.matcher(text);
+        if (match.find()) {
+            text = text.substring(0, match.start()) + line + text.substring(match.end());
+        } else if (!mods.isEmpty()) {
+            text = text.replaceAll("\n+$", "") + (text.isEmpty() ? "" : "\n") + line + "\n";
+        } else {
+            return;
+        }
+        writeAtomically(configFile, text);
+    }
+
     // ---- App update -----------------------------------------------------
 
-    // The package the PC offers, when it is a newer build of this app.
     private void showUpdate() {
-        updateText.setVisibility(View.GONE);
+        updateCard.setVisibility(View.GONE);
         updateButton.setVisibility(View.GONE);
+        playUpdateBanner.setVisibility(View.GONE);
         JSONObject apk = manifest.optJSONObject("apk");
         if (apk == null) return;
         long offeredCode = apk.optLong("version_code");
@@ -761,42 +2001,44 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         }
         String installedBuilt = "";
         try (InputStream in = getAssets().open("lavender_shift_build.json")) {
-            installedBuilt = new JSONObject(readAll(in)).optString("built_utc");
+            JSONObject own = new JSONObject(readAll(in));
+            installedBuilt = own.optString("built_utc", own.optString("created_utc", ""));
         } catch (IOException | JSONException error) {
             Log.w(TAG, "no build manifest in the package", error);
         }
-        // A lower version code cannot install over this one. Packages of one
-        // version compare by when they were packaged (ISO 8601 in UTC from
-        // lavender_android.py), so a rebuild with only app changes counts too.
-        String offeredBuilt = apk.optString("built_utc");
+        String offeredBuilt = apk.optString("built_utc", apk.optString("created_utc", ""));
         boolean newer = offeredCode > installedCode
                 || (offeredCode == installedCode && !offeredBuilt.isEmpty()
                     && offeredBuilt.compareTo(installedBuilt) > 0);
         if (!newer) return;
-        String when = offeredBuilt.length() >= 19 ? offeredBuilt.substring(0, 19).replace('T', ' ') : offeredBuilt;
-        updateText.setText("The PC has a newer build of Lavender Shift (" + apk.optString("version") + ", built "
-                + when + " UTC; this device has " + installedVersion + "). Your save and settings stay as "
-                + "they are.");
-        updateText.setVisibility(View.VISIBLE);
+        String when = offeredBuilt.length() >= 19
+                ? offeredBuilt.substring(0, 19).replace('T', ' ') : offeredBuilt;
+        updateText.setText("Newer build on PC (" + apk.optString("version") + ", built "
+                + when + " UTC; installed " + installedVersion + "). Your save and settings stay intact.");
+        updateCard.setVisibility(View.VISIBLE);
         updateButton.setVisibility(View.VISIBLE);
+        playUpdateBannerText.setText("Newer APK available from PC (" + apk.optString("version") + ").");
+        playUpdateBanner.setVisibility(View.VISIBLE);
     }
 
     private void installUpdate() {
         if (manifest == null || server == null) return;
         if (!getPackageManager().canRequestPackageInstalls()) {
-            // Android asks once whether this app may install apps.
             try {
                 startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getPackageName())));
             } catch (Exception error) {
                 Log.w(TAG, "no install permission screen", error);
             }
-            progressText.setText("Allow Lavender Shift to install apps, come back, and press Install update again.");
+            selectTab(TAB_FILES, false);
+            progressText.setText("Allow Lavender Shift to install apps, come back, and press Install Update again.");
+            progressText.setTextColor(LauncherTheme.AMBER);
             return;
         }
         final JSONObject apk = manifest.optJSONObject("apk");
         if (apk == null) return;
         final String code = codeField.getText().toString().trim();
+        selectTab(TAB_FILES, false);
         busy = true;
         refresh();
         progress.setVisibility(View.VISIBLE);
@@ -805,8 +2047,8 @@ public class SetupActivity extends Activity implements View.OnClickListener {
             @Override
             public void run() {
                 try {
-                    // Named by the package, so a copy of another one never resumes.
-                    String build = (apk.optString("built_utc") + apk.optString("build"))
+                    String stamp = apk.optString("built_utc", apk.optString("created_utc", ""));
+                    String build = (stamp + apk.optString("build"))
                             .replaceAll("[^0-9A-Fa-f]", "");
                     File file = new File(getCacheDir(), "lavender-shift-update-"
                             + build.substring(0, Math.min(32, build.length())) + ".apk");
@@ -823,19 +2065,15 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                                 System.currentTimeMillis());
                     }
                     commitUpdate(file);
-                    finish("The installer asks to confirm the update. The app closes while it updates; "
-                            + "open it again afterwards.", true);
+                    finish("Confirm the system installer prompt to finish updating.", true);
                 } catch (IOException error) {
                     Log.e(TAG, "update failed", error);
-                    finish("The update stopped: " + error.getMessage() + ". Press Install update to try again.",
-                            false);
+                    finish("Update stopped: " + error.getMessage() + ". Try Install Update again.", false);
                 }
             }
         }, "AppUpdate").start();
     }
 
-    // The package into a system installer session; the system asks the
-    // player to confirm, through INSTALL_STATUS.
     private void commitUpdate(File file) throws IOException {
         PackageInstaller installer = getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
@@ -850,7 +2088,6 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                 session.fsync(out);
             }
             Intent status = new Intent(INSTALL_STATUS).setPackage(getPackageName());
-            // Mutable: the installer adds the result to it.
             PendingIntent callback = PendingIntent.getBroadcast(this, id, status,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
             session.commit(callback.getIntentSender());
@@ -869,22 +2106,23 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                 try {
                     startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 } catch (Exception error) {
-                    progressText.setText("The system installer did not open: " + error.getMessage());
+                    progressText.setText("System installer did not open: " + error.getMessage());
                 }
             }
             return;
         }
         if (result == PackageInstaller.STATUS_SUCCESS) {
             progressText.setText("Updated. Open Lavender Shift again.");
+            progressText.setTextColor(LauncherTheme.ACCENT);
             return;
         }
         String message = status.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
         progressText.setText(result == PackageInstaller.STATUS_FAILURE_ABORTED
-                ? "The update was cancelled."
-                : "The update was not installed" + (message != null ? ": " + message : "") + ".");
+                ? "Update cancelled."
+                : "Update was not installed" + (message != null ? ": " + message : "") + ".");
+        progressText.setTextColor(LauncherTheme.AMBER);
     }
 
-    // A path from the manifest, inside the app's folder: the game or the user folder.
     private File destination(String path) throws IOException {
         if (!(path.startsWith("game/disc/") || path.startsWith("game/update/") || path.startsWith("user/"))
                 || path.contains("\\")) {
@@ -902,8 +2140,6 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         return target;
     }
 
-    // One file into <name>.part, resumed from its length, then renamed. A
-    // dropped connection is retried a few times.
     private void fetch(String code, String resource, File target, long size, final long[] done, final long total,
                        final int number, final int count, final long started) throws IOException {
         File part = new File(target.getPath() + ".part");
@@ -971,17 +2207,13 @@ public class SetupActivity extends Activity implements View.OnClickListener {
             public void run() {
                 progress.setProgress(value);
                 progressText.setText(line);
+                progressText.setTextColor(LauncherTheme.FOG);
             }
         });
     }
 
     // ---- Backups --------------------------------------------------------
 
-    // The device's save (each profile folder in user but the shared content,
-    // and the achievements), moved into user/backups before the PC's
-    // replaces it.
-    // A save copy that stopped resumes without a second backup: what is in
-    // place then is the PC's, partly copied.
     private void backUpSave(String stamp) throws IOException {
         File marker = new File(base, SAVE_INCOMPLETE);
         if (marker.exists()) return;
@@ -1004,11 +2236,9 @@ public class SetupActivity extends Activity implements View.OnClickListener {
             moved++;
         }
         new FileOutputStream(marker).close();
-        if (moved > 0) later(progressText, "This device's save was moved to " + backup);
+        if (moved > 0) later(progressText, "Device save backed up to " + backup);
     }
 
-    // The device's settings file, copied into user/backups before the PC's
-    // replaces it.
     private void backUpSettings(String stamp) throws IOException {
         File settings = new File(base, SETTINGS_FILE);
         if (!settings.isFile()) return;
@@ -1017,9 +2247,8 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         try (InputStream in = new FileInputStream(settings); OutputStream out = new FileOutputStream(backup)) {
             copy(in, out, null);
         }
-        // Removed so that a copy that stops is never mistaken for the PC's.
         if (!settings.delete()) throw new IOException("cannot replace " + settings);
-        later(progressText, "This device's settings were backed up to " + backup.getParent());
+        later(progressText, "Device settings backed up to " + backup.getParent());
     }
 
     // ---- Launch arguments -----------------------------------------------
@@ -1039,7 +2268,6 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         }
     }
 
-    // Adds or removes flags in the arguments file, keeping its other lines.
     private void setArguments(String[] flags, boolean on) throws IOException {
         File file = new File(base, LavenderShiftActivity.ARGUMENTS_FILE);
         file.getParentFile().mkdirs();
@@ -1061,7 +2289,6 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         }
     }
 
-    // The PC refused the request (a wrong code, or sharing locked): not retried.
     private static final class RefusedException extends IOException {
         RefusedException(String message) {
             super(message);
@@ -1082,7 +2309,20 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         }
     }
 
-    // ---- Copy from a folder -----------------------------------------
+    // ---- Standalone import (ISO / TU2 ZIP / STFS / Folder) -----------
+
+    private void chooseFiles() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(intent, REQUEST_FILES);
+        } catch (Exception error) {
+            progressText.setText("This device has no file picker.");
+            progressText.setTextColor(LauncherTheme.AMBER);
+        }
+    }
 
     private void chooseFolder() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -1090,33 +2330,214 @@ public class SetupActivity extends Activity implements View.OnClickListener {
             startActivityForResult(intent, REQUEST_FOLDER);
         } catch (Exception error) {
             progressText.setText("This device has no folder picker.");
+            progressText.setTextColor(LauncherTheme.AMBER);
         }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_FOLDER || resultCode != RESULT_OK || data == null || data.getData() == null) {
+        if (resultCode != RESULT_OK || data == null) return;
+
+        if (requestCode == REQUEST_FILES) {
+            final List<Uri> uris = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (uris.isEmpty()) return;
+            beginStandaloneImport("FileImport", new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        importSelectedFiles(uris);
+                        String doneMsg = gameReady()
+                                ? "Import complete. Return to Play to launch."
+                                : (baseReady()
+                                        ? "Base disc imported. Now import Title Update v2 (.zip or tu00000001_00000000)."
+                                        : "Title Update v2 imported. Now import your Forza Horizon 2 (USA) .iso or disc folder.");
+                        finish(doneMsg, true);
+                    } catch (IOException error) {
+                        Log.e(TAG, "file import failed", error);
+                        finish("Import stopped: " + error.getMessage(), false);
+                    }
+                }
+            });
             return;
         }
-        final Uri tree = data.getData();
+
+        if (requestCode == REQUEST_FOLDER && data.getData() != null) {
+            final Uri tree = data.getData();
+            beginStandaloneImport("FolderImport", new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        importFolder(tree);
+                        String doneMsg = gameReady()
+                                ? "Import complete. Return to Play to launch."
+                                : (baseReady()
+                                        ? "Base disc imported. Now import Title Update v2 (.zip or tu00000001_00000000)."
+                                        : "Title Update v2 imported. Now import your Forza Horizon 2 (USA) .iso or disc folder.");
+                        finish(doneMsg, true);
+                    } catch (IOException error) {
+                        Log.e(TAG, "folder import failed", error);
+                        finish("Import stopped: " + error.getMessage() + ". Choose again to continue.",
+                                false);
+                    }
+                }
+            });
+        }
+    }
+
+    private void beginStandaloneImport(String threadName, Runnable task) {
         busy = true;
+        lastReport = 0;
         refresh();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         progress.setVisibility(View.VISIBLE);
-        new Thread(new Runnable() {
+        progress.setProgress(0);
+        new Thread(task, threadName).start();
+    }
+
+    private GameArchiveImporter.ProgressListener archiveProgressListener() {
+        final long started = System.currentTimeMillis();
+        return new GameArchiveImporter.ProgressListener() {
             @Override
-            public void run() {
-                try {
-                    importFolder(tree);
-                    finish("Done. Press Play.", true);
-                } catch (IOException error) {
-                    Log.e(TAG, "folder import failed", error);
-                    finish("The copy stopped: " + error.getMessage() + ". Choose the folder again to continue.",
-                            false);
-                }
+            public void onStatus(final String message) {
+                lastReport = 0;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        progressText.setText(message);
+                        progressText.setTextColor(LauncherTheme.FOG);
+                    }
+                });
             }
-        }, "FolderImport").start();
+
+            @Override
+            public void onProgress(long doneBytes, long totalBytes, int fileNumber, int fileCount) {
+                report(doneBytes, totalBytes, fileNumber, fileCount, started);
+            }
+        };
+    }
+
+    private void importSelectedFiles(List<Uri> uris) throws IOException {
+        for (Uri uri : uris) {
+            String name = queryDisplayName(uri);
+            String lower = name.toLowerCase(Locale.ROOT);
+            byte[] magic = readMagic4(uri);
+
+            if (GameArchiveImporter.isZipMagic(magic) || lower.endsWith(".zip")) {
+                importTitleUpdateZipUri(uri);
+                continue;
+            }
+            if (GameArchiveImporter.isStfsMagic(magic)
+                    || lower.equals(GameArchiveImporter.TU2_PACKAGE_NAME)) {
+                importTitleUpdateStfsUri(uri);
+                continue;
+            }
+            if (lower.endsWith(".iso") || isIsoUri(uri)) {
+                importIsoUri(uri);
+                continue;
+            }
+            throw new IOException("Unsupported file \"" + name
+                    + "\". Choose an Xbox 360 .iso, a Title Update v2 .zip, or "
+                    + GameArchiveImporter.TU2_PACKAGE_NAME + ".");
+        }
+    }
+
+    private void importIsoUri(Uri uri) throws IOException {
+        try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
+            if (pfd == null) {
+                throw new IOException("cannot open ISO file (store it on local or SD storage)");
+            }
+            try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor());
+                 FileChannel channel = fis.getChannel()) {
+                GameArchiveImporter.extractIso(
+                        channel,
+                        new File(base, "game/disc"),
+                        new File(base, INCOMPLETE),
+                        archiveProgressListener());
+            }
+        }
+    }
+
+    private void importTitleUpdateZipUri(Uri uri) throws IOException {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("cannot open Title Update v2 ZIP");
+            GameArchiveImporter.importTitleUpdateZip(
+                    in,
+                    new File(base, "game/update"),
+                    new File(base, "user/cache/import"),
+                    new File(base, UPDATE_INCOMPLETE),
+                    archiveProgressListener());
+        }
+    }
+
+    private void importTitleUpdateStfsUri(Uri uri) throws IOException {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("cannot open Title Update v2 package");
+            GameArchiveImporter.importTitleUpdateStfsStream(
+                    in,
+                    new File(base, "game/update"),
+                    new File(base, "user/cache/import"),
+                    new File(base, UPDATE_INCOMPLETE),
+                    archiveProgressListener());
+        }
+    }
+
+    private boolean isIsoUri(Uri uri) {
+        try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
+            if (pfd == null) return false;
+            try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor());
+                 FileChannel channel = fis.getChannel()) {
+                return GameArchiveImporter.isXdvdfsIso(channel);
+            }
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
+    private boolean isTitleUpdateZipUri(Uri uri) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            return in != null && GameArchiveImporter.zipLooksLikeTitleUpdate(in);
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
+    private byte[] readMagic4(Uri uri) {
+        byte[] buf = new byte[4];
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return null;
+            int offset = 0;
+            while (offset < 4) {
+                int r = in.read(buf, offset, 4 - offset);
+                if (r <= 0) return null;
+                offset += r;
+            }
+            return buf;
+        } catch (IOException error) {
+            return null;
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.isEmpty()) return name;
+            }
+        } catch (Exception ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        return last != null ? last : "selected file";
     }
 
     private static final class Entry {
@@ -1131,49 +2552,130 @@ public class SetupActivity extends Activity implements View.OnClickListener {
         }
     }
 
-    // The PC's .local\game folder (disc and update in it), or its disc
-    // folder alone (default.xex in it).
+    private static String findPrefixForFile(List<Entry> files, String fileName) {
+        for (Entry entry : files) {
+            if (entry.path.equalsIgnoreCase(fileName)) return "";
+        }
+        for (Entry entry : files) {
+            int slash = entry.path.lastIndexOf('/');
+            if (slash >= 0 && entry.path.substring(slash + 1).equalsIgnoreCase(fileName)) {
+                return entry.path.substring(0, slash + 1);
+            }
+        }
+        return null;
+    }
+
+    private static String entryBaseName(String path) {
+        int slash = path.lastIndexOf('/');
+        return slash >= 0 ? path.substring(slash + 1) : path;
+    }
+
     private void importFolder(Uri tree) throws IOException {
+        later(progressText, "Scanning folder for disc and Title Update v2…");
         String root = DocumentsContract.getTreeDocumentId(tree);
-        List<Entry> found = new ArrayList<>();
-        list(tree, root, "", found);
-        boolean whole = false;
-        boolean discOnly = false;
-        for (Entry entry : found) {
-            whole |= entry.path.equals("disc/default.xex");
-            discOnly |= entry.path.equals("default.xex");
-        }
-        if (!whole && !discOnly) {
-            throw new IOException("that folder holds neither disc\\default.xex nor default.xex; choose the "
-                    + "PC's .local\\game folder or its disc folder");
-        }
         List<Entry> files = new ArrayList<>();
+        list(tree, root, "", files);
+
+        String basePrefix = findPrefixForFile(files, "default.xex");
+        String tu2Prefix = findPrefixForFile(files, "default.xexp");
+
+        Entry isoEntry = null;
+        if (basePrefix == null) {
+            for (Entry entry : files) {
+                if (entry.path.toLowerCase(Locale.ROOT).endsWith(".iso") && isIsoUri(entry.uri)) {
+                    isoEntry = entry;
+                    break;
+                }
+            }
+        }
+
+        Entry tu2StfsEntry = null;
+        Entry tu2ZipEntry = null;
+        if (tu2Prefix == null) {
+            for (Entry entry : files) {
+                String name = entryBaseName(entry.path);
+                if (name.equalsIgnoreCase(GameArchiveImporter.TU2_PACKAGE_NAME)
+                        || GameArchiveImporter.isStfsMagic(readMagic4(entry.uri))) {
+                    tu2StfsEntry = entry;
+                    break;
+                }
+            }
+            if (tu2StfsEntry == null) {
+                for (Entry entry : files) {
+                    if (entry.path.toLowerCase(Locale.ROOT).endsWith(".zip")
+                            && isTitleUpdateZipUri(entry.uri)) {
+                        tu2ZipEntry = entry;
+                        break;
+                    }
+                }
+            }
+        }
+
+        boolean foundAnyBase = (basePrefix != null) || (isoEntry != null);
+        boolean foundAnyTu2 = (tu2Prefix != null) || (tu2StfsEntry != null) || (tu2ZipEntry != null);
+        if (!foundAnyBase && !foundAnyTu2) {
+            throw new IOException(
+                    "that folder holds no Forza Horizon 2 .iso, extracted disc (default.xex), "
+                            + "or Title Update v2 (.zip / " + GameArchiveImporter.TU2_PACKAGE_NAME
+                            + " / default.xexp)");
+        }
+
+        if (basePrefix != null || tu2Prefix != null) {
+            importExtractedEntries(files, basePrefix, tu2Prefix);
+        }
+        if (isoEntry != null) {
+            importIsoUri(isoEntry.uri);
+        }
+        if (tu2StfsEntry != null) {
+            importTitleUpdateStfsUri(tu2StfsEntry.uri);
+        } else if (tu2ZipEntry != null) {
+            importTitleUpdateZipUri(tu2ZipEntry.uri);
+        }
+    }
+
+    private void importExtractedEntries(List<Entry> files, String basePrefix, String tu2Prefix)
+            throws IOException {
+        List<Entry> planned = new ArrayList<>();
         List<String> targets = new ArrayList<>();
         long total = 0;
-        for (Entry entry : found) {
-            String target;
-            if (discOnly) {
-                target = "game/disc/" + entry.path;
-            } else if (entry.path.startsWith("disc/") || entry.path.startsWith("update/")) {
-                target = "game/" + entry.path;
-            } else {
-                continue;  // the PC's catalogs and generated code
+        for (Entry entry : files) {
+            if (basePrefix != null && entry.path.startsWith(basePrefix)) {
+                String rel = entry.path.substring(basePrefix.length());
+                if (!rel.isEmpty() && (tu2Prefix == null || !entry.path.startsWith(tu2Prefix)
+                        || tu2Prefix.length() < basePrefix.length())) {
+                    planned.add(entry);
+                    targets.add("game/disc/" + rel);
+                    total += entry.size;
+                    continue;
+                }
             }
-            files.add(entry);
-            targets.add(target);
-            total += entry.size;
+            if (tu2Prefix != null && entry.path.startsWith(tu2Prefix)) {
+                String rel = entry.path.substring(tu2Prefix.length());
+                if (!rel.isEmpty()) {
+                    planned.add(entry);
+                    targets.add("game/update/" + rel);
+                    total += entry.size;
+                }
+            }
         }
         if (total > base.getUsableSpace() - (256L << 20)) {
             throw new IOException("not enough free space: " + size(total) + " needed");
         }
         File incomplete = new File(base, INCOMPLETE);
-        incomplete.getParentFile().mkdirs();
-        new FileOutputStream(incomplete).close();
+        File updateIncomplete = new File(base, UPDATE_INCOMPLETE);
+        if (basePrefix != null) {
+            incomplete.getParentFile().mkdirs();
+            new FileOutputStream(incomplete).close();
+        }
+        if (tu2Prefix != null) {
+            updateIncomplete.getParentFile().mkdirs();
+            new FileOutputStream(updateIncomplete).close();
+        }
         long done = 0;
         final long started = System.currentTimeMillis();
-        final int count = files.size();
-        for (int i = 0; i < files.size(); i++) {
-            Entry entry = files.get(i);
+        final int count = planned.size();
+        for (int i = 0; i < planned.size(); i++) {
+            Entry entry = planned.get(i);
             File target = destination(targets.get(i));
             if (target.length() != entry.size) {
                 File part = new File(target.getPath() + ".part");
@@ -1197,7 +2699,8 @@ public class SetupActivity extends Activity implements View.OnClickListener {
             }
             done += entry.size;
         }
-        incomplete.delete();
+        if (basePrefix != null) incomplete.delete();
+        if (tu2Prefix != null) updateIncomplete.delete();
     }
 
     private void list(Uri tree, String document, String prefix, List<Entry> out) throws IOException {
@@ -1216,6 +2719,7 @@ public class SetupActivity extends Activity implements View.OnClickListener {
                     continue;
                 }
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(2))) {
+                    if (name.equalsIgnoreCase("$SystemUpdate")) continue;
                     list(tree, id, prefix + name + "/", out);
                 } else {
                     out.add(new Entry(DocumentsContract.buildDocumentUriUsingTree(tree, id), prefix + name,

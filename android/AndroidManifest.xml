@@ -27,6 +27,9 @@
     <uses-feature
         android:name="android.hardware.usb.host"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.type.pc"
+        android:required="false" />
 
     <!-- Rumble on the device itself (SDL's haptics). -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -71,12 +74,13 @@
         <meta-data android:name="android.game_mode_config"
             android:resource="@xml/game_mode_config" />
 
-        <!-- The app icon: starts the game, or gets its files from the PC
-             first (SetupActivity). -->
+        <!-- The app icon: unified Android console launcher and game entry point. -->
         <activity
             android:name="studio.deimos.lavendershift.SetupActivity"
             android:label="Lavender Shift"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:screenOrientation="sensorLandscape"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="true">
             <intent-filter>
@@ -92,15 +96,18 @@
         </activity>
 
         <!-- The game, started by SetupActivity once the game files are in
-             place, or directly by tooling (adb shell am start -n). -->
+             place, or directly by tooling (adb shell am start -n). Runs in
+             its own :game process so returning to the launcher restarts with
+             a clean Vulkan and ReXGlue runtime. -->
         <activity
             android:name="studio.deimos.lavendershift.LavenderShiftActivity"
             android:label="Lavender Shift"
+            android:process=":game"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
             android:screenOrientation="sensorLandscape"
             android:resizeableActivity="false"
             android:alwaysRetainTaskState="true"
-            android:launchMode="singleInstance"
+            android:launchMode="singleTask"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true"
             android:exported="true">

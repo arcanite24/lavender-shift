@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Long-press the app icon: the setup screen with the game installed, to
-     copy DLC, the free-roam pipelines, a save or settings from the PC. -->
+<!-- Long-press the app icon: opens the unified console launcher directly,
+     to configure graphics or import/sync game files, DLC, pipelines or saves. -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
         android:shortcutId="setup"
