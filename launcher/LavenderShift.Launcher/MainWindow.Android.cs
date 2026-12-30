@@ -23,6 +23,7 @@ public partial class MainWindow
     private async void OpenAndroid_Click(object sender, RoutedEventArgs e)
     {
         if (layout is null || mode is not (Mode.Ready or Mode.Playing)) return;
+        modsOpen = false;
         androidOpen = true;
         HideFailure();
         SetMode(mode);

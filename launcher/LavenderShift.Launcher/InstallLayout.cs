@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
+using LavenderShift.Launcher.Setup;
 
 namespace LavenderShift.Launcher;
 
@@ -26,13 +27,18 @@ public sealed class InstallLayout
     public required string SourceRoot { get; init; }
     public required string UserRoot { get; init; }
     public string? Payload { get; init; }
-    public bool IsCheckout => Payload is null;
+    public bool IsBinaryRelease { get; init; }
+    public bool IsCheckout => Payload is null && !IsBinaryRelease;
 
     public string SettingsPath => Path.Combine(InstallRoot, "launcher.json");
-    public string LogsRoot => Path.Combine(SourceRoot, ".local", "logs");
+    public string LogsRoot => IsBinaryRelease
+        ? Path.Combine(UserRoot, "logs")
+        : Path.Combine(SourceRoot, ".local", "logs");
     public string SetupErrorPath => Path.Combine(LogsRoot, "setup-error.json");
     public string SetupStatePath => Path.Combine(SourceRoot, ".local", "setup-state.json");
-    public string GameExecutable => Path.Combine(SourceRoot, "out", "build", "win-amd64-release", "lavender_shift.exe");
+    public string GameExecutable => IsBinaryRelease
+        ? (GameInstaller.FindGameExecutable(InstallRoot) ?? Path.Combine(InstallRoot, "lavender_shift.exe"))
+        : Path.Combine(SourceRoot, "out", "build", "win-amd64-release", "lavender_shift.exe");
     public string Tool(string name) => Path.Combine(SourceRoot, "tools", name);
 
     public static string Version =>
@@ -42,6 +48,7 @@ public sealed class InstallLayout
     public static InstallLayout Locate()
     {
         var exeDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
+        var portable = PortableMode.IsRequested(exeDir, Environment.GetCommandLineArgs().Skip(1));
         var payload = Path.Combine(exeDir, PayloadName);
         if (File.Exists(payload))
         {
@@ -49,8 +56,20 @@ public sealed class InstallLayout
             {
                 InstallRoot = exeDir,
                 SourceRoot = Path.Combine(exeDir, "source"),
-                UserRoot = Path.Combine(exeDir, "user"),
+                UserRoot = portable ? PortableMode.DataRoot(exeDir) : Path.Combine(exeDir, "user"),
                 Payload = payload,
+            };
+        }
+        if (File.Exists(Path.Combine(exeDir, "lavender_shift.exe")) ||
+            File.Exists(Path.Combine(exeDir, "bin", "lavender_shift.exe")))
+        {
+            var dataRoot = GameInstaller.ResolveDataRoot(exeDir, portable);
+            return new InstallLayout
+            {
+                InstallRoot = exeDir,
+                SourceRoot = exeDir,
+                UserRoot = dataRoot,
+                IsBinaryRelease = true,
             };
         }
         for (var dir = new DirectoryInfo(exeDir); dir is not null; dir = dir.Parent)
@@ -134,6 +153,8 @@ public sealed class InstallLayout
     /// <summary>Setup finished for this source and the build is in place.</summary>
     public bool IsReady()
     {
+        if (IsBinaryRelease)
+            return File.Exists(GameExecutable) && GameInstaller.GetStatus(UserRoot).Ready;
         if (!File.Exists(SetupStatePath) || !File.Exists(GameExecutable) || !SourceIsCurrent()) return false;
         try
         {

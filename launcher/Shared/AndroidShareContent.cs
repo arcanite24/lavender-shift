@@ -33,9 +33,23 @@ public static class AndroidShareContent
         var groups = new List<ShareGroup>();
         var game = Path.Combine(sourceRoot, ".local", "game");
         var disc = Path.Combine(game, "disc");
+        var update = Path.Combine(game, "update");
         if (!File.Exists(Path.Combine(disc, "default.xex")))
-            throw new IOException($"The extracted game is not at {disc}. Set up and play on this PC first.");
-        var gameFiles = Tree(disc, "game/disc").Concat(Tree(Path.Combine(game, "update"), "game/update")).ToList();
+        {
+            // Binary-release layout keeps extracted game files under userRoot/game/.
+            var altGame = Path.Combine(userRoot, "game");
+            var altDisc = Path.Combine(altGame, "disc");
+            if (File.Exists(Path.Combine(altDisc, "default.xex")))
+            {
+                disc = altDisc;
+                update = Path.Combine(altGame, "update");
+            }
+            else
+            {
+                throw new IOException($"The extracted game is not at {disc}. Set up and play on this PC first.");
+            }
+        }
+        var gameFiles = Tree(disc, "game/disc").Concat(Tree(update, "game/update")).ToList();
         groups.Add(new ShareGroup("game", "game files", true, gameFiles));
 
         var dlc = Tree(Path.Combine(userRoot, SharedProfile, TitleId), $"user/{SharedProfile}/{TitleId}");

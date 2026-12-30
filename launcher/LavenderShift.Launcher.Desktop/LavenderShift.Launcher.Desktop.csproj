@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Cross-platform Avalonia launcher for Linux (including Steam Deck) and macOS.
+       Windows uses the WPF launcher in ../LavenderShift.Launcher. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>LavenderShiftLauncher</AssemblyName>
+    <RootNamespace>LavenderShift.Launcher.Desktop</RootNamespace>
+    <Version>0.2.0</Version>
+    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <FileVersion>0.2.0.0</FileVersion>
+    <Product>Lavender Shift Launcher</Product>
+    <Description>Imports your Forza Horizon 2 (USA) disc image and Title Update v2 and launches Lavender Shift with Native ForzaTech.</Description>
+    <Authors>Lavender Shift contributors</Authors>
+    <Copyright>Copyright © 2026 Lavender Shift contributors</Copyright>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <EnableCompressionInSingleFile Condition="!$(RuntimeIdentifier.StartsWith('osx'))">true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Shared across Windows WPF and Linux/macOS Avalonia launchers. -->
+    <Compile Include="..\Shared\LauncherUpdate.cs" Link="Shared\LauncherUpdate.cs" />
+    <Compile Include="..\Shared\LaunchArgs.cs" Link="Shared\LaunchArgs.cs" />
+    <Compile Include="..\Shared\GameInstaller.cs" Link="Shared\GameInstaller.cs" />
+    <Compile Include="..\Shared\AndroidShare.cs" Link="Shared\AndroidShare.cs" />
+    <Compile Include="..\Shared\AndroidShareContent.cs" Link="Shared\AndroidShareContent.cs" />
+    <Compile Include="..\Shared\QrCode.cs" Link="Shared\QrCode.cs" />
+    <Compile Include="..\Shared\ModCatalog.cs" Link="Shared\ModCatalog.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.22" />
+  </ItemGroup>
+</Project>

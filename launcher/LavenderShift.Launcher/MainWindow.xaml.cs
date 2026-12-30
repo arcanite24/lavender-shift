@@ -5,6 +5,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
+using LavenderShift.Launcher.Setup;
 using Microsoft.Win32;
 
 namespace LavenderShift.Launcher;
@@ -30,6 +31,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer gameWatch = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly StringBuilder log = new();
     private ScriptRunner? runner;
+    private CancellationTokenSource? binaryInstallCancel;
+    private HardwareInfo? hardwareInfo;
     private Mode mode;
     private bool editingFiles;
     private bool cancelled;
@@ -93,6 +96,23 @@ public partial class MainWindow : Window
                 SetSubhead("This release changed the game's source. Set up again to rebuild; your game files and saves are kept.");
             }
         }
+        Loaded += async (_, _) =>
+        {
+            ReportUpdateAndCleanUp();
+            _ = CheckForUpdateAsync();
+            _ = Task.Run(() => HardwareCheck.Probe(0)).ContinueWith(t =>
+            {
+                if (t.Status == TaskStatus.RanToCompletion)
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        hardwareInfo = t.Result;
+                        AppendLog($"Hardware: {HardwareCheck.Describe(t.Result)}");
+                        var rec = HardwareCheck.Recommend(t.Result);
+                        if (rec.Warning is not null) AppendLog($"Hardware note: {rec.Warning}");
+                    });
+            });
+            await RunWheelSelfTestIfAskedAsync();
+        };
     }
 
     private void SetMode(Mode next)
@@ -100,13 +120,16 @@ public partial class MainWindow : Window
         mode = next;
         var running = next == Mode.Running;
         var ready = next is Mode.Ready or Mode.Playing;
-        // The Android panel stays open over Ready and over its own builds.
-        if (next is Mode.NeedsSetup || editingFiles) androidOpen = false;
+        // The Android and Mods panels stay open over Ready.
+        if (next is Mode.NeedsSetup || editingFiles) { androidOpen = false; modsOpen = false; }
         SetupPanel.Visibility = !running && (next == Mode.NeedsSetup || editingFiles) ? Visibility.Visible : Visibility.Collapsed;
         LogPanel.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        RouteList.Visibility = (ready && !editingFiles) || androidOpen ? Visibility.Collapsed : Visibility.Visible;
+        RouteList.Visibility = (ready && !editingFiles) || androidOpen || modsOpen ? Visibility.Collapsed : Visibility.Visible;
         AndroidPanel.Visibility = androidOpen && !running ? Visibility.Visible : Visibility.Collapsed;
-        OpenAndroidButton.Visibility = next is Mode.Ready or Mode.Playing && !editingFiles ? Visibility.Visible : Visibility.Collapsed;
+        ModsPanel.Visibility = modsOpen && !running ? Visibility.Visible : Visibility.Collapsed;
+        OpenAndroidButton.Visibility = next is Mode.Ready or Mode.Playing && !editingFiles && !layout!.IsBinaryRelease ? Visibility.Visible : Visibility.Collapsed;
+        ModsButton.Visibility = next == Mode.Ready && !editingFiles && File.Exists(layout!.Tool("lavender.py")) ? Visibility.Visible : Visibility.Collapsed;
+        WheelButton.Visibility = next == Mode.Ready && !editingFiles ? Visibility.Visible : Visibility.Collapsed;
         RepairButton.Visibility = next == Mode.Ready && !editingFiles ? Visibility.Visible : Visibility.Collapsed;
         ChangeFilesButton.Visibility = next == Mode.Ready && !editingFiles ? Visibility.Visible : Visibility.Collapsed;
         PrimaryIcon.Visibility = next == Mode.Ready && !editingFiles ? Visibility.Visible : Visibility.Collapsed;
@@ -264,6 +287,8 @@ public partial class MainWindow : Window
             case Mode.Running:
                 cancelled = true;
                 runner?.Cancel();
+                binaryInstallCancel?.Cancel();
+                _updateCancel?.Cancel();
                 break;
             case Mode.Ready when !editingFiles:
                 await PlayAsync();
@@ -317,6 +342,21 @@ public partial class MainWindow : Window
         AppendLog($"Setup started {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         try
         {
+            if (layout.IsBinaryRelease)
+            {
+                binaryInstallCancel?.Dispose();
+                binaryInstallCancel = new CancellationTokenSource();
+                var progress = new Progress<InstallProgress>(p => Dispatcher.BeginInvoke(() =>
+                {
+                    SetProgress(p.Percent, p.Message);
+                    AppendLog($"[{p.Stage}] {p.Message}");
+                }));
+                await GameInstaller.InstallAsync(discPath, updatePath, layout.UserRoot, progress, binaryInstallCancel.Token);
+                binaryInstallCancel = null;
+                editingFiles = false;
+                SetMode(Mode.Ready);
+                return;
+            }
             if (!layout.SourceIsCurrent())
             {
                 SetProgress(1, "Unpacking the source.");
@@ -396,7 +436,7 @@ public partial class MainWindow : Window
         {
             // Setup prepares the ahead-of-time pipelines; a checkout whose
             // catalog changed since gets them again here.
-            if (!GameStarter.ShadersCurrent(layout))
+            if (!layout.IsBinaryRelease && !GameStarter.ShadersCurrent(layout))
             {
                 var output = new StringBuilder();
                 var prepare = new ScriptRunner();
@@ -404,7 +444,10 @@ public partial class MainWindow : Window
                 await prepare.RunAsync(layout.Tool("prepare_shaders.ps1"), ["-UserRoot", layout.UserRoot], layout.SourceRoot);
                 AppendLog(output.ToString().TrimEnd());
             }
-            using var game = GameStarter.Start(layout, settings.SyncFolder);
+            using var game = layout.IsBinaryRelease
+                ? (Process.Start(GameInstaller.CreateGameStartInfo(layout.GameExecutable, layout.UserRoot))
+                    ?? throw new InvalidOperationException("The game did not start."))
+                : GameStarter.Start(layout, settings.SyncFolder);
         }
         catch (Exception ex)
         {
@@ -480,6 +523,9 @@ public partial class MainWindow : Window
         }
         cancelled = true;
         runner?.Cancel();
+        binaryInstallCancel?.Cancel();
+        _updateCancel?.Cancel();
+        CloseWheel();
         base.OnClosing(e);
     }
 }

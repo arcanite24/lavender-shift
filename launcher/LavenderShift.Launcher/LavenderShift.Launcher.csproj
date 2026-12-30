@@ -10,7 +10,7 @@
     <RootNamespace>LavenderShift.Launcher</RootNamespace>
     <Version>0.2.0</Version>
     <Product>Lavender Shift Launcher</Product>
-    <Description>Builds Lavender Shift locally from the player's own Forza Horizon 2 disc image and title update.</Description>
+    <Description>Imports and launches Lavender Shift (Forza Horizon 2 TU2) from the player's own disc image and title update.</Description>
     <Authors>Lavender Shift contributors</Authors>
     <Copyright>Copyright © 2026 Lavender Shift contributors</Copyright>
     <PublishSingleFile>true</PublishSingleFile>
@@ -23,6 +23,21 @@
     <!-- Rendered from Branding/Mark.xaml by tools/render-brand.ps1. -->
     <ApplicationIcon>Branding\lavender-shift.ico</ApplicationIcon>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Shared across Windows WPF and Linux/macOS Avalonia launchers. -->
+    <Compile Include="..\Shared\LaunchArgs.cs" Link="Shared\LaunchArgs.cs" />
+    <Compile Include="..\Shared\GameInstaller.cs" Link="Shared\GameInstaller.cs" />
+    <Compile Include="..\Shared\LauncherUpdate.cs" Link="Shared\LauncherUpdate.cs" />
+    <Compile Include="..\Shared\AndroidShare.cs" Link="Shared\AndroidShare.cs" />
+    <Compile Include="..\Shared\AndroidShareContent.cs" Link="Shared\AndroidShareContent.cs" />
+    <Compile Include="..\Shared\QrCode.cs" Link="Shared\QrCode.cs" />
+    <Compile Include="..\Shared\ModCatalog.cs" Link="Shared\ModCatalog.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Optional native SDL3.dll for interactive wheel calibration & FFB testing. -->
+    <None Include="Wheel\Native\SDL3.dll" Condition="Exists('Wheel\Native\SDL3.dll')" Link="SDL3.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <ItemGroup>
     <Resource Include="Branding\lavender-shift.ico" />
   </ItemGroup>
