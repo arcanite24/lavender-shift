@@ -93,10 +93,39 @@ struct Fh2VfxL5Layout {
   static constexpr uint32_t kParticleEmitterLocalSpaceOfs = 536u;
   static constexpr uint32_t kParticleEmitterWorldMatOfs = 544u;
   static constexpr uint32_t kParticleStride = 64u;
+  // Snapshot budgets matching FH1 so Anthem's 22 Backfires + 21 Balloons + tire/dust + 4-5
+  // emitters per active checkpoint flare never truncate during RB-tree traversal.
+  static constexpr uint32_t kMaxParticleEmitters = 128u;
+  static constexpr uint32_t kMaxParticles = 2400u;
 
   // LoadGame singleton (verified TU2: [loader + 0] == 24 when save load is finished).
   static constexpr uint32_t kLoadGameSingleton = 0x8342BA58u;
   static constexpr uint32_t kLoadGameReadyState = 24u;
+};
+
+// Verified Xbox 360 FH2 TU2 CCheckpointTracker & SCheckpoint layouts.
+// Traced in sub_8253E048, sub_8250CCC8, sub_825149A8, sub_82529188, sub_825291F0, sub_8251E338,
+// sub_8251E3C8, and sub_8252E828.
+// Note: FH2 tracker shifts +16 B after +100 compared to FH1 TU4:
+//   FH1 TU4: +100 = indicator_mode, +108 = CAnimatedObjectHandle*
+//   FH2 TU2: +112 = u8 visuals_active, +116 = u32 indicator_mode (1 or 2), +124 = CAnimatedObjectHandle*
+struct Fh2CheckpointLayout {
+  static constexpr uint32_t kCarCheckpointTrackerOfs = 11744u;
+  static constexpr uint32_t kTrackerMinReadSize = 140u;
+  static constexpr uint32_t kTrackerCarPtrOfs = 16u;
+  static constexpr uint32_t kTrackerGatesBeginOfs = 20u;
+  static constexpr uint32_t kTrackerGatesEndOfs = 24u;
+  static constexpr uint32_t kTrackerNextGateOfs = 36u;
+  static constexpr uint32_t kTrackerVisualsActiveOfs = 112u;
+  static constexpr uint32_t kTrackerIndicatorModeOfs = 116u;
+  static constexpr uint32_t kTrackerAnimHandleOfs = 124u;
+  static constexpr uint32_t kGateStride = 144u;
+  static constexpr uint32_t kGateCenterOfs = 0u;
+  static constexpr uint32_t kGateLeftOfs = 16u;
+  static constexpr uint32_t kGateRightOfs = 32u;
+  static constexpr uint32_t kGateIndicatorAOfs = 48u;
+  static constexpr uint32_t kGateIndicatorBOfs = 64u;
+  static constexpr uint32_t kGateProgressOfs = 80u;
 };
 
 inline uint16_t Fh2ReadBeU16(const uint8_t* p) {
@@ -444,6 +473,61 @@ inline bool DecodeFh2Particle(const uint8_t p64[64], ShiftParticleState& out) {
   if (out.lifetime_sec <= 1e-4f || age_u < 0.0f || age_u >= 1.0f) return false;
   if (std::fabs(out.size_x) > 500.0f || std::fabs(out.size_y) > 500.0f) return false;
   out.age_sec = age_u * out.lifetime_sec;
+  return true;
+}
+
+// Decode a single 144-byte big-endian FH2 TU2 SCheckpoint record using tracker+116 indicator_mode.
+inline bool DecodeFh2CheckpointGate(const uint8_t gate144[144], uint32_t raw_ind_mode,
+                                    bool is_active, bool is_finish, ShiftCheckpointState& out) {
+  out = {};
+  if (!gate144) return false;
+  const float cx = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateCenterOfs + 0u);
+  const float cy = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateCenterOfs + 4u);
+  const float cz = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateCenterOfs + 8u);
+  const float lx = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateLeftOfs + 0u);
+  const float lz = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateLeftOfs + 8u);
+  const float rx = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateRightOfs + 0u);
+  const float rz = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateRightOfs + 8u);
+  const float iax = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateIndicatorAOfs + 0u);
+  const float iay = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateIndicatorAOfs + 4u);
+  const float iaz = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateIndicatorAOfs + 8u);
+  const float ibx = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateIndicatorBOfs + 0u);
+  const float iby = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateIndicatorBOfs + 4u);
+  const float ibz = Fh2ReadBeF32(gate144 + Fh2CheckpointLayout::kGateIndicatorBOfs + 8u);
+  if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz)) return false;
+  if (!std::isfinite(lx) || !std::isfinite(lz) || !std::isfinite(rx) || !std::isfinite(rz)) {
+    return false;
+  }
+  const float dx = rx - lx;
+  const float dz = rz - lz;
+  const uint32_t ind_mode = std::clamp(raw_ind_mode, 1u, 2u);
+  out.center[0] = cx;
+  out.center[1] = cy;
+  out.center[2] = cz;
+  out.heading_rad = std::atan2(dx, -dz);
+  out.width_m = std::clamp(std::sqrt(dx * dx + dz * dz), 6.0f, 40.0f);
+  out.is_active = is_active ? 1u : 0u;
+  out.is_finish = is_finish ? 1u : 0u;
+  out.indicator_count = (is_finish || ind_mode >= 2u) ? 2u : 1u;
+  const bool valid_a = std::isfinite(iax) && std::isfinite(iay) && std::isfinite(iaz) &&
+                       (std::fabs(iax) > 0.01f || std::fabs(iaz) > 0.01f);
+  const bool valid_b = std::isfinite(ibx) && std::isfinite(iby) && std::isfinite(ibz) &&
+                       (std::fabs(ibx) > 0.01f || std::fabs(ibz) > 0.01f);
+  out.indicator_a[0] = valid_a ? iax : lx;
+  out.indicator_a[1] = valid_a ? iay : cy;
+  out.indicator_a[2] = valid_a ? iaz : lz;
+  out.indicator_b[0] = valid_b ? ibx : rx;
+  out.indicator_b[1] = valid_b ? iby : cy;
+  out.indicator_b[2] = valid_b ? ibz : rz;
+  if (is_finish) {
+    out.accent_rgb[0] = 0.95f;
+    out.accent_rgb[1] = 0.18f;
+    out.accent_rgb[2] = 0.15f;
+  } else {
+    out.accent_rgb[0] = 1.0f;
+    out.accent_rgb[1] = 0.62f;
+    out.accent_rgb[2] = 0.08f;
+  }
   return true;
 }
 

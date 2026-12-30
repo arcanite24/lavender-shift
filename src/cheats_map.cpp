@@ -253,10 +253,12 @@ struct Collectible {
 };
 
 std::optional<Collectible> Inspect(uint32_t activity) {
+  if (!Readable(activity, kActivityRevealed + 1u)) return std::nullopt;
   const uint32_t vtable = Load32(activity);
   Collectible item;
   item.revealed = Load8(activity + kActivityRevealed) != 0u;
   if (vtable == kFlyerVtable) {
+    if (!Readable(activity, kFlyerState + 4u)) return std::nullopt;
     const uint32_t state = LoadPointer(activity + kFlyerState, kFlyerStateSmashed + 1u);
     item.flyer = true;
     item.found = Load8(activity + kFlyerSmashed) != 0u ||
@@ -266,6 +268,7 @@ std::optional<Collectible> Inspect(uint32_t activity) {
     return item;
   }
   if (vtable == kBarnFindVtable) {
+    if (!Readable(activity, kBarnFindCollected + 1u)) return std::nullopt;
     const uint32_t state = LoadPointer(activity + kBarnFindState, kBarnFindStateStatus + 4u);
     item.status = state ? Load32(state + kBarnFindStateStatus) : 0u;
     item.found = Load8(activity + kBarnFindDiscovered) != 0u ||
@@ -325,7 +328,7 @@ void SyncMarkers(bool show, bool log) {
   Census census;
   uint32_t shown = 0, removed = 0;
   for (uint32_t slot = begin; slot < end; slot += 4u) {
-    const uint32_t activity = LoadPointer(slot, kBarnFindCollected + 1u);
+    const uint32_t activity = LoadPointer(slot, kActivityRevealed + 1u);
     if (activity == 0u) continue;
     const auto item = Inspect(activity);
     if (!item) continue;
@@ -362,7 +365,7 @@ void SyncMarkers(bool show, bool log) {
   if (log) {
     logged = census;
     for (uint32_t slot = begin; slot < end; slot += 4u) {
-      const uint32_t activity = LoadPointer(slot, kBarnFindCollected + 1u);
+      const uint32_t activity = LoadPointer(slot, kActivityRevealed + 1u);
       if (activity == 0u) continue;
       if (const auto item = Inspect(activity)) LogCollectible(activity, *item);
     }
@@ -664,7 +667,7 @@ std::optional<CollectibleCount> CountCollectibles() {
   }
   CollectibleCount count;
   for (uint32_t slot = begin; slot < end; slot += 4u) {
-    const uint32_t activity = LoadPointer(slot, kBarnFindCollected + 1u);
+    const uint32_t activity = LoadPointer(slot, kActivityRevealed + 1u);
     if (activity == 0u) continue;
     const auto item = Inspect(activity);
     if (!item) continue;

@@ -44,8 +44,17 @@ constexpr uint32_t kActivityVecBeginOffset = 36u;
 constexpr uint32_t kActivityVecEndOffset = 40u;
 constexpr uint32_t kFlyersVtable = 0x8209EBD4u;
 constexpr uint32_t kFlyerSmashedOffset = 140u;
+constexpr uint32_t kFlyerStateOffset = 148u;
+constexpr uint32_t kFlyerStateSmashedOffset = 44u;
 constexpr uint32_t kBarnFindVtable = 0x8209E93Cu;
-constexpr uint32_t kBarnFindDiscoveredOffset = 9u;
+// Verified TU2 CActivityBarnFind (sub_82A21498 / sub_82A3AF40 / sub_82A3B150):
+// +9 is m_bActive (cleared back to 0 when restoration completes), +529 is collected,
+// and +440 points to CBarnFindState (+44 discovered, +45 collected).
+constexpr uint32_t kBarnFindActiveOffset = 9u;
+constexpr uint32_t kBarnFindStateOffset = 440u;
+constexpr uint32_t kBarnFindCollectedOffset = 529u;
+constexpr uint32_t kBarnFindStateDiscoveredOffset = 44u;
+constexpr uint32_t kBarnFindStateCollectedOffset = 45u;
 
 // Verified FH2 TU2 CAudioEngine hook for achievement unlock sound.
 constexpr uint32_t kAudioEngineUpdate = 0x82D3C080u;
@@ -190,6 +199,8 @@ std::atomic<bool> g_wanted{false};
 uint32_t g_update_frames = 0;
 uint32_t g_logged_boards = UINT32_MAX;
 uint32_t g_logged_total_boards = UINT32_MAX;
+uint32_t g_logged_barn_finds = UINT32_MAX;
+uint32_t g_logged_total_barn_finds = UINT32_MAX;
 
 std::optional<uint32_t> Value(const Snapshot& snapshot, ProgressSource source) {
   switch (source) {
@@ -294,11 +305,16 @@ std::optional<CollectibleCensus> CountCollectiblesDefault() {
     }
   }
 
+  // sub_827432B0 returns CGameComponentRegistry*; slot array pointer is at [components + 0]
+  // (verified in sub_82857B88 / sub_825C2C10: lwz r10, 0(r3); lwzx r3, r11, r10).
   const uint32_t components = CallGuest(kGetWorldComponents, {});
-  if (!components || !Readable(kActivityMgrIndexGlobal, 4)) return std::nullopt;
+  if (!components || !Readable(components, 4) || !Readable(kActivityMgrIndexGlobal, 4)) {
+    return std::nullopt;
+  }
+  const uint32_t array = LoadU32(components);
   const uint32_t mgr_index = LoadU32(kActivityMgrIndexGlobal);
-  if (mgr_index >= 512u || !Readable(components + mgr_index * 4u, 4)) return std::nullopt;
-  const uint32_t manager = LoadU32(components + mgr_index * 4u);
+  if (!array || mgr_index >= 512u || !Readable(array + mgr_index * 4u, 4)) return std::nullopt;
+  const uint32_t manager = LoadU32(array + mgr_index * 4u);
   if (!manager || !Readable(manager + kActivityVecBeginOffset, 8)) return std::nullopt;
 
   const uint32_t begin = LoadU32(manager + kActivityVecBeginOffset);
@@ -313,10 +329,26 @@ std::optional<CollectibleCensus> CountCollectiblesDefault() {
     const uint32_t vtable = LoadU32(activity);
     if (vtable == kFlyersVtable && Readable(activity + kFlyerSmashedOffset, 1)) {
       ++census.reward_boards;
-      if (LoadU8(activity + kFlyerSmashedOffset) != 0u) ++census.reward_boards_found;
-    } else if (vtable == kBarnFindVtable && Readable(activity + kBarnFindDiscoveredOffset, 1)) {
+      bool smashed = LoadU8(activity + kFlyerSmashedOffset) != 0u;
+      if (!smashed && Readable(activity + kFlyerStateOffset, 4)) {
+        const uint32_t state = LoadU32(activity + kFlyerStateOffset);
+        if (state && Readable(state + kFlyerStateSmashedOffset, 1)) {
+          smashed = LoadU8(state + kFlyerStateSmashedOffset) != 0u;
+        }
+      }
+      if (smashed) ++census.reward_boards_found;
+    } else if (vtable == kBarnFindVtable && Readable(activity + kBarnFindCollectedOffset, 1)) {
       ++census.barn_finds;
-      if (LoadU8(activity + kBarnFindDiscoveredOffset) != 0u) ++census.barn_finds_found;
+      bool found = LoadU8(activity + kBarnFindActiveOffset) != 0u ||
+                   LoadU8(activity + kBarnFindCollectedOffset) != 0u;
+      if (!found && Readable(activity + kBarnFindStateOffset, 4)) {
+        const uint32_t state = LoadU32(activity + kBarnFindStateOffset);
+        if (state && Readable(state + kBarnFindStateCollectedOffset, 1)) {
+          found = LoadU8(state + kBarnFindStateDiscoveredOffset) != 0u ||
+                  LoadU8(state + kBarnFindStateCollectedOffset) != 0u;
+        }
+      }
+      if (found) ++census.barn_finds_found;
     }
   }
   return census;
@@ -408,9 +440,13 @@ void ObserveProfile(const uint8_t* body, size_t size) {
 
 void ObserveCollectibles(const CollectibleCensus& census) {
   if (census.reward_boards_found != g_logged_boards ||
-      census.reward_boards != g_logged_total_boards) {
+      census.reward_boards != g_logged_total_boards ||
+      census.barn_finds_found != g_logged_barn_finds ||
+      census.barn_finds != g_logged_total_barn_finds) {
     g_logged_boards = census.reward_boards_found;
     g_logged_total_boards = census.reward_boards;
+    g_logged_barn_finds = census.barn_finds_found;
+    g_logged_total_barn_finds = census.barn_finds;
     diagnostics::RecordEvent("achievements.census",
                              {{"reward_boards", std::to_string(census.reward_boards)},
                               {"reward_boards_found", std::to_string(census.reward_boards_found)},
@@ -528,6 +564,8 @@ void ResetForTest() {
   g_update_frames = 0;
   g_logged_boards = UINT32_MAX;
   g_logged_total_boards = UINT32_MAX;
+  g_logged_barn_finds = UINT32_MAX;
+  g_logged_total_barn_finds = UINT32_MAX;
 }
 
 }  // namespace lavender_shift::achievements

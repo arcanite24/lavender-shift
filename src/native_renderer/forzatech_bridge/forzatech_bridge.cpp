@@ -581,8 +581,8 @@ struct SceneSnapshot {
   static constexpr uint32_t kMaxAnimBones = 512;
   static constexpr uint32_t kMaxCrowdSpectators = 1024;
   static constexpr uint32_t kMaxSkidQuads = 4000;
-  static constexpr uint32_t kMaxParticleEmitters = 64;
-  static constexpr uint32_t kMaxParticles = 1024;
+  static constexpr uint32_t kMaxParticleEmitters = Fh2VfxL5Layout::kMaxParticleEmitters;
+  static constexpr uint32_t kMaxParticles = Fh2VfxL5Layout::kMaxParticles;
   static constexpr uint32_t kMaxSmashables = 96;
   static constexpr uint32_t kMaxHiddenWorldOids = 4096;
   uint64_t seq = 0;
@@ -1294,10 +1294,33 @@ void ProbeFh2ActivitiesAndRoadTrip(rex::memory::Memory* mem, const double player
         marker_obj ? ReadU8(mem, marker_obj + Fh2WorldMarkerLayout::kMarkerObjVisibleOfs) : 1u;
     const uint8_t marker_done =
         marker_obj ? ReadU8(mem, marker_obj + Fh2WorldMarkerLayout::kMarkerObjCompletedOfs) : 0u;
+    uint8_t eff_visible = act_visible;
+    bool eff_has_marker_obj = (marker_obj != 0u);
+    uint8_t eff_marker_vis = marker_vis;
+    uint8_t eff_marker_done = marker_done;
+    if (vt == Fh2HudL6Layout::kVtActBarnFind) {
+      if (!GuestReadable(mem, act, 530u)) continue;
+      const uint32_t bf_state = ReadGuestPtr(mem, act + 440u, 60u);
+      if (!bf_state) continue;
+      const uint32_t bf_status = ReadBeU32(mem, bf_state + 56u);
+      if (bf_status == 3u || bf_status == 4u) continue;
+      const bool bf_discovered = ReadU8(mem, bf_state + 44u) != 0u;
+      const bool bf_collected =
+          (ReadU8(mem, act + 529u) != 0u) || (ReadU8(mem, bf_state + 45u) != 0u);
+      const uint32_t unfound_entity = ReadGuestPtr(mem, act + 340u, 56u);
+      const bool unfound_on_map =
+          unfound_entity != 0u && ReadU8(mem, unfound_entity + 52u) != 0u;
+      const bool show_unfound = (bf_status == 5u) && (act_active == 0u) && !bf_discovered &&
+                                !bf_collected && unfound_on_map;
+      eff_visible = show_unfound ? 1u : 0u;
+      eff_has_marker_obj = false;
+      eff_marker_vis = show_unfound ? 1u : 0u;
+      eff_marker_done = (bf_discovered || bf_collected) ? 1u : 0u;
+    }
     if (out_world_markers && out_world_markers->size() < 64u) {
       Fh2WorldMarker wm{};
-      if (DecodeFh2WorldMarker(vt, raw_pos, act_visible, act_active, act_state,
-                               marker_obj != 0u, marker_vis, marker_done, player_pos,
+      if (DecodeFh2WorldMarker(vt, raw_pos, eff_visible, act_active, act_state,
+                               eff_has_marker_obj, eff_marker_vis, eff_marker_done, player_pos,
                                Fh2WorldMarkerLayout::kDefaultMaxDistMeters, wm)) {
         out_world_markers->push_back(wm);
       }
@@ -1305,7 +1328,8 @@ void ProbeFh2ActivitiesAndRoadTrip(rex::memory::Memory* mem, const double player
     const double dx = double(tx) - player_pos[0];
     const double dz = double(tz) - player_pos[2];
     const double d2 = dx * dx + dz * dz;
-    if (out_blips && blip_count < max_blips && d2 <= 1000.0 * 1000.0) {
+    if (out_blips && blip_count < max_blips && d2 <= 1000.0 * 1000.0 && eff_visible != 0u &&
+        (!eff_has_marker_obj || eff_marker_vis != 0u)) {
       ShiftMinimapBlip& pb = out_blips[blip_count++];
       pb = {};
       pb.world_x = double(tx);
@@ -1314,7 +1338,7 @@ void ProbeFh2ActivitiesAndRoadTrip(rex::memory::Memory* mem, const double player
       pb.kind = 3u;
       pb.poi_icon_id = poi_icon;
       pb.color_rgba = poi_col;
-      pb.is_completed = (marker_obj && marker_done != 0u) ? 1u : 0u;
+      pb.is_completed = (eff_marker_done != 0u) ? 1u : 0u;
     }
     // Anchor prompt world position when CHudStatusActivationPrompt is live nearby.
     if (!skip_prompt && hud.prompt_title[0] != '\0' && hud.prompt_has_world_pos == 0u &&
@@ -1969,63 +1993,34 @@ bool ComputeCarCheckpointProgress(rex::memory::Memory* mem, uint32_t car_addr,
 
 void ReadPlayerCheckpoints(rex::memory::Memory* mem, uint32_t player_car, SceneSnapshot& out) {
   out.checkpoint_count = 0;
-  const uint32_t tracker = ReadGuestPtr(mem, player_car + 11744u, 112u);
+  const uint32_t tracker = ReadGuestPtr(
+      mem, player_car + Fh2CheckpointLayout::kCarCheckpointTrackerOfs,
+      Fh2CheckpointLayout::kTrackerMinReadSize);
   if (!tracker) return;
-  const uint32_t begin = ReadBeU32(mem, tracker + 20u);
-  const uint32_t end = ReadBeU32(mem, tracker + 24u);
-  if (end <= begin || (end - begin) % 144u != 0u) return;
-  const uint32_t total = (end - begin) / 144u;
+  const uint32_t begin = ReadBeU32(mem, tracker + Fh2CheckpointLayout::kTrackerGatesBeginOfs);
+  const uint32_t end = ReadBeU32(mem, tracker + Fh2CheckpointLayout::kTrackerGatesEndOfs);
+  if (end <= begin || (end - begin) % Fh2CheckpointLayout::kGateStride != 0u) return;
+  const uint32_t total = (end - begin) / Fh2CheckpointLayout::kGateStride;
   if (total == 0u || total > 256u || !GuestReadable(mem, begin, end - begin)) return;
-  const int32_t next_gate = int32_t(ReadBeU32(mem, tracker + 36u));
+  const int32_t next_gate =
+      int32_t(ReadBeU32(mem, tracker + Fh2CheckpointLayout::kTrackerNextGateOfs));
   if (next_gate < 0 || uint32_t(next_gate) >= total) return;
-  const uint32_t ind_mode = std::clamp(ReadBeU32(mem, tracker + 100u), 1u, 2u);
+  const uint32_t raw_ind_mode =
+      ReadBeU32(mem, tracker + Fh2CheckpointLayout::kTrackerIndicatorModeOfs);
   const bool final_lap =
       (!out.hud.circuit || out.hud.total_laps <= 1 || out.hud.lap >= out.hud.total_laps);
   const uint32_t emit_gates = std::min<uint32_t>(2u, total - uint32_t(next_gate));
-  for (uint32_t gi = 0u; gi < emit_gates && out.checkpoint_count < SceneSnapshot::kMaxCheckpoints; ++gi) {
+  for (uint32_t gi = 0u; gi < emit_gates && out.checkpoint_count < SceneSnapshot::kMaxCheckpoints;
+       ++gi) {
     const uint32_t gate_idx = uint32_t(next_gate) + gi;
-    const uint32_t cp = begin + gate_idx * 144u;
-    const float cx = ReadBeF32(mem, cp + 0u);
-    const float cy = ReadBeF32(mem, cp + 4u);
-    const float cz = ReadBeF32(mem, cp + 8u);
-    const float lx = ReadBeF32(mem, cp + 16u);
-    const float lz = ReadBeF32(mem, cp + 24u);
-    const float rx = ReadBeF32(mem, cp + 32u);
-    const float rz = ReadBeF32(mem, cp + 40u);
-    const float iax = ReadBeF32(mem, cp + 48u);
-    const float iay = ReadBeF32(mem, cp + 52u);
-    const float iaz = ReadBeF32(mem, cp + 56u);
-    const float ibx = ReadBeF32(mem, cp + 64u);
-    const float iby = ReadBeF32(mem, cp + 68u);
-    const float ibz = ReadBeF32(mem, cp + 72u);
-    if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz)) continue;
-    const float dx = rx - lx;
-    const float dz = rz - lz;
-    ShiftCheckpointState& dst = out.checkpoints[out.checkpoint_count++];
-    dst = {};
-    dst.center[0] = cx;
-    dst.center[1] = cy;
-    dst.center[2] = cz;
-    dst.heading_rad = std::atan2(dx, -dz);
-    dst.width_m = std::clamp(std::sqrt(dx * dx + dz * dz), 6.0f, 40.0f);
-    dst.is_active = (gi == 0u) ? 1u : 0u;
-    dst.is_finish = (final_lap && gate_idx + 1u == total) ? 1u : 0u;
-    dst.indicator_count = (dst.is_finish || ind_mode >= 2u) ? 2u : 1u;
-    const bool valid_a = std::isfinite(iax) && std::isfinite(iay) && std::isfinite(iaz) &&
-                         (std::fabs(iax) > 0.01f || std::fabs(iaz) > 0.01f);
-    const bool valid_b = std::isfinite(ibx) && std::isfinite(iby) && std::isfinite(ibz) &&
-                         (std::fabs(ibx) > 0.01f || std::fabs(ibz) > 0.01f);
-    dst.indicator_a[0] = valid_a ? iax : lx;
-    dst.indicator_a[1] = valid_a ? iay : cy;
-    dst.indicator_a[2] = valid_a ? iaz : lz;
-    dst.indicator_b[0] = valid_b ? ibx : rx;
-    dst.indicator_b[1] = valid_b ? iby : cy;
-    dst.indicator_b[2] = valid_b ? ibz : rz;
-    if (dst.is_finish) {
-      dst.accent_rgb[0] = 0.95f; dst.accent_rgb[1] = 0.18f; dst.accent_rgb[2] = 0.15f;
-    } else {
-      dst.accent_rgb[0] = 1.0f; dst.accent_rgb[1] = 0.62f; dst.accent_rgb[2] = 0.08f;
+    const uint32_t cp = begin + gate_idx * Fh2CheckpointLayout::kGateStride;
+    const auto* gate_bytes = mem->TranslateVirtual<const uint8_t*>(cp);
+    ShiftCheckpointState dst{};
+    if (!DecodeFh2CheckpointGate(gate_bytes, raw_ind_mode, gi == 0u,
+                                 final_lap && gate_idx + 1u == total, dst)) {
+      continue;
     }
+    out.checkpoints[out.checkpoint_count++] = dst;
   }
 }
 
@@ -4248,6 +4243,7 @@ class BridgeState {
       double cg_ground_sum = 0.0;
       double cg_fwd_sum = 0.0;
       uint32_t cg_ground_count = 0u;
+      uint32_t valid_vis_hubs = 0u;
       auto& spin_angles = car_wheel_spin_[cs.stable_id];
       const float wheel_dt = out.is_paused ? 0.0f : std::clamp(out.dt_sec, 0.0f, 0.1f);
       // ForzaTech 360 guest wheel order is [0=FL, 1=FR, 2=RR, 3=RL]; Shift Engine expects
@@ -4306,6 +4302,10 @@ class BridgeState {
           if (cw.has_contact_pos) {
             std::memcpy(cs.wheels[w].contact_pos, cw.contact_pos, sizeof(cw.contact_pos));
           }
+          if (have_exact_origin && cw.valid_vis_hub != 0u) {
+            std::memcpy(cs.wheels[w].local_centre, cw.local_centre, sizeof(cw.local_centre));
+            ++valid_vis_hubs;
+          }
           if (!have_exact_origin && cw.has_contact_pos) {
             const double dx = cs.position[0] - double(cw.contact_pos[0]);
             const double dy = cs.position[1] - double(cw.contact_pos[1]);
@@ -4322,6 +4322,17 @@ class BridgeState {
           continue;
         }
         cs.wheels[w].contact = ReadU8(mem, wb + 800u);
+        if (have_exact_origin) {
+          const double vis_hub[3] = {
+              double(ReadBeF32(mem, wb + Fh2CarL4Layout::kWheelHubPosOfs)),
+              double(ReadBeF32(mem, wb + Fh2CarL4Layout::kWheelHubPosOfs + 4u)),
+              double(ReadBeF32(mem, wb + Fh2CarL4Layout::kWheelHubPosOfs + 8u)),
+          };
+          if (ComputeFh2WheelLocalCentre(cs.position, vis_hub, rx, ry, rz,
+                                         cs.wheels[w].local_centre)) {
+            ++valid_vis_hubs;
+          }
+        }
         {
           const double wx = double(ReadBeF32(mem, wb + 208u));
           const double wy = double(ReadBeF32(mem, wb + 212u));
@@ -4370,9 +4381,7 @@ class BridgeState {
       } else if (cs.is_player) {
         std::memcpy(player_raw_pos, cs.position, sizeof(player_raw_pos));
       }
-      // Keep carbin rest wheel hub centres (SceneHost replaces centre[1] when
-      // has_wheel_suspension is set, so leaving 0 keeps exact wheel-arch fit).
-      cs.has_wheel_suspension = 0u;
+      cs.has_wheel_suspension = (have_exact_origin && valid_vis_hubs == 4u) ? 1u : 0u;
 
       if (cs.is_player) {
         player_idx = out.car_count;
@@ -7914,6 +7923,18 @@ void PublishCoherentSimPoseSnapshot() {
         if (ComputeFh2WheelSteerRad(vfwd, ffwd, cp.rx, cp.rz, steer_in, wp.steer_rad)) {
           front_steer_sum += wp.steer_rad;
           ++front_steer_n;
+        }
+      }
+      if (cp.exact_chassis_transform != 0u) {
+        const double vis_hub[3] = {
+            double(ReadBeF32(mem, wb + Fh2CarL4Layout::kWheelHubPosOfs)),
+            double(ReadBeF32(mem, wb + Fh2CarL4Layout::kWheelHubPosOfs + 4u)),
+            double(ReadBeF32(mem, wb + Fh2CarL4Layout::kWheelHubPosOfs + 8u)),
+        };
+        if (ComputeFh2WheelLocalCentre(cp.position, vis_hub, cp.rx, cp.ry, cp.rz,
+                                       wp.local_centre)) {
+          wp.valid_vis_hub = 1u;
+          ++cp.valid_vis_hubs;
         }
       }
       if (wp.contact != 0u) {

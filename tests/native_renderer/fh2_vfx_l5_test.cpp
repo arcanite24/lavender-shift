@@ -388,6 +388,76 @@ void TestParticleLocalSpaceFrame0AndBackfireName() {
   assert(!NormalizeFh2ParticleEffectName("Backfire0", norm, 0u));
 }
 
+void TestCheckpointTrackerLayoutAndGateDecode() {
+  // Verified TU2 CCheckpointTracker offsets (+116 indicator_mode, NOT FH1 +100) and particle cap.
+  static_assert(Fh2CheckpointLayout::kTrackerMinReadSize >= 140u);
+  static_assert(Fh2CheckpointLayout::kTrackerVisualsActiveOfs == 112u);
+  static_assert(Fh2CheckpointLayout::kTrackerIndicatorModeOfs == 116u);
+  static_assert(Fh2CheckpointLayout::kTrackerIndicatorModeOfs != 100u);
+  static_assert(Fh2CheckpointLayout::kTrackerAnimHandleOfs == 124u);
+  static_assert(Fh2CheckpointLayout::kGateStride == 144u);
+  static_assert(Fh2VfxL5Layout::kMaxParticleEmitters == 128u);
+  static_assert(Fh2VfxL5Layout::kMaxParticles == 2400u);
+
+  // Build synthetic TU2 tracker buffer where FH1 +100 is 0 while TU2 +116 is 2 (dual beacons).
+  uint8_t tracker[Fh2CheckpointLayout::kTrackerMinReadSize] = {};
+  WriteBeU32(tracker + 100u, 0u);  // FH1 offset would wrongly clamp indicator_mode to 1!
+  tracker[Fh2CheckpointLayout::kTrackerVisualsActiveOfs] = 1u;
+  WriteBeU32(tracker + Fh2CheckpointLayout::kTrackerIndicatorModeOfs, 2u);
+  WriteBeU32(tracker + Fh2CheckpointLayout::kTrackerAnimHandleOfs, 0x41800000u);
+  const uint32_t tu2_mode = Fh2ReadBeU32(tracker + Fh2CheckpointLayout::kTrackerIndicatorModeOfs);
+  const uint32_t stale_fh1_mode = Fh2ReadBeU32(tracker + 100u);
+  assert(tu2_mode == 2u && stale_fh1_mode == 0u);
+
+  uint8_t gate[Fh2CheckpointLayout::kGateStride] = {};
+  WriteBeF32(gate + 0u, -1200.0f);
+  WriteBeF32(gate + 4u, 32.0f);
+  WriteBeF32(gate + 8u, 450.0f);
+  WriteBeF32(gate + 16u, -1210.0f);
+  WriteBeF32(gate + 24u, 450.0f);
+  WriteBeF32(gate + 32u, -1190.0f);
+  WriteBeF32(gate + 40u, 450.0f);
+  WriteBeF32(gate + 48u, -1211.0f);
+  WriteBeF32(gate + 52u, 32.5f);
+  WriteBeF32(gate + 56u, 451.0f);
+  WriteBeF32(gate + 64u, -1189.0f);
+  WriteBeF32(gate + 68u, 32.5f);
+  WriteBeF32(gate + 72u, 449.0f);
+
+  // Positive: dual-beacon active checkpoint using TU2 +116 mode.
+  ShiftCheckpointState cp{};
+  assert(DecodeFh2CheckpointGate(gate, tu2_mode, true, false, cp));
+  assert(cp.is_active == 1u && cp.is_finish == 0u && cp.indicator_count == 2u);
+  assert(Near(cp.center[0], -1200.0f) && Near(cp.width_m, 20.0f));
+  assert(Near(cp.indicator_a[0], -1211.0f) && Near(cp.indicator_b[0], -1189.0f));
+  assert(Near(cp.accent_rgb[0], 1.0f) && Near(cp.accent_rgb[1], 0.62f));
+
+  // Positive: finish gate always emits 2 red beacons even if raw_ind_mode == 1.
+  ShiftCheckpointState fin{};
+  assert(DecodeFh2CheckpointGate(gate, 1u, true, true, fin));
+  assert(fin.is_finish == 1u && fin.indicator_count == 2u && Near(fin.accent_rgb[0], 0.95f));
+
+  // Positive: zeroed indicator_a/b falls back to left/right gate posts.
+  uint8_t zero_ind[Fh2CheckpointLayout::kGateStride];
+  std::memcpy(zero_ind, gate, sizeof(zero_ind));
+  std::memset(zero_ind + 48u, 0, 32u);
+  ShiftCheckpointState fb{};
+  assert(DecodeFh2CheckpointGate(zero_ind, 2u, true, false, fb));
+  assert(Near(fb.indicator_a[0], -1210.0f) && Near(fb.indicator_b[0], -1190.0f));
+
+  // Negative control: stale FH1 +100 mode (0) wrongly drops indicator_count from 2 to 1.
+  ShiftCheckpointState bad_mode{};
+  assert(DecodeFh2CheckpointGate(gate, stale_fh1_mode, true, false, bad_mode));
+  assert(bad_mode.indicator_count == 1u && bad_mode.indicator_count != cp.indicator_count);
+
+  // Negative control: null or NaN center/posts MUST fail loudly.
+  assert(!DecodeFh2CheckpointGate(nullptr, 2u, true, false, cp));
+  uint8_t nan_gate[Fh2CheckpointLayout::kGateStride];
+  std::memcpy(nan_gate, gate, sizeof(nan_gate));
+  WriteBeF32(nan_gate + 0u, std::numeric_limits<float>::quiet_NaN());
+  assert(!DecodeFh2CheckpointGate(nan_gate, 2u, true, false, cp));
+}
+
 }  // namespace
 
 int main() {
@@ -397,5 +467,6 @@ int main() {
   TestSkidmarksRingAndDecoding();
   TestParticlesVtableAndDecoding();
   TestParticleLocalSpaceFrame0AndBackfireName();
+  TestCheckpointTrackerLayoutAndGateDecode();
   return 0;
 }

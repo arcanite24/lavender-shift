@@ -49,13 +49,14 @@ struct Fh2CarL4Layout {
   static constexpr uint32_t kBodyCgOffOfs = 0x150u;         // (body + 16) + 320 vec4 local CG-to-model
   static constexpr uint32_t kBodyWorldCgOfs = 0x4EE0u;      // copied from body+0xB0 by sub_82ED4F10
 
-  // CWheel array on ICarDynamics (dyn + 3936 + gw * 1040; sub_82EC4468 / sub_82EA95A8)
+  // CWheel array on ICarDynamics (dyn + 3936 + gw * 1040; sub_82EC4468 / sub_82EA95A8 /
+  // sub_82EA8B70 CCarDynamics::vt[+564] / sub_82EA8B88 vt[+568] / sub_825062A8 UpdateWheelPresentation).
   static constexpr uint32_t kWheelArrayOfs = 3936u;
   static constexpr uint32_t kWheelStride = 1040u;
   static constexpr uint32_t kWheelSpinOfs = 8u;
   static constexpr uint32_t kWheelOmegaOfs = 12u;
   static constexpr uint32_t kWheelContactPosOfs = 208u;
-  static constexpr uint32_t kWheelHubPosOfs = 224u;
+  static constexpr uint32_t kWheelHubPosOfs = 224u;          // vec4 world visual wheel hub (sub_82EA8B70)
   static constexpr uint32_t kWheelFwdFallbackOfs = 272u;
   static constexpr uint32_t kWheelVisualFwdOfs = 320u;      // dyn + 4256 (recomp.32.cpp:109717)
   static constexpr uint32_t kWheelSurfaceOfs = 337u;
@@ -63,6 +64,7 @@ struct Fh2CarL4Layout {
   static constexpr uint32_t kWheelSlipAngleOfs = 520u;
   static constexpr uint32_t kWheelContactOfs = 800u;
   static constexpr uint32_t kWheelRadiusOfs = 832u;
+  static constexpr double kWheelHubMaxDistSq = 16.0;         // reject hubs >= 4.0 m from chassis origin
 
   // CCarPresentation offsets (recomp.18.cpp:2574, recomp.32/43, sub_82F64DC0, sub_8247ACB0)
   static constexpr uint32_t kPresChassisMatrixOfs = 912u;         // 4x4 chassis world matrix -> car_model+800
@@ -252,6 +254,38 @@ inline bool ComputeFh2ExactChassisOrigin(const double cg[3], const float rx[3], 
   out_pos[2] = cg[2] + double(cg_off[0]) * rx[2] + double(cg_off[1]) * ry[2] +
                double(cg_off[2]) * rz[2];
   return IsFiniteVec3d(out_pos);
+}
+
+// Verified TU2 live wheel hub projection into chassis model space:
+//   - Chassis origin P_chassis = CG + R * [body + 0x150] (sub_82EB4260 -> sub_82ED3ED0 -> SetTransform).
+//   - Visual wheel hub P_hub = *(vec3*)(wb + 224) (CCarDynamics::vt[+564] sub_82EA8B70, used by
+//     CCar::UpdateWheelPresentation sub_825062A8 -> SetTireTransform and sub_82EA8B88 hub.y - radius).
+//   - Both SetTransform (sub_82F5FE90) and SetTireTransform (sub_82F5F840) share pres+4736, so
+//     local_centre = R^T * (P_hub - P_chassis) matches exact retail suspension compression & sag.
+// Fails loudly (returns false and zeroes out_local_centre) on NaN, degenerate basis, or stale/runaway
+// hub distance (>= 4.0 m from chassis origin).
+inline bool ComputeFh2WheelLocalCentre(const double chassis_pos[3],
+                                       const double wheel_hub_world[3], const float rx[3],
+                                       const float ry[3], const float rz[3],
+                                       float out_local_centre[3]) {
+  out_local_centre[0] = 0.0f;
+  out_local_centre[1] = 0.0f;
+  out_local_centre[2] = 0.0f;
+  if (!IsFiniteVec3d(chassis_pos) || !IsFiniteVec3d(wheel_hub_world)) return false;
+  if (!IsOrthonormalBasis3x3(rx, ry, rz)) return false;
+  const double dx = wheel_hub_world[0] - chassis_pos[0];
+  const double dy = wheel_hub_world[1] - chassis_pos[1];
+  const double dz = wheel_hub_world[2] - chassis_pos[2];
+  const double d2 = dx * dx + dy * dy + dz * dz;
+  if (!std::isfinite(d2) || d2 >= Fh2CarL4Layout::kWheelHubMaxDistSq) return false;
+  const float lx = float(dx * double(rx[0]) + dy * double(rx[1]) + dz * double(rx[2]));
+  const float ly = float(dx * double(ry[0]) + dy * double(ry[1]) + dz * double(ry[2]));
+  const float lz = float(dx * double(rz[0]) + dy * double(rz[1]) + dz * double(rz[2]));
+  if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lz)) return false;
+  out_local_centre[0] = lx;
+  out_local_centre[1] = ly;
+  out_local_centre[2] = lz;
+  return true;
 }
 
 // Derive front wheel steering angle in radians from verified TU2 CWheel visual forward (+320),

@@ -700,6 +700,60 @@ void TestRaceSteerWheelRadAndNegativeControls() {
   assert(src == Fh2RaceSteerWheelSource::kZero);
 }
 
+void TestWheelLocalCentreSuspensionAndNegativeControls() {
+  // Positive: rotated chassis (90 deg yaw around +Y) projects world visual hub (wb+224)
+  // accurately into chassis-local (lx, ly, lz).
+  const double chassis[3] = {-3074.99, 76.8125, -2505.32};
+  const float rx[3] = {0.0f, 0.0f, -1.0f};
+  const float ry[3] = {0.0f, 1.0f, 0.0f};
+  const float rz[3] = {1.0f, 0.0f, 0.0f};
+  // Desired local hub: lx = -0.82 m (left), ly = -0.0503 m (compressed 8 cm above static -0.1303 m),
+  // lz = +1.32 m (front axle).
+  const double hub_world[3] = {
+      chassis[0] + (-0.82) * rx[0] + (-0.0503) * ry[0] + 1.32 * rz[0],
+      chassis[1] + (-0.82) * rx[1] + (-0.0503) * ry[1] + 1.32 * rz[1],
+      chassis[2] + (-0.82) * rx[2] + (-0.0503) * ry[2] + 1.32 * rz[2],
+  };
+  float local_c[3]{};
+  assert(ComputeFh2WheelLocalCentre(chassis, hub_world, rx, ry, rz, local_c));
+  assert(Near(local_c[0], -0.82, 1e-4));
+  assert(Near(local_c[1], -0.0503, 1e-4));
+  assert(Near(local_c[2], 1.32, 1e-4));
+
+  // BUG-10 regression check (AUD_R8Plus_13 Data_CarBody lift=0.4601 m, R_outer=0.3298 m, pitch=0):
+  // Static rest hub is by_rest=0.3298 (my_rest=-0.1303 m). Under 8 cm suspension compression,
+  // chassis drops 0.08 m so live wb+224 sits at my=-0.0503 m; mapping through body_to_model_^-1
+  // yields by = my + lift = 0.4098 m (+0.08 m upward relative to chassis), keeping tire bottom
+  // flush with asphalt instead of clipping 8 cm below the road surface.
+  constexpr float kR8Lift = 0.4601f;
+  constexpr float kR8StaticBodyY = 0.3298f;
+  const float live_body_y = local_c[1] + kR8Lift;
+  assert(Near(live_body_y - kR8StaticBodyY, 0.08, 1e-3));
+
+  // NC-L4-14a: NaN wheel hub world position MUST fail loudly and zero output.
+  const double nan_d = std::numeric_limits<double>::quiet_NaN();
+  const double bad_hub_nan[3] = {chassis[0], nan_d, chassis[2]};
+  assert(!ComputeFh2WheelLocalCentre(chassis, bad_hub_nan, rx, ry, rz, local_c));
+  assert(local_c[0] == 0.0f && local_c[1] == 0.0f && local_c[2] == 0.0f);
+
+  // NC-L4-14b: NaN chassis origin MUST fail loudly and zero output.
+  const double bad_chassis_nan[3] = {nan_d, chassis[1], chassis[2]};
+  assert(!ComputeFh2WheelLocalCentre(bad_chassis_nan, hub_world, rx, ry, rz, local_c));
+  assert(local_c[0] == 0.0f && local_c[1] == 0.0f && local_c[2] == 0.0f);
+
+  // NC-L4-14c: Uninitialized/stale hub far from car (>= 4.0 m, e.g. world origin) MUST fail loudly.
+  const double stale_origin_hub[3] = {0.0, 0.0, 0.0};
+  assert(!ComputeFh2WheelLocalCentre(chassis, stale_origin_hub, rx, ry, rz, local_c));
+  const double far_hub[3] = {chassis[0], chassis[1] + 4.1, chassis[2]};
+  assert(!ComputeFh2WheelLocalCentre(chassis, far_hub, rx, ry, rz, local_c));
+
+  // NC-L4-14d: Non-orthonormal or left-handed rotation basis MUST fail loudly.
+  const float bad_rx_lh[3] = {0.0f, 0.0f, 1.0f};  // det = -1
+  assert(!ComputeFh2WheelLocalCentre(chassis, hub_world, bad_rx_lh, ry, rz, local_c));
+  const float bad_rx_scaled[3] = {0.0f, 0.0f, -2.0f};
+  assert(!ComputeFh2WheelLocalCentre(chassis, hub_world, bad_rx_scaled, ry, rz, local_c));
+}
+
 }  // namespace
 
 int main() {
@@ -715,6 +769,7 @@ int main() {
   TestActiveAeroDeployAndNegativeControls();
   TestDiscreteWingDeployAndNegativeControls();
   TestRaceSteerWheelRadAndNegativeControls();
+  TestWheelLocalCentreSuspensionAndNegativeControls();
   std::cout << "fh2_car_l4_tests: all positive + negative control assertions passed.\n";
   return 0;
 }
