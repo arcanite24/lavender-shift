@@ -32,12 +32,14 @@
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/out/build/${presetName}",
+            "toolchainFile": "${sourceDir}/cmake/toolchains/linux-x86_64-sniper.cmake",
             "cacheVariables": {
-                "CMAKE_C_COMPILER": "clang-20",
-                "CMAKE_CXX_COMPILER": "clang++-20",
                 "CMAKE_C_FLAGS": "-msse4.1 -ffp-contract=off",
                 "CMAKE_CXX_FLAGS": "-msse4.1 -ffp-contract=off",
                 "LAVENDER_SHIFT_CPU_BASELINE": "sse4.1",
+                "REXGLUE_X86_64_CODE_MODEL": "small",
+                "REXSDK_DIR": "${sourceDir}/thirdparty/shiftglue-sdk",
+                "REXGLUE_USE_VULKAN": "ON",
                 "LAVENDER_SHIFT_GENERATED_ROOT": "${sourceDir}/.local/generated",
                 "LAVENDER_SHIFT_GENERATED_DIR": "${sourceDir}/.local/generated/default"
             },
@@ -84,11 +86,22 @@
         {
             "name": "linux-arm64-base",
             "hidden": true,
-            "inherits": "linux-base",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/${presetName}",
+            "toolchainFile": "${sourceDir}/cmake/toolchains/linux-aarch64-steamrt4.cmake",
             "cacheVariables": {
-                "CMAKE_C_FLAGS": "-march=armv8-a",
-                "CMAKE_CXX_FLAGS": "-march=armv8-a",
-                "LAVENDER_SHIFT_CPU_BASELINE": "armv8-a"
+                "CMAKE_C_FLAGS": "-ffp-contract=off",
+                "CMAKE_CXX_FLAGS": "-ffp-contract=off",
+                "LAVENDER_SHIFT_CPU_BASELINE": "armv8-a",
+                "REXSDK_DIR": "${sourceDir}/thirdparty/shiftglue-sdk",
+                "REXGLUE_USE_VULKAN": "ON",
+                "LAVENDER_SHIFT_GENERATED_ROOT": "${sourceDir}/.local/generated",
+                "LAVENDER_SHIFT_GENERATED_DIR": "${sourceDir}/.local/generated/default"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
             }
         },
         {

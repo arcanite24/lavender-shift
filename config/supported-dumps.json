@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "match": "exact_executable_sha256_and_size",
+    "unknown_dump_action": "reject",
+    "system_update_extraction": "skip",
+    "original_input_mutation": "never"
+  },
+  "dumps": [
+    {
+      "id": "forza-horizon-2-usa-7c7779d1-retail-base",
+      "status": "locally_verified_executables",
+      "platform": "Xbox 360",
+      "region": "USA",
+      "title_id": "4D530AA4",
+      "media_id": "7C7779D1",
+      "base_version": "0.0.0.12",
+      "languages": [
+        "English",
+        "Japanese",
+        "French",
+        "German",
+        "Spanish",
+        "Italian",
+        "Portuguese",
+        "Chinese",
+        "Polish",
+        "Russian"
+      ],
+      "extraction": {
+        "tool": "lavender_setup",
+        "skip_system_update": true,
+        "file_count": 2838,
+        "size_bytes": 7667377241
+      },
+      "executables": [
+        {
+          "guest_path": "default.xex",
+          "role": "entrypoint",
+          "size_bytes": 21807104,
+          "sha256": "516B04D7C69313CC581062E44030AF3636F689E7F09EED1A709E4319F031FEB7"
+        },
+        {
+          "guest_path": "XMediaFacade_default.xex",
+          "role": "candidate_module",
+          "size_bytes": 2662400,
+          "sha256": "1B0801641622F04390ECE6CDC0E2D1C0AF3AEE47CAD59EC5C4999A3A3EA56490"
+        },
+        {
+          "guest_path": "SpeechFacade_default.xex",
+          "role": "candidate_module",
+          "size_bytes": 2203648,
+          "sha256": "275ED7039B08F3D9BFB0FB690B641DC9D97323E73BCF7A4618C84C0306227878"
+        }
+      ]
+    }
+  ]
+}

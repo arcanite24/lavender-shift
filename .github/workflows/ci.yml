@@ -4,10 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   # The game itself needs the player's disc to build, so CI checks what it
-  # can without it: the repository boundary, the launcher and the scripts.
+  # can without it: the repository boundary, the launchers and the scripts.
   checks:
     runs-on: windows-latest
     steps:
@@ -26,7 +30,8 @@ jobs:
           }
           if ($failed) { exit 1 }
       - name: Python tools compile
-        run: python -m py_compile (Get-ChildItem tools -Filter *.py).FullName (Get-ChildItem tools/re -Filter *.py).FullName
+        shell: powershell
+        run: python -m py_compile (Get-ChildItem tools -Filter *.py).FullName (Get-ChildItem tools/re -Filter *.py).FullName (Get-ChildItem tools/tests -Filter *.py).FullName
       - name: FH2 symbol table up to date
         run: python tools/generate-fh2-symbols.py --check
       - name: Findings schema valid
@@ -35,11 +40,21 @@ jobs:
         run: python tools/check-markdown-links.py
       - name: Python unit tests
         run: python -m unittest discover -s tools/tests -p "test_*.py"
+      - name: Check launcher release contract
+        run: python tools/check-launcher.py
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
       - name: Launcher builds
         run: dotnet build launcher/LavenderShift.Launcher -c Release
+      - name: Linux and macOS launcher builds
+        shell: powershell
+        run: |
+          $desktop = 'launcher/LavenderShift.Launcher.Desktop/LavenderShift.Launcher.Desktop.csproj'
+          if (Test-Path -LiteralPath $desktop -PathType Leaf) {
+            dotnet build $desktop -c Release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   host-tests:
     # The C++ host tests and GPU plugin built without game files
@@ -63,3 +78,93 @@ jobs:
       - name: Build and run the host tests
         shell: powershell
         run: .\tools\ci-host-tests.ps1
+
+  linux-arm64:
+    # Linux AArch64: the runtime, GPU plugin and host tests built natively on
+    # an arm64 runner against the pinned LLVM and the Steam Runtime 4 arm64 SDK
+    # sysroot, as the linux-arm64 presets do, then the host tests run. No game files.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      LLVM_URL: https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/LLVM-20.1.8-Linux-ARM64.tar.xz
+      LLVM_SHA256: b855cc17d935fdd83da82206b7a7cfc680095efd1e9e8182c4a05e761958bef8
+      SYSROOT_URL: https://repo.steampowered.com/steamrt4/images/4.0.20261110.268882/com.valvesoftware.SteamRuntime.Sdk-arm64-steamrt4-sysroot.tar.gz
+      SYSROOT_SHA256: 3062a5a92c920e37bdcba9817a2b23a25d7da3f711a3e05ecbb51da091912657
+      LAVENDER_LINUX_TOOLCHAIN: ${{ github.workspace }}/.local/toolchain/linux-aarch64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install CMake, Ninja, pkg-config and wayland-scanner
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cmake ninja-build pkg-config libwayland-bin
+      - name: Fetch the pinned LLVM and the steamrt4 arm64 sysroot
+        run: |
+          tc="$LAVENDER_LINUX_TOOLCHAIN"
+          mkdir -p "$tc/llvm" "$tc/steamrt4-sdk" /tmp/dl
+          curl -fsSL -o /tmp/dl/llvm.tar.xz "$LLVM_URL"
+          echo "$LLVM_SHA256  /tmp/dl/llvm.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/dl/llvm.tar.xz -C "$tc/llvm" --strip-components=1
+          rm /tmp/dl/llvm.tar.xz
+          curl -fsSL -o /tmp/dl/sysroot.tar.gz "$SYSROOT_URL"
+          echo "$SYSROOT_SHA256  /tmp/dl/sysroot.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/dl/sysroot.tar.gz -C "$tc/steamrt4-sdk" --no-same-owner
+          rm /tmp/dl/sysroot.tar.gz
+          python3 - "$tc/steamrt4-sdk" <<'EOF'
+          import os, sys
+          from pathlib import Path
+          sysroot = Path(sys.argv[1])
+          fixed = 0
+          for directory, folders, files in os.walk(str(sysroot)):
+              for name in folders + files:
+                  path = Path(directory) / name
+                  if not path.is_symlink():
+                      continue
+                  target = os.readlink(str(path))
+                  if not target.startswith("/"):
+                      continue
+                  relative = os.path.relpath(str(sysroot) + target, directory)
+                  path.unlink()
+                  os.symlink(relative, str(path))
+                  fixed += 1
+          print(fixed, "links made relative")
+          EOF
+      - name: Configure for linux-arm64
+        run: >
+          cmake --preset linux-arm64-release -B out/build/linux-arm64-ci
+          -DLAVENDER_SHIFT_HOST_TESTS_ONLY=ON
+          -DPYTHON_EXECUTABLE=$(command -v python3)
+          -DPython3_EXECUTABLE=$(command -v python3)
+      - name: Build the runtime, GPU plugin and host tests
+        run: cmake --build out/build/linux-arm64-ci --target lavender_tests rexgpu-fh1
+      - name: Run the host tests
+        run: |
+          build=out/build/linux-arm64-ci
+          export LD_LIBRARY_PATH="$PWD/$build/rexglue-artifacts:$PWD/$build"
+          ctest --test-dir "$build" --output-on-failure
+
+  android:
+    # The Android runtime and GPU plugin cross-compiled with the pinned NDK,
+    # without game files: no generated code, no package.
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install the pinned NDK and Ninja
+        run: |
+          ndk=$(python3 -c "import json; print(json.load(open('config/android-toolchain.json'))['android_sdk']['ndk'])")
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build
+      - name: Configure for android-arm64
+        run: >
+          cmake --preset android-arm64-release -B out/build/android-ci
+          -DLAVENDER_SHIFT_HOST_TESTS_ONLY=ON
+          -DPYTHON_EXECUTABLE=$(command -v python3)
+          -DPython3_EXECUTABLE=$(command -v python3)
+      - name: Build the Android runtime and GPU plugin
+        run: cmake --build out/build/android-ci --target rexruntime rexgpu-fh1 -j 4

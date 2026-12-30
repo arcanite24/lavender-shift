@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "updates": [
+    {
+      "id": "forza-horizon-2-world-v2-54fd9324",
+      "status": "verified_tu2_target",
+      "title_id": "4D530AA4",
+      "media_id": "54FD9324",
+      "source_version": "00000009",
+      "target_version": "0000020C",
+      "package": {
+        "guest_path": "4D530AA4/000B0000/tu00000001_00000000",
+        "sha256": "DD30EB1C380D5F66C5FAFED6AB05D8708640C641D78B1665D2E6F056F54C6FF5",
+        "file_count": 44
+      },
+      "files": [
+        {
+          "guest_path": "default.xexp",
+          "size_bytes": 2131968,
+          "sha256": "7D7DD5DE3142CA10A1F20F202C4275CA3BD763117A59B7A6A65F364BF52296C9"
+        },
+        {
+          "guest_path": "media.zip",
+          "size_bytes": 3389718,
+          "sha256": "5DD17F689FFE6F4FFB74092C453ED0613ADD60F7B852EC9B6EAE0F92530382BB"
+        },
+        {
+          "guest_path": "SpeechFacade_default.xexp",
+          "size_bytes": 411648,
+          "sha256": "E524C76E947F34A822BB785FBF791A137C307DD0B34EF7CDE9E291F66F336B5F"
+        },
+        {
+          "guest_path": "XMediaFacade_default.xexp",
+          "size_bytes": 411648,
+          "sha256": "E629891D5697AEF11761225AC8C4BD51F41947E62DFABF9B405473623250BC1F"
+        }
+      ],
+      "verified_bases": [
+        {
+          "media_id": "7C7779D1",
+          "version": "0000000C",
+          "note": "STFS update published for media 54FD9324 (0.0.0.9); applies to the USA 0.0.0.12 disc (media 7C7779D1) producing 0.0.2.12 (default 368/368 pages, XMediaFacade 53/53 pages, SpeechFacade 44/46 pages).",
+          "modules": [
+            {
+              "guest_path": "default.xex",
+              "base_sha256": "516B04D7C69313CC581062E44030AF3636F689E7F09EED1A709E4319F031FEB7",
+              "image_sha256_prefix": "A9DEA6F1D1200AF8",
+              "pages": 368
+            },
+            {
+              "guest_path": "XMediaFacade_default.xex",
+              "base_sha256": "1B0801641622F04390ECE6CDC0E2D1C0AF3AEE47CAD59EC5C4999A3A3EA56490",
+              "pages": 53
+            },
+            {
+              "guest_path": "SpeechFacade_default.xex",
+              "base_sha256": "275ED7039B08F3D9BFB0FB690B641DC9D97323E73BCF7A4618C84C0306227878",
+              "pages": 46
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

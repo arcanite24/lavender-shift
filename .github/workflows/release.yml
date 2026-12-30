@@ -1,4 +1,4 @@
-name: Release
+name: Binary Release
 
 on:
   push:
@@ -9,149 +9,138 @@ permissions:
   contents: write
 
 jobs:
-  # RL-10 (docs/RELEASE_BACKLOG.md): the trimmed LLVM and the ShiftGlue kit,
-  # built here and attached to the release. The package job pins whatever
-  # was built in the payload's toolchain config; setup builds from source
-  # when an asset is missing, so a failed prebuilt job slows first setup
-  # down but does not block the release.
-  prebuilt-windows:
-    runs-on: windows-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - name: Prepare the toolchain
-        shell: powershell
-        run: ./tools/provision-toolchain.ps1
-      - name: Build the trimmed LLVM and the ShiftGlue kit
-        shell: powershell
-        env:
-          # rexruntime.dll links NVIDIA's static NGX (DLSS) loader, so a
-          # published kit is a binary release of it. The maintainer confirmed
-          # on 2026-11-10 that NVIDIA's approval covers it, as for Pinyon
-          # Shift's kit (docs/LEGAL.md); the repository variable stays as the
-          # switch to hold it back. The LLVM repack is published either way.
-          PUBLISH_KIT: ${{ vars.LAVENDER_SHIFT_PUBLISH_WINDOWS_KIT }}
-        run: |
-          . ./tools/release-common.ps1
-          $config = Get-LavenderReleaseToolchain
-          $output = Join-Path (Get-Location) '.artifacts/prebuilt'
-          [void](New-Item -ItemType Directory -Force -Path $output)
-          & (Get-LavenderPython) -I tools/repack-toolchain.py llvm --platform windows-x64 `
-            --source (Resolve-LavenderLocalPath -RelativePath $config.llvm.install_path) `
-            --version $config.llvm.version `
-            --output (Join-Path $output "llvm-$($config.llvm.version)-lavender1-windows-x64.zip")
-          if ($LASTEXITCODE -ne 0) { throw 'LLVM repack failed' }
-          if ($env:PUBLISH_KIT -eq 'true') {
-            $revision = $config.rexglue.revision.Substring(0, 12)
-            ./tools/build-shiftglue-kit.ps1 -BuildRoot (Join-Path $env:RUNNER_TEMP 'kit') `
-              -Output (Join-Path $output "shiftglue-kit-$revision-windows-x64.zip")
-          }
-      - uses: actions/upload-artifact@v7
-        with:
-          name: prebuilt-windows
-          path: .artifacts/prebuilt/
-
-  # The Android shell (tools/lavender_android.py shell): ShiftGlue built for
-  # Android, libadrenotools' hooks, and the app's linked resources and
-  # classes.dex, as Pinyon Shift's TP-5. With it a player's Android build
-  # compiles only the game's code and needs only the NDK (no JDK). Nothing
-  # game-derived.
-  prebuilt-android:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Install the pinned Android packages and Ninja
-        run: |
-          packages=$(python3 -c "import json; print(' '.join(json.load(open('config/android-toolchain.json'))['android_sdk']['packages']))")
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install $packages > /dev/null
-          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
-      - name: Build the Android shell
-        run: |
-          revision=$(python3 -c "import json; print(json.load(open('config/release-toolchain.json'))['rexglue']['revision'][:12])")
-          python3 tools/lavender_android.py shell --jobs 4 \
-            --output ".artifacts/prebuilt/android-shell-$revision-android-arm64.tar.xz"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: prebuilt-android
-          path: .artifacts/prebuilt/
-
-  # RL-7: the tag's launcher ZIP (launcher plus a git archive of the tagged
-  # commit, with the prebuilt assets pinned) and its SHA-256, attached to a
-  # draft release with those assets. Publishing the draft stays a manual step.
-  package:
-    needs: [prebuilt-windows, prebuilt-android]
+  # Packages the compiled Windows x64 runtime (lavender_shift.exe + Shift Engine
+  # render/audio DLLs + facade DLLs + archive extractor) with the WPF Launcher v2
+  # and recomplauncher.json (Quiver / RecompLauncher Easy Setup).
+  release-windows:
+    if: github.event.repository.visibility == 'public'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: true
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
-      - name: Repository boundary
+      - name: Verify public source boundary
         shell: powershell
-        run: ./tools/check-repository-boundary.ps1
-      # Outside the checkout: the payload is HEAD, and the boundary check
-      # would refuse the archives in the working tree.
-      - uses: actions/download-artifact@v7
-        continue-on-error: true
-        with:
-          pattern: prebuilt-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/prebuilt
-      - name: Package
-        id: package
+        run: .\tools\check-repository-boundary.ps1
+      - name: Verify release tag and branch ancestry
+        if: startsWith(github.ref, 'refs/tags/')
         shell: powershell
         run: |
-          $arguments = @{ OutputDirectory = 'out/release' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and (Test-Path "$env:RUNNER_TEMP/prebuilt/*.json")) {
-            $arguments.PrebuiltAssets = Join-Path $env:RUNNER_TEMP 'prebuilt'
-            $arguments.ReleaseBaseUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME"
-          }
-          $result = ./tools/package-release.ps1 @arguments
-          $result | Format-List | Out-Host
-          $version = 'v' + $result.version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $version) {
-            throw "Tag $env:GITHUB_REF_NAME does not match the launcher version $version"
-          }
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "zip=$($result.release)" >> $env:GITHUB_OUTPUT
-          "sha256=$($result.sha256)" >> $env:GITHUB_OUTPUT
-      # The Apple silicon package (docs/MACOS.md): the tagged source with LF
-      # endings; its tools/lavender_mac.py setup fetches the pinned ShiftGlue
-      # and builds on the player's Mac.
-      - name: Package for macOS
-        id: package-macos
-        shell: bash
-        run: |
-          version='${{ steps.package.outputs.version }}'
-          name="LavenderShift-${version#v}-macos-arm64"
-          mkdir -p out/release
-          # One folder name for every version, so a newer release extracts
-          # over the old one and setup reuses its files.
-          git -c core.autocrlf=false archive --format=tar.gz --prefix="LavenderShift-macos-arm64/" -o "out/release/$name.tar.gz" HEAD
-          (cd out/release && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
-          echo "tarball=out/release/$name.tar.gz" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(cut -d' ' -f1 "out/release/$name.tar.gz.sha256")" >> "$GITHUB_OUTPUT"
-      # A manual run (workflow_dispatch) is a dry run: it builds the prebuilt
-      # assets and the launcher ZIP as artifacts, and drafts nothing.
-      - name: Draft release
-        if: github.ref_type == 'tag'
+          python tools/verify-release-tag.py --tag "${{ github.ref_name }}" --main-ref "refs/remotes/origin/main"
+      - name: Verify Windows runtime binaries
         shell: powershell
         env:
-          GH_TOKEN: ${{ github.token }}
+          RUNTIME_DIR: ${{ vars.LAVENDER_SHIFT_WINDOWS_RUNTIME_DIR || 'out/build/win-amd64-release' }}
         run: |
-          $zip = '${{ steps.package.outputs.zip }}'
-          # The prebuilt assets the payload pins; their .json sidecars stay out.
-          $assets = @(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'prebuilt') -File -ErrorAction SilentlyContinue |
-            Where-Object Extension -ne '.json' | ForEach-Object FullName)
-          $mac = '${{ steps.package-macos.outputs.tarball }}'
-          $notes = "SHA-256 of $([IO.Path]::GetFileName($zip)): ${{ steps.package.outputs.sha256 }}`nSHA-256 of $([IO.Path]::GetFileName($mac)): ${{ steps.package-macos.outputs.sha256 }}`n`nYou need your own Forza Horizon 2 USA disc image and title update v2. Windows: a CPU with AVX2 (Intel Haswell, AMD Zen or newer); see the README for setup. Mac with Apple silicon: see docs/MACOS.md (Terminal setup)."
-          gh release create '${{ steps.package.outputs.version }}' $zip "$zip.sha256" $mac "$mac.sha256" @assets --draft --title 'Lavender Shift ${{ steps.package.outputs.version }}' --notes $notes
+          if (-not (Test-Path -LiteralPath (Join-Path $env:RUNTIME_DIR 'lavender_shift.exe'))) {
+            throw "Expected pre-built runtime directory at $env:RUNTIME_DIR containing lavender_shift.exe and companion DLLs."
+          }
+      - name: Package Windows binary release
+        shell: powershell
+        env:
+          RUNTIME_DIR: ${{ vars.LAVENDER_SHIFT_WINDOWS_RUNTIME_DIR || 'out/build/win-amd64-release' }}
+        run: .\tools\package-launcher.ps1 -RuntimeDir $env:RUNTIME_DIR
+      - name: Validate launcher and manifest
+        run: python tools/check-launcher.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LavenderShift-Launcher-windows-x64
+          path: |
+            .artifacts/LavenderShift-Launcher.zip
+            .artifacts/LavenderShift-Launcher.zip.sha256
+
+  release-linux:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+      - name: Package Linux binary release
+        env:
+          RUNTIME_DIR: ${{ vars.LAVENDER_SHIFT_LINUX_RUNTIME_DIR || 'out/build/linux-amd64-release' }}
+        run: python3 tools/package-launcher.py --platform linux-x64 --runtime-dir "$RUNTIME_DIR"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LavenderShift-Launcher-linux-x86_64
+          path: |
+            .artifacts/LavenderShift-Launcher-linux-x86_64.tar.gz
+            .artifacts/LavenderShift-Launcher-linux-x86_64.tar.gz.sha256
+
+  release-macos:
+    if: github.event.repository.visibility == 'public'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+      - name: Package macOS binary release
+        env:
+          RUNTIME_DIR: ${{ vars.LAVENDER_SHIFT_MACOS_RUNTIME_DIR || 'out/build/mac-arm64-release' }}
+        run: python3 tools/package-launcher.py --platform osx-arm64 --runtime-dir "$RUNTIME_DIR"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LavenderShift-Launcher-macos-arm64
+          path: |
+            .artifacts/LavenderShift-Launcher-macos-arm64.zip
+            .artifacts/LavenderShift-Launcher-macos-arm64.zip.sha256
+
+  publish-release:
+    if: >-
+      ${{ !cancelled() && startsWith(github.ref, 'refs/tags/')
+      && needs.release-windows.result == 'success' }}
+    needs: [release-windows, release-linux, release-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: LavenderShift-Launcher-*
+          path: .artifacts
+          merge-multiple: true
+      - name: Attach tagged binary release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(python3 -c "import json;print(json.load(open('config/release.json'))['version'])")
+          channel=$(python3 -c "import json;print(json.load(open('config/release.json'))['channel'])")
+          arguments=(release create "$RELEASE_TAG"
+            .artifacts/LavenderShift-Launcher.zip
+            .artifacts/LavenderShift-Launcher.zip.sha256
+            --verify-tag)
+          for extra in \
+            .artifacts/LavenderShift-Launcher-linux-x86_64.tar.gz \
+            .artifacts/LavenderShift-Launcher-linux-x86_64.tar.gz.sha256 \
+            .artifacts/LavenderShift-Launcher-linux-arm64.tar.gz \
+            .artifacts/LavenderShift-Launcher-linux-arm64.tar.gz.sha256 \
+            .artifacts/LavenderShift-Launcher-macos-arm64.zip \
+            .artifacts/LavenderShift-Launcher-macos-arm64.zip.sha256 \
+            .artifacts/LavenderShift-Launcher-macos-x86_64.zip \
+            .artifacts/LavenderShift-Launcher-macos-x86_64.zip.sha256; do
+            if [ -f "$extra" ]; then
+              arguments+=("$extra")
+            fi
+          done
+          notes="docs/releases/$version.md"
+          if [ -f "$notes" ]; then
+            arguments+=(--notes-file "$notes" --title "$(head -n1 "$notes" | sed 's/^#\s*//')")
+          else
+            arguments+=(--generate-notes)
+          fi
+          case "$channel" in
+            preview) arguments+=(--prerelease) ;;
+            stable) ;;
+            *) echo "Unsupported release channel: $channel"; exit 1 ;;
+          esac
+          gh "${arguments[@]}"

@@ -1,0 +1,131 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Forza Horizon 2 (Lavender Shift)",
+  "repo": "arcanite24/lavender-shift",
+  "game": {
+    "kind": "folder",
+    "label": "Folder containing Forza Horizon 2 (USA, 4D530AA4) ISO (or extracted disc) and Title Update v2 (54FD9324 / tu00000001_00000000)"
+  },
+  "prepare": {
+    "program": ["LavenderShiftLauncher.exe", "LavenderShiftLauncher"],
+    "args": ["--recomplauncher-prepare", "{game}"],
+    "label": "Verifying and extracting Forza Horizon 2 (USA) + Title Update v2...",
+    "timeout": 600,
+    "done": [
+      "{install}/data/game/disc/default.xex",
+      "{install}/data/title-update-v2/media.zip"
+    ]
+  },
+  "start": {
+    "program": ["LavenderShiftLauncher.exe", "LavenderShiftLauncher"],
+    "args": ["--play"]
+  },
+  "saves": [
+    "{install}/data/user"
+  ],
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [
+        { "path": "{install}/data/config/lavender_shift.toml" }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "display_mode",
+      "label": "Display Mode",
+      "in": "main",
+      "choices": [
+        { "label": "Borderless", "set": { "display_mode": "borderless", "fullscreen": true } },
+        { "label": "Fullscreen", "set": { "display_mode": "fullscreen", "fullscreen": true } },
+        { "label": "Windowed", "set": { "display_mode": "windowed", "fullscreen": false } }
+      ],
+      "defaults": { "display_mode": "borderless", "fullscreen": true }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "in": "main",
+      "choices": [
+        { "label": "On", "set": { "vsync": true } },
+        { "label": "Off", "set": { "vsync": false } }
+      ],
+      "defaults": { "vsync": true }
+    },
+    {
+      "id": "target_resolution",
+      "label": "Target Resolution",
+      "in": "main",
+      "choices": [
+        { "label": "Desktop Native", "set": { "lavender_native_target_width": 0, "lavender_native_target_height": 0 } },
+        { "label": "1920x1080", "set": { "lavender_native_target_width": 1920, "lavender_native_target_height": 1080 } },
+        { "label": "2560x1440", "set": { "lavender_native_target_width": 2560, "lavender_native_target_height": 1440 } },
+        { "label": "3840x2160", "set": { "lavender_native_target_width": 3840, "lavender_native_target_height": 2160 } }
+      ],
+      "defaults": { "lavender_native_target_width": 0, "lavender_native_target_height": 0 }
+    },
+    {
+      "id": "native_quality",
+      "label": "Native Quality Preset",
+      "in": "main",
+      "choices": [
+        { "label": "Retail Pure", "set": { "lavender_native_renderer_quality": 4 } },
+        { "label": "Low", "set": { "lavender_native_renderer_quality": 0 } },
+        { "label": "Medium", "set": { "lavender_native_renderer_quality": 1 } },
+        { "label": "High", "set": { "lavender_native_renderer_quality": 2 } },
+        { "label": "Ultra", "set": { "lavender_native_renderer_quality": 3 } },
+        { "label": "Next-Gen", "set": { "lavender_native_renderer_quality": 6 } }
+      ],
+      "defaults": { "lavender_native_renderer_quality": 4 }
+    },
+    {
+      "id": "renderer",
+      "label": "Renderer",
+      "in": "main",
+      "choices": [
+        { "label": "Native ForzaTech", "set": { "lavender_native_renderer": "native" } },
+        { "label": "Xenos Legacy", "set": { "lavender_native_renderer": "xenos" } }
+      ],
+      "defaults": { "lavender_native_renderer": "native" }
+    },
+    {
+      "id": "upscaler",
+      "label": "Upscaler",
+      "in": "main",
+      "choices": [
+        { "label": "Bilinear", "set": { "present_effect": "bilinear" } },
+        { "label": "CAS", "set": { "present_effect": "cas" } },
+        { "label": "FSR 1", "set": { "present_effect": "fsr" } },
+        { "label": "FSR 2", "set": { "present_effect": "fsr2" } },
+        { "label": "FSR 3", "set": { "present_effect": "fsr3" } },
+        { "label": "DLSS", "set": { "present_effect": "dlss" } }
+      ],
+      "defaults": { "present_effect": "bilinear" }
+    },
+    {
+      "id": "fps_limit",
+      "label": "FPS Limit",
+      "in": "main",
+      "choices": [
+        { "label": "Unlocked", "set": { "host_present_fps_limit": 0 } },
+        { "label": "60 FPS", "set": { "host_present_fps_limit": 60 } },
+        { "label": "120 FPS", "set": { "host_present_fps_limit": 120 } },
+        { "label": "144 FPS", "set": { "host_present_fps_limit": 144 } }
+      ],
+      "defaults": { "host_present_fps_limit": 0 }
+    },
+    {
+      "id": "native_audio",
+      "label": "Native Audio",
+      "in": "main",
+      "choices": [
+        { "label": "On", "set": { "lavender_native_audio": true } },
+        { "label": "Off", "set": { "lavender_native_audio": false } }
+      ],
+      "defaults": { "lavender_native_audio": true }
+    }
+  ]
+}

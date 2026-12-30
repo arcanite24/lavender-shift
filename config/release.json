@@ -1,0 +1,8 @@
+{
+  "schema_version": 2,
+  "version": "1.0.0-rc1",
+  "channel": "preview",
+  "release_kind": "binary",
+  "product": "lavender_shift",
+  "repository": "https://github.com/arcanite24/lavender-shift"
+}

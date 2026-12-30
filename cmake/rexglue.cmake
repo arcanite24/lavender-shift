@@ -203,6 +203,8 @@ elseif(LAVENDER_SHIFT_SHIFTGLUE_KIT)
     # the kit and for the dependencies its package finds through its prefix.
     set(_lavender_find_root_mode "${CMAKE_FIND_ROOT_PATH_MODE_PACKAGE}")
     set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
+    include("${CMAKE_CURRENT_LIST_DIR}/LavenderShiftKitPackages.cmake")
+    lavender_shift_use_kit_packages("${LAVENDER_SHIFT_SHIFTGLUE_KIT}")
     find_package(rexglue CONFIG REQUIRED NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH
         PATHS "${LAVENDER_SHIFT_SHIFTGLUE_KIT}")
     set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE "${_lavender_find_root_mode}")
