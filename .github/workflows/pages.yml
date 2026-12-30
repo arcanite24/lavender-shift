@@ -1,0 +1,61 @@
+name: Docs site
+
+# Builds site/ from main and publishes it to GitHub Pages. A release
+# rebuilds it so the overview's download link names the new version.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+      # The reverse-engineering pages render docs/findings/*.toml directly
+      # along with the FH2 TU2 symbol table and hook comments.
+      - "docs/findings/**"
+      - "config/fh2-symbols.toml"
+      - "config/analysis/default.toml"
+      - "src/mod/fh2_symbols.inc"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build and validate the site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python -m pip install -r site/requirements.txt
+          python site/build.py --out _site
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

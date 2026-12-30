@@ -1,0 +1,154 @@
+# Feature status tables for Lavender Shift (Forza Horizon 2, Xbox 360 TU2 0.0.2.12).
+# site/build.py renders this file where site/pages/features.md says {{features}}.
+#
+# Each platform cell starts with one of:
+#   "yes"      supported
+#   "partly"   supported with a limit, explained after a colon
+#   "not yet"  planned or missing
+#   "n/a"      does not apply
+
+platforms = ["Windows", "Linux and Steam Deck", "macOS", "Android"]
+
+# Table 1: Lavender Shift compared with Xbox 360.
+[[original]]
+feature = "3D Renderer"
+link = "internals.md#native-forzatech-vulkan-13-renderer"
+xbox = "Xenos D3D9 at 1280 × 720, 30 fps"
+lavender = "Promoted **Native ForzaTech Vulkan 1.3** renderer (ABI v30, Stage 4) with Retail Pure defaults, automatic `HardwareProfile` GPU tier detection, warm `VkPipelineCache`, and native WMV9 FMV; Xenos fallback retained for `--lavender_native_renderer=xenos` bisecting and lockstep compare (`1..5`, F12)"
+
+[[original]]
+feature = "Resolution & Upscaling"
+link = "settings.md#graphics-and-upscaling"
+xbox = "1280 × 720 fixed"
+lavender = "1x to 4x internal resolution; unified F6 > **GRAPHICS** upscalers (Native TAA, CAS, FSR 1/2/3, NVIDIA DLSS on RTX, Intel XeSS), FSR 3 frame generation, and Hor+ ultrawide with a 16:9 HUD"
+
+[[original]]
+feature = "Frame Rate"
+link = "settings.md#graphics-and-upscaling"
+xbox = "30 fps"
+lavender = "60 or 120 fps at accurate simulation speed, plus host-paced crowd and animated camera steps"
+
+[[original]]
+feature = "UI & Menus (UI4)"
+link = "internals.md#zero-xenos-ui4-bridge"
+xbox = "Anark UI4 on Xenos"
+lavender = "Zero-Xenos UI4 bridge: native UI4 command recorder, texture registry, baked liveries, profile thumbnails, and HostUI in-game menus in the game's own vector fonts"
+
+[[original]]
+feature = "Audio Engine"
+link = "internals.md#native-forzatech-audio-bridge"
+xbox = "FMOD over XAudio2"
+lavender = "Native ForzaTech Audio bridge (ABI v10) with live sound mix (engine, other cars, tyres, wind, ambience, music, compressor), custom music playback, and host-native FMOD DSP/reverb/stereo paths"
+
+[[original]]
+feature = "HDR"
+link = "settings.md#display-and-hdr"
+xbox = "No"
+lavender = "HDR output with automatic Windows display HDR toggle (`lavender_windows_hdr`) and gamma-ramp preservation"
+
+[[original]]
+feature = "Camera & Head Tracking"
+link = "settings.md#camera-and-gameplay"
+xbox = "Stock cameras"
+lavender = "Live camera editor (height, distance, FOV, stiffness), built-in immersive camera motion, and OpenTrack head tracking"
+
+[[original]]
+feature = "Cheats & Trainer"
+link = "settings.md#cheats"
+xbox = "None"
+lavender = "Unified live Cheats menu (<kbd>F7</kbd> / <kbd>F10</kbd>, enabled by default): credits, fame/popularity, 5 wristbands, skill chain boost & endless chain, repair/wash, no damage, speed boost, instant stop, flip/unstick, freeze car/AI, fast travel anywhere, treasure map, token unlocks, free camera, time of day, any-car events, and no trailing AI catch-up"
+
+[[original]]
+feature = "Achievements"
+link = "settings.md#achievements-and-saves"
+xbox = "Xbox 360 dashboard list"
+lavender = "46 achievements (1000G, 5 wristbands, 37 offline-unlockable for 750G) with progress bars, tracked HUD chip, and unlock toast with FH2's `HZ2_SFX_HUD_Notification_GenericOn_01` audio cue"
+
+[[original]]
+feature = "Modding & Native Mod ABI"
+link = "internals.md#modding-and-native-c-mod-abi"
+xbox = "No"
+lavender = "Native C Mod ABI v1 (`include/lavender_mod.h`), `ui_strings` slack-allocated `.str` table overrides, `patches.toml` non-destructive XML edits, `game/` VFS overlay with integrity-check bypass for overridden files, plus `textures/` and `shaders/` overrides"
+
+[[original]]
+feature = "Saves & Telemetry"
+link = "settings.md#achievements-and-saves"
+xbox = "Console storage only"
+lavender = "Automatic save backups, cross-device save sync (PC ↔ Android), PNG photo export, and Forza Data Out UDP telemetry"
+
+[[original]]
+feature = "Binary Releases & Setup"
+link = "install.md"
+xbox = "Retail disc"
+lavender = "Prebuilt launcher & runtime releases on GitHub Releases; imports your USA disc (`.iso`) and Title Update v2 (`0.0.2.12`) locally"
+
+# Table 2: features by platform.
+[[platform]]
+feature = "Native ForzaTech Vulkan 1.3 Renderer (ABI v30)"
+link = "internals.md#native-forzatech-vulkan-13-renderer"
+cells = [
+  "yes: default Stage 4 renderer",
+  "partly: Vulkan 1.3 backend; qualification in progress",
+  "partly: MoltenVK backend; qualification in progress",
+  "partly: Vulkan 1.3 on Snapdragon 8 Gen 2+ handhelds",
+]
+
+[[platform]]
+feature = "Native ForzaTech Audio (ABI v10)"
+link = "internals.md#native-forzatech-audio-bridge"
+cells = ["yes", "partly: builds on Linux", "partly: builds on macOS", "partly: Android shared library"]
+
+[[platform]]
+feature = "Zero-Xenos UI4 Bridge"
+link = "internals.md#zero-xenos-ui4-bridge"
+cells = ["yes", "partly: shared Vulkan path", "partly: shared Vulkan path", "partly: shared Vulkan path"]
+
+[[platform]]
+feature = "Binary Releases & Launcher"
+link = "install.md"
+cells = [
+  "yes: Windows x64 ZIP with `LavenderShiftLauncher.exe`",
+  "partly: source build and Linux CI packaging",
+  "partly: source build and Apple Silicon packaging",
+  "partly: APK built from the PC launcher and transferred over Wi-Fi or USB",
+]
+
+[[platform]]
+feature = "Unified Upscalers & Frame Gen"
+link = "settings.md#graphics-and-upscaling"
+cells = [
+  "yes: Native TAA, CAS, FSR 1/2/3, DLSS (RTX), XeSS, FSR 3 FG",
+  "yes: Native TAA, CAS, FSR 1/2/3",
+  "yes: Native TAA, CAS, FSR 1",
+  "partly: resolution scale and CAS/FSR 1",
+]
+
+[[platform]]
+feature = "Unified Live Cheats (F7 / F10)"
+link = "settings.md#cheats"
+cells = ["yes", "yes", "yes", "yes"]
+
+[[platform]]
+feature = "Achievements (46 / 1000G) & Audio Cue"
+link = "settings.md#achievements-and-saves"
+cells = ["yes", "yes", "yes", "yes"]
+
+[[platform]]
+feature = "Native C Mod ABI v1 & ui_strings"
+link = "internals.md#modding-and-native-c-mod-abi"
+cells = ["yes", "yes", "yes", "partly: asset and `patches.toml` mods shared from PC"]
+
+[[platform]]
+feature = "Save Backups & Cross-Device Sync"
+link = "settings.md#achievements-and-saves"
+cells = ["yes", "yes", "yes", "yes"]
+
+[[platform]]
+feature = "Controllers, Keyboard & Touch"
+link = "settings.md#controls-and-input"
+cells = ["yes: XInput, SDL, DualSense, keyboard/mouse", "yes: SDL, Steam Input, keyboard/mouse", "yes: SDL, keyboard/mouse", "yes: controllers and on-screen touch pad"]
+
+[[platform]]
+feature = "Diagnostics, Frame Inspector & CPU Profiler"
+link = "troubleshooting.md"
+cells = ["yes", "partly: Vulkan desktop tools", "partly: Vulkan desktop tools", "n/a"]

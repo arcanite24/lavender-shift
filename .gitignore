@@ -11,3 +11,6 @@ launcher/**/obj/
 __pycache__/
 # Prebuilt native Android shared libraries staged during APK builds.
 android/libs/
+# Generated static documentation site output and local release packages.
+site/_build/
+.artifacts/
