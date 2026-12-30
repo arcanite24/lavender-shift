@@ -2598,12 +2598,9 @@ void ExecuteElidedLiverySingle(PPCContext& ctx, uint8_t* base, uint32_t mgr_va, 
     auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();\
     if (ui4.IsCaptureOrElideActive()) {                                                     \
       ::lavender_shift::guest_native::ui4_passive::observer_fn(ctx, base);                  \
-      if (ui4.ShouldElideGuestUi4Draw(                                                      \
-              ::lavender_shift::native_renderer::forzatech_bridge::IsNativeActive())) {     \
-        ui4.RecordGuestUi4DrawElided();                                                     \
+      if (ui4.ShouldElideXenosUi4Draw()) {                                                  \
         return;                                                                             \
       }                                                                                     \
-      ui4.RecordGuestUi4DrawSubmitted();                                                    \
     }                                                                                       \
     __imp__sub_##tu2_hex(ctx, base);                                                        \
   }
@@ -2612,13 +2609,8 @@ void ExecuteElidedLiverySingle(PPCContext& ctx, uint8_t* base, uint32_t mgr_va, 
   extern "C" REX_FUNC(__imp__sub_##tu2_hex);                                                \
   extern "C" REX_FUNC(sub_##tu2_hex) {                                                      \
     auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();\
-    if (ui4.ShouldElideGuestUi4Draw(                                                        \
-            ::lavender_shift::native_renderer::forzatech_bridge::IsNativeActive())) {       \
-      ui4.RecordGuestUi4DrawElided();                                                       \
+    if (ui4.IsCaptureOrElideActive() && ui4.ShouldElideXenosUi4Draw()) {                    \
       return;                                                                               \
-    }                                                                                       \
-    if (ui4.IsCaptureOrElideActive()) {                                                     \
-      ui4.RecordGuestUi4DrawSubmitted();                                                    \
     }                                                                                       \
     __imp__sub_##tu2_hex(ctx, base);                                                        \
   }
@@ -2734,14 +2726,11 @@ extern "C" REX_FUNC(sub_82789198) {
     if (ctx.r4.s32 == 0) {
       ::lavender_shift::guest_native::ui4_passive::ObserveMapRenderer(ctx, base);
     }
-    if (ui4.ShouldElideGuestUi4Draw(
-            ::lavender_shift::native_renderer::forzatech_bridge::IsNativeActive())) {
-      ui4.RecordGuestUi4DrawElided();
+    if (ui4.ShouldElideXenosUi4Draw()) {
       ::lavender_shift::guest_native::ui4_passive::ResetMapRendererElidedState(
           ctx.r3.u32, ctx.r4.s32, base);
       return;
     }
-    ui4.RecordGuestUi4DrawSubmitted();
   }
   __imp__sub_82789198(ctx, base);
 }
@@ -2768,17 +2757,13 @@ extern "C" REX_FUNC(sub_82E247E0) {
 extern "C" REX_FUNC(__imp__sub_82E24830);
 extern "C" REX_FUNC(sub_82E24830) {
   auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
-  if (ui4.IsCaptureOrElideActive() &&
-      ui4.ShouldElideGuestUi4Draw(
-          ::lavender_shift::native_renderer::forzatech_bridge::IsNativeActive())) {
-    ui4.RecordGuestUi4DrawElided();
+  if (ui4.IsCaptureOrElideActive() && ui4.ShouldElideXenosUi4Draw()) {
     ::lavender_shift::guest_native::ui4_passive::ExecuteElidedLiveryVector(ctx, base,
                                                                            ctx.r3.u32 + 4u);
     return;
   }
   if (ui4.IsCaptureOrElideActive()) {
     ::lavender_shift::guest_native::ui4_passive::ObserveLiveryRender(ctx, base);
-    ui4.RecordGuestUi4DrawSubmitted();
   }
   __imp__sub_82E24830(ctx, base);
   if (ui4.IsCaptureOrElideActive()) {
@@ -2789,10 +2774,7 @@ extern "C" REX_FUNC(sub_82E24830) {
 extern "C" REX_FUNC(__imp__sub_82E248C8);
 extern "C" REX_FUNC(sub_82E248C8) {
   auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
-  if (ui4.IsCaptureOrElideActive() &&
-      ui4.ShouldElideGuestUi4Draw(
-          ::lavender_shift::native_renderer::forzatech_bridge::IsNativeActive())) {
-    ui4.RecordGuestUi4DrawElided();
+  if (ui4.IsCaptureOrElideActive() && ui4.ShouldElideXenosUi4Draw()) {
     ::lavender_shift::guest_native::ui4_passive::ExecuteElidedLiveryVector(ctx, base,
                                                                            ctx.r3.u32 + 40u);
     return;
@@ -2806,10 +2788,7 @@ extern "C" REX_FUNC(sub_82E248C8) {
 extern "C" REX_FUNC(__imp__sub_82E24970);
 extern "C" REX_FUNC(sub_82E24970) {
   auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
-  if (ui4.IsCaptureOrElideActive() &&
-      ui4.ShouldElideGuestUi4Draw(
-          ::lavender_shift::native_renderer::forzatech_bridge::IsNativeActive())) {
-    ui4.RecordGuestUi4DrawElided();
+  if (ui4.IsCaptureOrElideActive() && ui4.ShouldElideXenosUi4Draw()) {
     ::lavender_shift::guest_native::ui4_passive::ExecuteElidedLiverySingle(
         ctx, base, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
     return;
@@ -2823,10 +2802,7 @@ extern "C" REX_FUNC(sub_82E24970) {
 extern "C" REX_FUNC(__imp__sub_82E24A00);
 extern "C" REX_FUNC(sub_82E24A00) {
   auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
-  if (ui4.IsCaptureOrElideActive() &&
-      ui4.ShouldElideGuestUi4Draw(
-          ::lavender_shift::native_renderer::forzatech_bridge::IsNativeActive())) {
-    ui4.RecordGuestUi4DrawElided();
+  if (ui4.IsCaptureOrElideActive() && ui4.ShouldElideXenosUi4Draw()) {
     ::lavender_shift::guest_native::ui4_passive::ExecuteElidedLiverySingle(
         ctx, base, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, /*use_node_lookup=*/true,
         /*call_mgr_cb=*/true);
@@ -2841,10 +2817,7 @@ extern "C" REX_FUNC(sub_82E24A00) {
 extern "C" REX_FUNC(__imp__sub_82E21C58);
 extern "C" REX_FUNC(sub_82E21C58) {
   auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
-  if (ui4.IsCaptureOrElideActive() &&
-      ui4.ShouldElideGuestUi4Draw(
-          ::lavender_shift::native_renderer::forzatech_bridge::IsNativeActive())) {
-    ui4.RecordGuestUi4DrawElided();
+  if (ui4.IsCaptureOrElideActive() && ui4.ShouldElideXenosUi4Draw()) {
     ::lavender_shift::guest_native::ui4_passive::ExecuteElidedLiverySingle(
         ctx, base, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, /*use_node_lookup=*/true,
         /*call_mgr_cb=*/false);
@@ -2865,9 +2838,7 @@ extern "C" REX_FUNC(sub_827D4A78) {
   auto& ui4 = ::lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance();
   if (ui4.IsCaptureOrElideActive()) {
     ::lavender_shift::guest_native::ui4_passive::ObservePresentationRtt(ctx, base);
-    if (ui4.ShouldElideGuestUi4Draw(
-            ::lavender_shift::native_renderer::forzatech_bridge::IsNativeActive())) {
-      ui4.RecordGuestUi4DrawElided();
+    if (ui4.ShouldElideXenosUi4Draw()) {
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
       const uint32_t r5_va = ctx.r5.u32;
       const uint32_t r6_va = ctx.r6.u32;
@@ -2884,7 +2855,6 @@ extern "C" REX_FUNC(sub_827D4A78) {
 #endif
       return;
     }
-    ui4.RecordGuestUi4DrawSubmitted();
   }
   __imp__sub_827D4A78(ctx, base);
 }

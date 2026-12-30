@@ -3320,6 +3320,12 @@ class BridgeState {
         ui4_bridge::Ui4PassiveBridge::Instance().SetUserDataRoot(cache_parent.parent_path());
       }
     }
+    const bool want_zero_xenos_boot =
+        (REXCVAR_GET(lavender_native_renderer) == "native") &&
+        (REXCVAR_GET(lavender_native_renderer_compare) == 0u) &&
+        !IsParityBundleConfigured() &&
+        ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled();
+    SyncReadbackTargetsForZeroXenos(want_zero_xenos_boot);
     if (!gs) return;
     rex::system::NativeSceneBridge bridge{};
     bridge.user = this;
@@ -3337,6 +3343,7 @@ class BridgeState {
     g_full_bypass_active.store(false, std::memory_order_release);
     g_pure_driving_active.store(false, std::memory_order_release);
     ui4_bridge::Ui4PassiveBridge::Instance().SetNativeExecutorReady(false);
+    SyncReadbackTargetsForZeroXenos(false);
     if (gs) {
       gs->SetNativeFullBypassActive(false);
       gs->SetNative3dBypassActive(false);
@@ -3381,6 +3388,7 @@ class BridgeState {
           stage4_exit_hold_seq_.store(seq, std::memory_order_release);
         }
       }
+      SyncReadbackTargetsForZeroXenos(false);
       SetBypassState(false, false);
       g_pure_driving_active.store(false, std::memory_order_release);
       lavender_shift::native_audio::forzatech_audio_bridge::NotifyNotDriving();
@@ -3414,6 +3422,7 @@ class BridgeState {
           stage4_exit_hold_seq_.store(seq, std::memory_order_release);
         }
       }
+      SyncReadbackTargetsForZeroXenos(false);
       SetBypassState(false, false);
       g_pure_driving_active.store(false, std::memory_order_release);
       lavender_shift::diagnostics::RecordProfilerFrame(seq, float(cap_ms), false);
@@ -3522,7 +3531,8 @@ class BridgeState {
         REXCVAR_GET(lavender_native_renderer) == "native",
         g_renderer_ready.load(std::memory_order_acquire),
         ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled(),
-        compare_mode, cap_active, parity_lockstep);
+        compare_mode, cap_active, parity_lockstep || IsParityBundleConfigured());
+    SyncReadbackTargetsForZeroXenos(ui4_zero_xenos);
     const bool want_native_present =
         snap.valid_3d && ready_for_native && (entry_stable_frames_ >= 1u);
     const bool can_bypass =
@@ -3530,9 +3540,10 @@ class BridgeState {
         ((compare_mode == 0u || compare_mode == 4u || compare_mode == 5u) && want_native_present);
     const bool was_bypass = g_bypass_active.load(std::memory_order_acquire);
     if (was_bypass && !can_bypass) {
-      // Hold native presentation for the already-bypassed frame while Xenos draws a fresh
-      // swap_texture_view on this frame, preventing a 1-frame stale/black Xenos flash.
-      exit_hold_until_seq_.store(seq, std::memory_order_release);
+      // Hold native presentation across the 1-frame CPU lead + Xenos double-buffered swap
+      // (seq, seq+1, seq+2) while Xenos renders and resolves its first clean non-bypassed
+      // frontbuffer, preventing stale-EDRAM flashes.
+      exit_hold_until_seq_.store(seq + 2u, std::memory_order_release);
     }
     if (!was_bypass && can_bypass) {
       reset_exposure_on_reentry_.store(true, std::memory_order_release);
@@ -3560,7 +3571,8 @@ class BridgeState {
     } else {
       stage4_stable_frames_ = 0u;
     }
-    const bool want_full_bypass = stage4_eligible && (stage4_stable_frames_ >= 15u);
+    const bool want_full_bypass =
+        ui4_zero_xenos || (stage4_eligible && (stage4_stable_frames_ >= 15u));
     const bool was_full_bypass = g_full_bypass_active.load(std::memory_order_acquire);
     if (was_full_bypass && !want_full_bypass) {
       stage4_exit_hold_seq_.store(seq, std::memory_order_release);
@@ -3596,6 +3608,28 @@ class BridgeState {
   }
 
  private:
+  void SyncReadbackTargetsForZeroXenos(bool zero_xenos_active) {
+    std::lock_guard<std::mutex> lock(readback_cvar_mutex_);
+    if (!readback_enclosing_captured_) {
+      saved_readback_enclosing_sizes_ = rex::cvar::GetFlagByName("fh1_readback_enclosing_sizes");
+      readback_enclosing_captured_ = true;
+    }
+    if (saved_readback_enclosing_sizes_.empty()) return;
+    if (zero_xenos_active && !readback_enclosing_suppressed_) {
+      rex::cvar::SetFlagByName("fh1_readback_enclosing_sizes", "");
+      readback_enclosing_suppressed_ = true;
+      REXLOG_INFO(
+          "ForzaTech Zero-Xenos: cleared fh1_readback_enclosing_sizes (was '{}') — "
+          "Native Livery/Thumbnail/UI4 own all RGBA8 RTTs",
+          saved_readback_enclosing_sizes_);
+    } else if (!zero_xenos_active && readback_enclosing_suppressed_) {
+      rex::cvar::SetFlagByName("fh1_readback_enclosing_sizes", saved_readback_enclosing_sizes_);
+      readback_enclosing_suppressed_ = false;
+      REXLOG_INFO("ForzaTech Zero-Xenos: restored fh1_readback_enclosing_sizes='{}'",
+                  saved_readback_enclosing_sizes_);
+    }
+  }
+
   void SetBypassState(bool active, bool full_bypass) {
     const bool prev = g_bypass_active.exchange(active, std::memory_order_acq_rel);
     if (prev != active && graphics_system_) {
@@ -4982,37 +5016,57 @@ class BridgeState {
   }
 
   void OnDeviceReady(const rex::system::NativeVulkanDeviceInfo& info) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    dev_info_ = info;
-    have_device_ = true;
-    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(info.get_instance_proc_addr);
-    auto inst = reinterpret_cast<VkInstance>(info.instance);
-    auto dev = reinterpret_cast<VkDevice>(info.device);
-    if (gipa && inst && dev) {
-      vkGetPhysicalDeviceMemoryProperties_ =
-          reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
-              gipa(inst, "vkGetPhysicalDeviceMemoryProperties"));
-      auto gdpa =
-          reinterpret_cast<PFN_vkGetDeviceProcAddr>(gipa(inst, "vkGetDeviceProcAddr"));
-      if (gdpa) {
-        vkCreateImage_ = reinterpret_cast<PFN_vkCreateImage>(gdpa(dev, "vkCreateImage"));
-        vkDestroyImage_ = reinterpret_cast<PFN_vkDestroyImage>(gdpa(dev, "vkDestroyImage"));
-        vkGetImageMemoryRequirements_ = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
-            gdpa(dev, "vkGetImageMemoryRequirements"));
-        vkAllocateMemory_ = reinterpret_cast<PFN_vkAllocateMemory>(gdpa(dev, "vkAllocateMemory"));
-        vkFreeMemory_ = reinterpret_cast<PFN_vkFreeMemory>(gdpa(dev, "vkFreeMemory"));
-        vkBindImageMemory_ =
-            reinterpret_cast<PFN_vkBindImageMemory>(gdpa(dev, "vkBindImageMemory"));
-        vkCreateImageView_ =
-            reinterpret_cast<PFN_vkCreateImageView>(gdpa(dev, "vkCreateImageView"));
-        vkDestroyImageView_ =
-            reinterpret_cast<PFN_vkDestroyImageView>(gdpa(dev, "vkDestroyImageView"));
-        vkDeviceWaitIdle_ = reinterpret_cast<PFN_vkDeviceWaitIdle>(gdpa(dev, "vkDeviceWaitIdle"));
+    bool sync_for_zero_xenos = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      dev_info_ = info;
+      have_device_ = true;
+      auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(info.get_instance_proc_addr);
+      auto inst = reinterpret_cast<VkInstance>(info.instance);
+      auto dev = reinterpret_cast<VkDevice>(info.device);
+      if (gipa && inst && dev) {
+        vkGetPhysicalDeviceMemoryProperties_ =
+            reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+                gipa(inst, "vkGetPhysicalDeviceMemoryProperties"));
+        auto gdpa =
+            reinterpret_cast<PFN_vkGetDeviceProcAddr>(gipa(inst, "vkGetDeviceProcAddr"));
+        if (gdpa) {
+          vkCreateImage_ = reinterpret_cast<PFN_vkCreateImage>(gdpa(dev, "vkCreateImage"));
+          vkDestroyImage_ = reinterpret_cast<PFN_vkDestroyImage>(gdpa(dev, "vkDestroyImage"));
+          vkGetImageMemoryRequirements_ = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
+              gdpa(dev, "vkGetImageMemoryRequirements"));
+          vkAllocateMemory_ = reinterpret_cast<PFN_vkAllocateMemory>(gdpa(dev, "vkAllocateMemory"));
+          vkFreeMemory_ = reinterpret_cast<PFN_vkFreeMemory>(gdpa(dev, "vkFreeMemory"));
+          vkBindImageMemory_ =
+              reinterpret_cast<PFN_vkBindImageMemory>(gdpa(dev, "vkBindImageMemory"));
+          vkCreateImageView_ =
+              reinterpret_cast<PFN_vkCreateImageView>(gdpa(dev, "vkCreateImageView"));
+          vkDestroyImageView_ =
+              reinterpret_cast<PFN_vkDestroyImageView>(gdpa(dev, "vkDestroyImageView"));
+          vkDeviceWaitIdle_ = reinterpret_cast<PFN_vkDeviceWaitIdle>(gdpa(dev, "vkDeviceWaitIdle"));
+        }
+      }
+      const bool is_native = (REXCVAR_GET(lavender_native_renderer) == "native");
+      const uint32_t cmp = REXCVAR_GET(lavender_native_renderer_compare);
+      if (is_native || cmp != 0u) {
+        StartAsyncInitLocked();
+        sync_for_zero_xenos =
+            is_native && cmp == 0u && !IsParityBundleConfigured() &&
+            ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled();
       }
     }
-    if (REXCVAR_GET(lavender_native_renderer) == "native" ||
-        REXCVAR_GET(lavender_native_renderer_compare) != 0u) {
-      StartAsyncInitLocked();
+    if (sync_for_zero_xenos) {
+      // NotifyNativeSceneDeviceReady holds no Vulkan queue lock; finish init
+      // and engage bypass before Frame 0 so zero boot/title draws hit Xenos.
+      JoinInitThread();
+      const bool ui4_ready = IsNativeUi4ExecutorReady();
+      ui4_bridge::Ui4PassiveBridge::Instance().SetNativeExecutorReady(ui4_ready);
+      const bool engage =
+          ui4_ready && ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled();
+      SyncReadbackTargetsForZeroXenos(engage);
+      if (engage) {
+        SetBypassState(true, true);
+      }
     }
   }
 
@@ -6484,70 +6538,88 @@ class BridgeState {
                            (req.frame_sequence <= exit_hold_until_seq_.load(std::memory_order_acquire));
     if (!renderer_native && cvar_compare == 0u && cap_st == 0u && !hold_exit) return false;
     if (!g_renderer_ready.load(std::memory_order_acquire)) return false;
-    if (!scene_primed_.load(std::memory_order_acquire)) return false;
     const uint32_t wr = ring_write_.load(std::memory_order_acquire);
-    if (wr == 0u) return false;
-    uint32_t compare_mode = cvar_compare;
-    if (cap_st == 1u) {
-      if (dual_cap_warmup_left_ > 1u) {
-        --dual_cap_warmup_left_;
-        return false;  // Let Xenos execute clean 3D + shadows + envmaps on warmup frames.
-      }
-      if (dual_cap_warmup_left_ == 1u) {
-        --dual_cap_warmup_left_;
-        compare_mode = 3u;  // Arms hud_snapshot_view for the next lockstep frame.
-        poll_stats_once_.store(true, std::memory_order_release);
-      } else {
-        compare_mode = 3u;
-        dual_cap_target_seq_.store(req.frame_sequence, std::memory_order_release);
-        dual_cap_state_.store(2u, std::memory_order_release);
-        poll_stats_once_.store(true, std::memory_order_release);
-      }
-    } else if (cap_st >= 2u) {
-      compare_mode = 3u;
-    }
-
-    // Match req.frame_sequence in ring_ so CP never reads 1-2 frames ahead of the frame being swapped.
-    const uint32_t avail = std::min(wr, kRingSize);
-    const SceneSnapshot* chosen = nullptr;
-    const SceneSnapshot* best_le = nullptr;
-    for (uint32_t k = 0; k < avail; ++k) {
-      const SceneSnapshot& s = ring_[(wr - 1u - k) & (kRingSize - 1u)];
-      if (s.seq == req.frame_sequence) {
-        chosen = &s;
-        break;
-      }
-      if (s.seq <= req.frame_sequence && (!best_le || s.seq > best_le->seq)) {
-        best_le = &s;
-      }
-    }
-    const SceneSnapshot& latest =
-        chosen ? *chosen : (best_le ? *best_le : ring_[(wr - 1u) & (kRingSize - 1u)]);
-    const bool host_ui_open = rex::kernel::xam::xeXamIsUIActive();
-    const bool holding_exit =
-        ((req.frame_sequence <= exit_hold_until_seq_.load(std::memory_order_acquire)) ||
-         host_ui_open) &&
-        has_last_valid_snap_;
     const bool ui4_native_elide_active =
         lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance()
-            .IsNativeElideEnabled();
+            .IsNativeElideActive();
     const bool ui4_owns_hud = (api_.submit_ui4_stream != nullptr) && ui4_native_elide_active;
-    const bool ui4_lockstep = (compare_mode != 0u || cap_st != 0u);
-    SceneSnapshot use_snap = (!latest.valid_3d && holding_exit) ? last_valid_snap_ : latest;
-    const bool allow_2d_ui4_only = ShouldAllow2dUi4Only(
-        use_snap.valid_3d, ui4_owns_hud, compare_mode, api_.submit_ui4_stream != nullptr,
-        ui4_stream_latch_.HasFrame(req.frame_sequence, ui4_lockstep));
-    if (!use_snap.valid_3d && !allow_2d_ui4_only) return false;
-    if (allow_2d_ui4_only) {
-      use_snap = {};
-      use_snap.seq = req.frame_sequence;
-    } else if (host_ui_open) {
-      use_snap.is_paused = true;
-      use_snap.host_ui_open = true;
+    const bool pre_scene_ui4_lockstep = (cvar_compare != 0u || cap_st != 0u);
+    const bool has_ui4_pre_scene =
+        (api_.submit_ui4_stream != nullptr) &&
+        (cvar_compare == 4u || cvar_compare == 5u || ui4_owns_hud) &&
+        ui4_stream_latch_.HasFrame(req.frame_sequence, pre_scene_ui4_lockstep);
+    const bool latest_ring_valid_3d =
+        (wr > 0u) && ring_[(wr - 1u) & (kRingSize - 1u)].valid_3d;
+    const bool pre_scene_2d_only =
+        (wr == 0u) || (!scene_primed_.load(std::memory_order_acquire) &&
+                       (!has_primed_focus_.load(std::memory_order_acquire) || !latest_ring_valid_3d));
+    const bool ui4_zero_xenos_swap = ui4_owns_hud && cvar_compare == 0u && cap_st == 0u;
+    if (pre_scene_2d_only && !has_ui4_pre_scene && !ui4_zero_xenos_swap) return false;
+    uint32_t compare_mode = cvar_compare;
+    if (!pre_scene_2d_only) {
+      if (cap_st == 1u) {
+        if (dual_cap_warmup_left_ > 1u) {
+          --dual_cap_warmup_left_;
+          return false;  // Let Xenos execute clean 3D + shadows + envmaps on warmup frames.
+        }
+        if (dual_cap_warmup_left_ == 1u) {
+          --dual_cap_warmup_left_;
+          compare_mode = 3u;  // Arms hud_snapshot_view for the next lockstep frame.
+          poll_stats_once_.store(true, std::memory_order_release);
+        } else {
+          compare_mode = 3u;
+          dual_cap_target_seq_.store(req.frame_sequence, std::memory_order_release);
+          dual_cap_state_.store(2u, std::memory_order_release);
+          poll_stats_once_.store(true, std::memory_order_release);
+        }
+      } else if (cap_st >= 2u) {
+        compare_mode = 3u;
+      }
     }
-    if (latest.valid_3d) {
-      last_valid_snap_ = latest;
-      has_last_valid_snap_ = true;
+
+    const bool host_ui_open = rex::kernel::xam::xeXamIsUIActive();
+    const bool ui4_lockstep = (compare_mode != 0u || cap_st != 0u);
+    SceneSnapshot use_snap{};
+    bool allow_2d_ui4_only = pre_scene_2d_only;
+    if (pre_scene_2d_only) {
+      use_snap.seq = req.frame_sequence;
+    } else {
+      // Match req.frame_sequence in ring_ so CP never reads 1-2 frames ahead of the frame being swapped.
+      const uint32_t avail = std::min(wr, kRingSize);
+      const SceneSnapshot* chosen = nullptr;
+      const SceneSnapshot* best_le = nullptr;
+      for (uint32_t k = 0; k < avail; ++k) {
+        const SceneSnapshot& s = ring_[(wr - 1u - k) & (kRingSize - 1u)];
+        if (s.seq == req.frame_sequence) {
+          chosen = &s;
+          break;
+        }
+        if (s.seq <= req.frame_sequence && (!best_le || s.seq > best_le->seq)) {
+          best_le = &s;
+        }
+      }
+      const SceneSnapshot& latest =
+          chosen ? *chosen : (best_le ? *best_le : ring_[(wr - 1u) & (kRingSize - 1u)]);
+      const bool holding_exit =
+          ((req.frame_sequence <= exit_hold_until_seq_.load(std::memory_order_acquire)) ||
+           host_ui_open) &&
+          has_last_valid_snap_;
+      use_snap = (!latest.valid_3d && holding_exit) ? last_valid_snap_ : latest;
+      allow_2d_ui4_only = ShouldAllow2dUi4Only(
+          use_snap.valid_3d, ui4_owns_hud, compare_mode, api_.submit_ui4_stream != nullptr,
+          ui4_stream_latch_.HasFrame(req.frame_sequence, ui4_lockstep));
+      if (!use_snap.valid_3d && !allow_2d_ui4_only) return false;
+      if (allow_2d_ui4_only) {
+        use_snap = {};
+        use_snap.seq = req.frame_sequence;
+      } else if (host_ui_open) {
+        use_snap.is_paused = true;
+        use_snap.host_ui_open = true;
+      }
+      if (latest.valid_3d) {
+        last_valid_snap_ = latest;
+        has_last_valid_snap_ = true;
+      }
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -6602,21 +6674,24 @@ class BridgeState {
     payload.jitter_x = req.jitter_x;
     payload.jitter_y = req.jitter_y;
 
-    const double dx = use_snap.eye_d[0] - prev_eye_d_[0];
-    const double dy = use_snap.eye_d[1] - prev_eye_d_[1];
-    const double dz = use_snap.eye_d[2] - prev_eye_d_[2];
-    const bool camera_cut = !has_prev_eye_ || (dx * dx + dy * dy + dz * dz > 100.0) ||
-                            use_snap.camera_mode != prev_camera_mode_ ||
-                            use_snap.is_rewinding != prev_rewinding_ ||
-                            use_snap.is_showroom != prev_showroom_;
+    bool camera_cut = false;
+    if (!allow_2d_ui4_only) {
+      const double dx = use_snap.eye_d[0] - prev_eye_d_[0];
+      const double dy = use_snap.eye_d[1] - prev_eye_d_[1];
+      const double dz = use_snap.eye_d[2] - prev_eye_d_[2];
+      camera_cut = !has_prev_eye_ || (dx * dx + dy * dy + dz * dz > 100.0) ||
+                   use_snap.camera_mode != prev_camera_mode_ ||
+                   use_snap.is_rewinding != prev_rewinding_ ||
+                   use_snap.is_showroom != prev_showroom_;
+      prev_eye_d_[0] = use_snap.eye_d[0];
+      prev_eye_d_[1] = use_snap.eye_d[1];
+      prev_eye_d_[2] = use_snap.eye_d[2];
+      prev_camera_mode_ = use_snap.camera_mode;
+      prev_rewinding_ = use_snap.is_rewinding;
+      prev_showroom_ = use_snap.is_showroom;
+      has_prev_eye_ = true;
+    }
     payload.camera_cut = camera_cut;
-    prev_eye_d_[0] = use_snap.eye_d[0];
-    prev_eye_d_[1] = use_snap.eye_d[1];
-    prev_eye_d_[2] = use_snap.eye_d[2];
-    prev_camera_mode_ = use_snap.camera_mode;
-    prev_rewinding_ = use_snap.is_rewinding;
-    prev_showroom_ = use_snap.is_showroom;
-    has_prev_eye_ = true;
 
     out.active = true;
     out.skip_hud_composite =
@@ -6643,7 +6718,7 @@ class BridgeState {
     out.compare_mode = compare_mode;
     out.compare_split =
         float(std::clamp(REXCVAR_GET(lavender_native_renderer_compare_split), 0.05, 0.95));
-    if (compare_mode == 0u && req.want_motion_vectors &&
+    if (!allow_2d_ui4_only && compare_mode == 0u && req.want_motion_vectors &&
         last_depth_w_.load(std::memory_order_acquire) == sizing.render_w &&
         last_depth_h_.load(std::memory_order_acquire) == sizing.render_h) {
       out.depth_view = last_depth_view_.load(std::memory_order_acquire);
@@ -7142,6 +7217,10 @@ class BridgeState {
   std::mutex mutex_;
   std::mutex ctx_mutex_;
   std::mutex prime_mutex_;
+  std::mutex readback_cvar_mutex_;
+  bool readback_enclosing_captured_ = false;
+  bool readback_enclosing_suppressed_ = false;
+  std::string saved_readback_enclosing_sizes_;
   Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream> ui4_stream_latch_;
   std::mutex fmv_mutex_;
   ShiftRenderContext* fmv_ctx_ = nullptr;

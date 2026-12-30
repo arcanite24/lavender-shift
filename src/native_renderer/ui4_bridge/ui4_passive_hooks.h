@@ -92,6 +92,7 @@ class Ui4PassiveBridge {
 
   bool IsCaptureEnabled() const noexcept;
   bool IsNativeElideEnabled() const noexcept;
+  bool IsNativeElideActive() const noexcept;
   bool IsCaptureOrElideActive() const noexcept;
   bool ShouldElideGuestUi4Draw(bool native_executor_ready) const noexcept;
   void SetNativeExecutorReady(bool ready) noexcept {

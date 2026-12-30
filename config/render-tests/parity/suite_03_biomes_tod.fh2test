@@ -3,21 +3,29 @@ lavender-shift-fh2-render-test-v1
 # Global Parity Suite 03: FH2 Extended Driving Biomes, Foliage, Asphalt & ToD Sweep.
 input 0 0000 0 0 0 0 0 0
 input 360 1000 0 0 0 0 0 0
-input 366 0000 0 0 0 0 0 0
+input 380 0000 0 0 0 0 0 0
 input 480 1000 0 0 0 0 0 0
-input 486 0000 0 0 0 0 0 0
-wait 540 4800 freeroam
-cvar 720 lavender_cheat_time_of_day 9.0
-input 960 0000 0 210 0 0 0 0
-capture 1200 biome_drive_morning
-cvar 1260 lavender_cheat_time_of_day 14.5
-input 1290 0000 0 220 4000 0 0 0
-input 1350 0000 0 200 0 0 0 0
-capture 1560 biome_drive_afternoon
-cvar 1620 lavender_cheat_time_of_day 19.0
-input 1650 0000 0 180 -3500 0 0 0
-input 1710 0000 0 0 0 0 0 0
-capture 1860 biome_drive_golden
-cvar 1920 lavender_cheat_time_of_day 0.5
-capture 2160 biome_drive_midnight
-stop 2220
+input 500 0000 0 0 0 0 0 0
+input 660 1000 0 0 0 0 0 0
+input 680 0000 0 0 0 0 0 0
+input 900 1000 0 0 0 0 0 0
+input 920 0000 0 0 0 0 0 0
+input 1200 1000 0 0 0 0 0 0
+input 1220 0000 0 0 0 0 0 0
+input 1440 1000 0 0 0 0 0 0
+input 1460 0000 0 0 0 0 0 0
+wait 1560 4800 freeroam
+cvar 1740 lavender_cheat_time_of_day 9.0
+input 1980 0000 0 210 0 0 0 0
+capture 2220 biome_drive_morning
+cvar 2280 lavender_cheat_time_of_day 14.5
+input 2310 0000 0 220 4000 0 0 0
+input 2370 0000 0 200 0 0 0 0
+capture 2580 biome_drive_afternoon
+cvar 2640 lavender_cheat_time_of_day 19.0
+input 2670 0000 0 180 -3500 0 0 0
+input 2730 0000 0 0 0 0 0 0
+capture 2880 biome_drive_golden
+cvar 2940 lavender_cheat_time_of_day 0.5
+capture 3180 biome_drive_midnight
+stop 3240

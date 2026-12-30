@@ -940,12 +940,18 @@ void TestWave13Ui4ElideGateLogFormatAndZeroXenosPolicies() {
   bridge.ResetElideCounters();
 
   // Wave 3 Zero-Xenos default-on contract: lavender_ui4_native_elide defaults ON
-  // after 60+ dB L1-L4 live compare=5 verification.
+  // after 60+ dB L1-L4 live compare=5 verification, while IsNativeElideActive() and
+  // IsCaptureOrElideActive() stay strictly FALSE until native_executor_ready_ is set
+  // (preventing passive capture overhead or submitted++ spam during Xenos bisect).
   assert(bridge.IsNativeElideEnabled());
+  assert(!bridge.IsNativeElideActive());
+  assert(!bridge.IsCaptureOrElideActive());
 
   // Negative control 1: elide=false with executor ready preserves 100% of Xenos draws.
   bridge.SetNativeExecutorReady(true);
   bridge.SetNativeElideOverrideForTests(0);
+  assert(!bridge.IsNativeElideActive());
+  assert(!bridge.IsCaptureOrElideActive());
   for (int i = 0; i < 5; ++i) {
     assert(!bridge.ShouldElideXenosUi4Draw());
   }
@@ -956,6 +962,8 @@ void TestWave13Ui4ElideGateLogFormatAndZeroXenosPolicies() {
   bridge.ResetElideCounters();
   bridge.SetNativeExecutorReady(false);
   bridge.SetNativeElideOverrideForTests(1);
+  assert(!bridge.IsNativeElideActive());
+  assert(!bridge.IsCaptureOrElideActive());
   assert(!bridge.ShouldElideXenosUi4Draw());
   assert(bridge.xenos_ui4_draws_elided() == 0u);
   assert(bridge.xenos_ui4_draws_submitted() == 1u);
@@ -965,6 +973,8 @@ void TestWave13Ui4ElideGateLogFormatAndZeroXenosPolicies() {
   bridge.ResetElideCounters();
   bridge.SetNativeExecutorReady(true);
   bridge.SetNativeElideOverrideForTests(1);
+  assert(bridge.IsNativeElideActive());
+  assert(bridge.IsCaptureOrElideActive());
   for (int i = 0; i < 12; ++i) {
     assert(bridge.ShouldElideXenosUi4Draw());
   }

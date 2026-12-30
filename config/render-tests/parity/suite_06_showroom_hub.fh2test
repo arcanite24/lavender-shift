@@ -4,31 +4,39 @@ lavender-shift-fh2-render-test-v1
 # Pause / World Map -> Freeroam round-trip + Sisteron Hub Showroom entry on read-only fh2-freeroam seed.
 input 0 0000 0 0 0 0 0 0
 input 360 1000 0 0 0 0 0 0
-input 366 0000 0 0 0 0 0 0
+input 380 0000 0 0 0 0 0 0
 input 480 1000 0 0 0 0 0 0
-input 486 0000 0 0 0 0 0 0
-wait 540 4800 freeroam
-cvar 720 lavender_cheat_time_of_day 12
-capture 900 01_freeroam_pre
+input 500 0000 0 0 0 0 0 0
+input 660 1000 0 0 0 0 0 0
+input 680 0000 0 0 0 0 0 0
+input 900 1000 0 0 0 0 0 0
+input 920 0000 0 0 0 0 0 0
+input 1200 1000 0 0 0 0 0 0
+input 1220 0000 0 0 0 0 0 0
+input 1440 1000 0 0 0 0 0 0
+input 1460 0000 0 0 0 0 0 0
+wait 1560 4800 freeroam
+cvar 1740 lavender_cheat_time_of_day 12
+capture 1920 01_freeroam_pre
 # 1. Pause Menu (Start = 0010) -> return to Freeroam (B = 2000)
-input 960 0010 0 0 0 0 0 0
-input 968 0000 0 0 0 0 0 0
-capture 1060 02_pause_menu
-input 1100 2000 0 0 0 0 0 0
-input 1108 0000 0 0 0 0 0 0
-capture 1200 03_freeroam_post_pause
+input 1980 0010 0 0 0 0 0 0
+input 1992 0000 0 0 0 0 0 0
+capture 2080 02_pause_menu
+input 2120 2000 0 0 0 0 0 0
+input 2132 0000 0 0 0 0 0 0
+capture 2220 03_freeroam_post_pause
 # 2. World Map (Back = 0020) -> return to Freeroam (B = 2000)
-input 1240 0020 0 0 0 0 0 0
-input 1248 0000 0 0 0 0 0 0
-capture 1360 04_world_map
-input 1400 2000 0 0 0 0 0 0
-input 1408 0000 0 0 0 0 0 0
-capture 1500 05_freeroam_post_map
+input 2260 0020 0 0 0 0 0 0
+input 2272 0000 0 0 0 0 0 0
+capture 2380 04_world_map
+input 2420 2000 0 0 0 0 0 0
+input 2432 0000 0 0 0 0 0 0
+capture 2520 05_freeroam_post_map
 # 3. Drive into Sisteron Hub trigger (+40 frames RT vs R5+6 so car reaches x ~ -4273) and press X (4000) to enter Hub Showroom
-input 1560 0000 0 255 0 0 0 0
-input 1930 0000 255 0 0 0 0 0
-input 2020 0000 0 0 0 0 0 0
-input 2050 4000 0 0 0 0 0 0
-input 2060 0000 0 0 0 0 0 0
-capture 2560 06_hub_showroom
-stop 2640
+input 2580 0000 0 255 0 0 0 0
+input 2950 0000 255 0 0 0 0 0
+input 3040 0000 0 0 0 0 0 0
+input 3070 4000 0 0 0 0 0 0
+input 3082 0000 0 0 0 0 0 0
+capture 3580 06_hub_showroom
+stop 3660

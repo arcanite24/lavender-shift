@@ -294,8 +294,12 @@ bool Ui4PassiveBridge::IsNativeElideEnabled() const noexcept {
   return REXCVAR_GET(lavender_ui4_native_elide);
 }
 
+bool Ui4PassiveBridge::IsNativeElideActive() const noexcept {
+  return ShouldElideGuestUi4Draw(native_executor_ready_.load(std::memory_order_acquire));
+}
+
 bool Ui4PassiveBridge::IsCaptureOrElideActive() const noexcept {
-  return IsCaptureEnabled() || IsNativeElideEnabled();
+  return IsCaptureEnabled() || IsNativeElideActive();
 }
 
 bool Ui4PassiveBridge::ShouldElideGuestUi4Draw(bool native_executor_ready) const noexcept {
