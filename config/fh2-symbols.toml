@@ -410,8 +410,46 @@ sha256 = "A9DEA6F1D1200AF8"  # verified FH2 TU2 (0.0.2.12) patched image SHA-256
 "audio.dynamics_global" = 0x83588ED0              # *(u32*)0x83588ED0 -> CAudioDynamics* (sub_82D3C408)
 "audio.engine_apply_compressor" = 0x82D2FF18      # CAudioEngine master compressor bypass/params updater
 "audio.engine_apply_saturator" = 0x82D333F0       # CAudioEngine master saturator bypass/params updater
+"audio.engine_update" = 0x82D3C080                # CAudioEngine::Update (vt slot 0; achievement notification cue hook)
+"audio.create_event" = 0x82D37F40                 # CAudioEngine::CreateEvent (vt[+304])
+"audio.cue_vtable" = 0x82148FAC                   # audio cue vtable (+12 Release, +72 Play, +76 Stop, +84 IsPlaying)
+"camera.count" = 0x82496CF0                       # (world) -> camera count (cheats_actions.cpp)
+"camera.controller" = 0x82496D20                  # (world, i) -> camera controller*
+"camera.player_controller" = 0x82496B28           # (world, i) -> player camera controller*
+"camera.set_mode" = 0x829C5018                    # (ctrl, mode) mode 6 = Free Camera
+"camera.reset_to_player" = 0x8262C1E8             # (player_ctrl) restore player camera
+"world.components" = 0x827432B0                   # () -> world component table ([game+116])
+"fast_travel.enabled" = 0x82765AD0                # (comp) -> fast travel enabled predicate
+"fast_travel.comp_idx" = 0x834469B0               # FastTravel component slot index global
+"fast_travel.find_road_point" = 0x82B19A90        # (0, pos_ptr) -> nearest road point*
+"gps.road_graph_idx" = 0x834469D0                 # road-graph component slot index global
+"gps.set_position_action" = 0x82ABEFF0            # (action, 0, 0) sets SatNav GPS destination
+"map.travel_gate" = 0x829659D8                    # LavenderMapTravelGate (r11 admitted, r30 map, r31 title_enabled)
+"map.travel_input" = 0x82971930                   # LavenderMapTravelInput (r20 hovered marker, r31 map)
+"map.travel_marker" = 0x82971944                  # LavenderMapTravelMarker (r3 admitted, r20 hovered marker, r31 map)
+"save.before_encrypt" = 0x82DEE214                # sub_82DEE138 bl XeKeysAesCbcUsingKey (r4 buf, r5 padded, r29 unpadded)
+"profile.get_profile" = 0x829D1F70                # (g_game_state) -> profile* (vt[+88] value tree)
+"profile.make_bool" = 0x82D8E830                  # CProfileValue bool ctor (type 0)
+"profile.make_uint8" = 0x82D8E898                 # CProfileValue uint8 ctor (type 1)
+"profile.make_uint32" = 0x82D8E900                # CProfileValue uint32 ctor (type 3)
+"profile.make_uint64" = 0x82D8E968                # CProfileValue uint64 ctor (type 4)
+"profile.make_int32" = 0x82D8E9D0                 # CProfileValue int32 ctor (type 7)
+"profile.set_value_tree_path" = 0x82551830        # (tree, path, &val)
+"profile.destroy_value" = 0x82D8E010              # (&val)
+"activities.reveal_all" = 0x82A2AAA8              # Treasure Map reveal all collectibles
+"activities.all_revealed" = 0x82A2AB60            # Treasure Map already-revealed check
+"activities.live" = 0x82A34260                    # CActivity live check
+"flyer.vtable" = 0x8209EBD4                       # CActivityFlyers (Reward Boards) vtable
+"flyer.smash" = 0x82A37CD8                        # CActivityFlyers smash handler
+"barn_find.vtable" = 0x8209E93C                   # CActivityBarnFind vtable
+"fame_manager.get" = 0x82497A38                   # (world) -> CFameManager* (vt[+32] = 0x82A5DB18)
+"physics.body_step" = 0x82ED2A38                  # CPhysicsWorld per-body step (148 B, FNV-1a 0x4D22A91316BE1D0F; car_physics.cpp)
+"physics.car_dynamics_step" = 0x82EC6078          # full car dynamics branch when body+2756 == 0 (substeps at body+0x506C)
+"image.text_base" = 0x823F0000                    # FH2 TU2 .text base (retire_code.cpp)
+"image.text_size" = 0x00F0384C                    # FH2 TU2 .text virtual size (15,743,052 B; end 0x832F384C; PAGELK unretired)
 
 [offsets]
+"game.world_slot_offset" = 40              # sub_8248F578 -> sub_82579398: [[0x83422224]+4]+40 holds world*
 "render.scenario_skip_shadow" = 0x194      # bool control in each scenario
 "render.scenario_set_bits" = 40            # bit 3: SkipShadowMapUnlessCockpit set
 "world.time_of_day" = 232

@@ -43,7 +43,8 @@ host_overridden_functions = [0x82B72EA8, 0x82448D90, 0x831DDA78,
     0x824516C0, 0x8244EFF0, 0x824517C8, 0x82F6A310,
     0x824268E8, 0x82426268, 0x82425E50, 0x8241DB40, 0x82418A70, 0x82464680,
     0x82449A58,
-    0x82FF60B0, 0x82460408, 0x82DDA0F8, 0x829F23F0]
+    0x82FF60B0, 0x82460408, 0x82DDA0F8, 0x829F23F0,
+    0x82ED2A38]
 fold_rodata_loads = true
 host_local_register_saves = true
 host_local_lr = true
@@ -1409,3 +1410,20 @@ registers = ["r11"]
 address = 0x82D9FB0C
 name = "LavenderTraceDlcSqlPrepare"
 registers = ["r3", "r15", "r30"]
+
+# Wave 4.1 map fast-travel anywhere & destination teleport hooks
+# (src/cheats_map.cpp; FH2 TU2 hovered marker register is r20, not FH1 r21).
+[[midasm_hook]]
+address = 0x829659D8
+name = "LavenderMapTravelGate"
+registers = ["r11", "r30", "r31"]
+
+[[midasm_hook]]
+address = 0x82971930
+name = "LavenderMapTravelInput"
+registers = ["r20", "r31"]
+
+[[midasm_hook]]
+address = 0x82971944
+name = "LavenderMapTravelMarker"
+registers = ["r3", "r20", "r31"]

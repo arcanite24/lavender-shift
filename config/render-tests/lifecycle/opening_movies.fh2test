@@ -1,0 +1,9 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Lifecycle Opening Movies: run with --include-opening-movies to cover FH2
+# startup FMV decode, audio sync, and 16:9 aspect-preserving composition.
+input 0 0000 0 0 0 0 0 0
+capture 60 opening_60
+capture 180 opening_180
+capture 300 opening_300
+stop 330

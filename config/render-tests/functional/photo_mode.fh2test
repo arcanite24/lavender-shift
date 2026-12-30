@@ -1,0 +1,28 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Functional Photo Mode: enter Photo Mode from Free Roam (D-Pad Up = 0001
+# quick-entry / Pause menu fallback), pan the photo camera, capture, and
+# return cleanly to Free Roam.
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 14.0
+capture 900 freeroam_pre
+# Enter Photo Mode directly via D-Pad Up (0001)
+input 960 0001 0 0 0 0 0 0
+input 968 0000 0 0 0 0 0 0
+capture 1140 photo_camera
+# Orbit and pan photo camera briefly
+input 1180 0000 0 0 14000 0 16000 0
+input 1260 0000 0 0 0 0 0 0
+capture 1320 photo_camera_orbited
+# Exit Photo Mode back to Free Roam (B = 2000, confirm A = 1000 if prompted)
+input 1380 2000 0 0 0 0 0 0
+input 1388 0000 0 0 0 0 0 0
+input 1460 1000 0 0 0 0 0 0
+input 1468 0000 0 0 0 0 0 0
+capture 1620 freeroam_returned
+stop 1680

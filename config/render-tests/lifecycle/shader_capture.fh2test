@@ -1,0 +1,8 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Lifecycle Shader Capture: boot to the title screen and quit cleanly so the
+# startup shader translation populates pipeline storage / SPIR-V shader packs
+# without requiring a save or gameplay input.
+input 0 0000 0 0 0 0 0 0
+capture 880 title
+stop 900

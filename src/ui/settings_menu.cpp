@@ -27,6 +27,9 @@
 #include <rex/ui/presenter.h>
 #include <rex/ui/vulkan/presenter.h>
 
+#include "cheats.h"
+#include "cheats_locations.h"
+#include "cheats_travel.h"
 #include "config/default_keys.h"
 #include "manual_save.h"
 #include "mods/mods.h"
@@ -199,6 +202,7 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   std::unique_ptr<MenuScreen> Debug();
   std::unique_ptr<MenuScreen> Mods();
   std::unique_ptr<MenuScreen> Cheats();
+  std::unique_ptr<MenuScreen> CheatDestinations(bool barn_finds);
   std::unique_ptr<MenuScreen> Controls();
   std::unique_ptr<MenuScreen> ControllerButtons();
   std::unique_ptr<MenuScreen> MapController();
@@ -934,6 +938,10 @@ std::unique_ptr<MenuScreen> SettingsPages::Gameplay() {
                          {{"FORZA MOTORSPORT (DASH)", {{"telemetry_udp_format", "\"fm7\""}}},
                           {"FORZA HORIZON 4/5", {{"telemetry_udp_format", "\"horizon\""}}}}));
   rows.push_back(Toggle("TELEMETRY MOVING ONLY", "telemetry_udp_moving_only"));
+  rows.push_back(Toggle("ACHIEVEMENT UNLOCK SOUND", "lavender_achievement_sound"));
+  rows.push_back(Toggle("ACHIEVEMENT MILESTONES", "lavender_achievement_milestones"));
+  rows.push_back(Toggle("TREASURE MAP (REVEAL ALL)", "lavender_dlc_treasure_map"));
+  rows.push_back(Toggle("FAST TRAVEL ANYWHERE (DLC)", "lavender_dlc_fast_travel_anywhere"));
   return std::make_unique<MenuScreen>("GAMEPLAY", std::move(rows));
 }
 
@@ -1018,11 +1026,41 @@ std::unique_ptr<MenuScreen> SettingsPages::Mods() {
   return screen;
 }
 
-// Cheats act on the player's own profile (src/cheats.cpp).
+// Cheats act live on the running game and player profile (src/cheats.cpp).
+std::unique_ptr<MenuScreen> SettingsPages::CheatDestinations(bool barn_finds) {
+  std::vector<MenuRow> rows;
+  const auto add_dest = [&](const cheats::NamedDestination& dest) {
+    MenuRow tp;
+    tp.label = std::string("TELEPORT: ") + std::string(dest.label);
+    tp.activate = [pt = dest.point] { (void)cheats::RequestTeleportDestination(pt); };
+    rows.push_back(std::move(tp));
+    MenuRow gps;
+    gps.label = std::string("GPS: ") + std::string(dest.label);
+    gps.activate = [pt = dest.point] { (void)cheats::RequestGpsDestination(pt); };
+    rows.push_back(std::move(gps));
+  };
+  if (barn_finds) {
+    for (const auto& dest : cheats::kBarnFindLocations) add_dest(dest);
+  } else {
+    for (const auto& dest : cheats::kSouthernEuropeLandmarks) add_dest(dest);
+  }
+  return std::make_unique<MenuScreen>(barn_finds ? "BARN FINDS" : "SOUTHERN EUROPE",
+                                      std::move(rows));
+}
+
 std::unique_ptr<MenuScreen> SettingsPages::Cheats() {
   std::vector<MenuRow> rows;
+  rows.push_back(Toggle("LIVE CHEATS", "lavender_cheats"));
   rows.push_back(Toggle("ANY CAR IN ANY EVENT", "lavender_cheat_any_car_events"));
   rows.push_back(Toggle("NO AI CATCH-UP", "lavender_cheat_no_catch_up"));
+  rows.push_back(Toggle("FREE CAMERA", "cheat_free_camera"));
+  rows.push_back(Toggle("FAST TRAVEL ANYWHERE", "cheat_fast_travel_anywhere"));
+  rows.push_back(Toggle("SHOW COLLECTIBLES ON MAP", "cheat_show_collectibles"));
+  rows.push_back(Toggle("NO CAR DAMAGE", "cheat_no_damage"));
+  rows.push_back(Toggle("ALWAYS CLEAN CAR", "cheat_always_clean"));
+  rows.push_back(Toggle("ENDLESS SKILL CHAIN", "cheat_endless_skill_chain"));
+  rows.push_back(Toggle("FREEZE AI CARS", "cheat_freeze_ai_cars"));
+  rows.push_back(Toggle("FREEZE PLAYER CAR", "cheat_freeze_player_car"));
   std::vector<Choice> times;
   times.push_back({"RUNNING", {{"lavender_cheat_time_of_day", "-1"}}});
   for (const char* hour : {"0", "3", "6", "9", "12", "15", "18", "21"}) {
@@ -1040,6 +1078,39 @@ std::unique_ptr<MenuScreen> SettingsPages::Cheats() {
                                         {"6 H", {{"lavender_cheat_day_length_minutes", "360"}}},
                                         {"24 H", {{"lavender_cheat_day_length_minutes", "1440"}}},
                                         {"PC CLOCK", {{"lavender_cheat_day_length_minutes", "-1"}}}}));
+  // Vehicle & skill one-shot actions (simulation thread).
+  {
+    MenuRow row;
+    row.label = "REPAIR & WASH CAR";
+    row.activate = [] { (void)cheats::RequestVehicleAction(cheats::VehicleAction::kRepairAndWash); };
+    rows.push_back(std::move(row));
+  }
+  {
+    MenuRow row;
+    row.label = "SPEED BOOST (+25 M/S)";
+    row.activate = [] {
+      (void)cheats::RequestVehicleAction(cheats::VehicleAction::kSpeedBoost, 25.0f);
+    };
+    rows.push_back(std::move(row));
+  }
+  {
+    MenuRow row;
+    row.label = "FLIP & UNSTICK CAR";
+    row.activate = [] { (void)cheats::RequestVehicleAction(cheats::VehicleAction::kFlipUnstick); };
+    rows.push_back(std::move(row));
+  }
+  {
+    MenuRow row;
+    row.label = "BOOST SKILL CHAIN (+50,000 X5)";
+    row.activate = [] { (void)cheats::RequestSkillChainBoost(50'000, 5.0f); };
+    rows.push_back(std::move(row));
+  }
+  {
+    MenuRow row;
+    row.label = "ADD 50,000 FAME";
+    row.activate = [] { (void)cheats::RequestAddFame(50'000u); };
+    rows.push_back(std::move(row));
+  }
   // Credits change at once, through the title's own setter (LP-2.12).
   for (const auto& [label, amount] : {std::pair{"ADD 10,000 CR", int64_t(10'000)},
                                       std::pair{"ADD 100,000 CR", int64_t(100'000)},
@@ -1049,9 +1120,31 @@ std::unique_ptr<MenuScreen> SettingsPages::Cheats() {
     row.activate = [amount] { trainer::AddCredits(amount); };
     rows.push_back(std::move(row));
   }
+  {
+    MenuRow row;
+    row.label = "SOUTHERN EUROPE LANDMARKS";
+    row.activate = [self = shared_from_this()] {
+      self->host_ui_.Push(self->CheatDestinations(false));
+    };
+    rows.push_back(std::move(row));
+  }
+  {
+    MenuRow row;
+    row.label = "BARN FIND LOCATIONS";
+    row.activate = [self = shared_from_this()] {
+      self->host_ui_.Push(self->CheatDestinations(true));
+    };
+    rows.push_back(std::move(row));
+  }
+  {
+    MenuRow row;
+    row.label = "RESET ALL CHEATS";
+    row.activate = [] { cheats::ResetAllCheats(); };
+    rows.push_back(std::move(row));
+  }
   auto note = [] {
     const auto credits = trainer::Credits();
-    std::string text = "THE CAR AND CATCH-UP CHANGES APPLY FROM THE NEXT EVENT";
+    std::string text = "CHANGES APPLY LIVE; CAR & CATCH-UP APPLY FROM THE NEXT EVENT";
     if (credits) text += "   CREDITS: " + std::to_string(*credits);
     return text;
   };
@@ -2586,6 +2679,16 @@ std::unique_ptr<MenuScreen> SettingsPages::Root() {
   rows.push_back(Page("AUDIO", &SettingsPages::Audio));
   rows.push_back(Page("CONTROLS", &SettingsPages::Controls));
   rows.push_back(Page("GAMEPLAY", &SettingsPages::Gameplay));
+  if (services_.achievements) {
+    MenuRow ach;
+    ach.label = "ACHIEVEMENTS";
+    ach.activate = [self = shared_from_this()] {
+      if (auto screen = self->services_.achievements()) {
+        self->host_ui_.Push(std::move(screen));
+      }
+    };
+    rows.push_back(std::move(ach));
+  }
   rows.push_back(Page("CHEATS", &SettingsPages::Cheats));
   rows.push_back(Page("MODS", &SettingsPages::Mods));
   rows.push_back(Page("PROFILE", &SettingsPages::Profile));

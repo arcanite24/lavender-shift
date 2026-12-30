@@ -1,0 +1,45 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Functional Livery & Paintshop: drive into the Sisteron Festival Hub trigger
+# (matching verified suite_06_showroom_hub.fh2test timing), enter the Hub
+# Showroom (X = 4000), navigate to Paint & Designs, preview car paint/livery
+# baking in showroom lighting, and return cleanly to Free Roam.
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 12.0
+capture 900 freeroam_pre
+# Drive into Sisteron Hub trigger and enter Hub Showroom (X = 4000)
+input 960 0000 0 255 0 0 0 0
+input 1330 0000 255 0 0 0 0 0
+input 1420 0000 0 0 0 0 0 0
+input 1450 4000 0 0 0 0 0 0
+input 1460 0000 0 0 0 0 0 0
+capture 1960 hub_showroom
+# Navigate to Garage / Paint & Livery tab (RB = 0200, D-Pad Right = 0008, A = 1000)
+input 2040 0200 0 0 0 0 0 0
+input 2048 0000 0 0 0 0 0 0
+input 2140 0008 0 0 0 0 0 0
+input 2148 0000 0 0 0 0 0 0
+capture 2240 paintshop_tile
+input 2300 1000 0 0 0 0 0 0
+input 2308 0000 0 0 0 0 0 0
+capture 2600 paintshop_entry
+# Step through paint options (D-Pad Right = 0008) to verify live showroom livery update
+input 2680 0008 0 0 0 0 0 0
+input 2688 0000 0 0 0 0 0 0
+capture 2820 paintshop_preview
+# Back out to Hub and confirm exit to Free Roam
+input 2900 2000 0 0 0 0 0 0
+input 2908 0000 0 0 0 0 0 0
+input 3060 2000 0 0 0 0 0 0
+input 3068 0000 0 0 0 0 0 0
+input 3220 2000 0 0 0 0 0 0
+input 3228 0000 0 0 0 0 0 0
+input 3340 1000 0 0 0 0 0 0
+input 3348 0000 0 0 0 0 0 0
+capture 3720 freeroam_returned
+stop 3800

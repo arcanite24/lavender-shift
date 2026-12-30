@@ -14,11 +14,14 @@
 #include <rex/image_info.h>
 #include <rex/kernel/xam/ui_provider.h>
 #include <rex/rex_app.h>
+#include <rex/system/achievement_manager.h>
 #include <rex/ui/window_listener.h>
 
 #include "config/host_config.h"
 #include "save_backups.h"
 #include "save_sync.h"
+#include "ui/achievement_icons.h"
+#include "ui/achievements_menu.h"
 #include "ui/frame_inspector.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/session_overlay.h"
@@ -64,6 +67,7 @@ class LavenderShiftApp : public rex::ReXApp {
   // QUIT GAME / EXIT APP and the quit key: closes cleanly.
   void QuitFromMenu();
   void OnShutdown() override;
+  std::unique_ptr<rex::ui::ImGuiDialog> CreateAchievementsOverlay() override;
 
  private:
   void RecordShutdownOnce();
@@ -71,6 +75,8 @@ class LavenderShiftApp : public rex::ReXApp {
   // The in-game settings menu (F6, or Back+Start on a pad).
   void ToggleSettingsMenu();
   bool EnsureHostUi();
+  void EnsureAchievementUi();
+  std::unique_ptr<lavender_shift::hostui::MenuScreen> CreateAchievementsMenu();
   // Recreates the swapchain, for settings it reads when it is created.
   void RefreshSurface();
   // The desktop frame inspector (Ctrl+F8), Pinyon Shift's.
@@ -101,6 +107,9 @@ class LavenderShiftApp : public rex::ReXApp {
   std::atomic_bool shutdown_recorded_{false};
   std::unique_ptr<lavender_shift::config::HostConfig> host_config_;
   std::unique_ptr<lavender_shift::hostui::HostUi> host_ui_;
+  std::unique_ptr<lavender_shift::ui::AchievementIcons> achievement_icons_;
+  std::unique_ptr<lavender_shift::ui::AchievementUiState> achievement_ui_state_;
+  rex::system::AchievementListenerHandle achievement_listener_ = 0;
   std::unique_ptr<lavender_shift::SaveBackups> save_backups_;
   // Save sync through a folder a sync app shares (docs/SAVE_SYNC.md); null
   // when no folder is set.

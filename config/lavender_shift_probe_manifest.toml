@@ -1,0 +1,28 @@
+# Lavender Shift manifest for the probe build (after Pinyon Shift NL-2.3): the
+# TU2 inputs and analysis, generated into a tree of its own because the
+# generator counts every function entry and records every indirect call's
+# target there (LAVENDER_SHIFT_RECOMP_PROBE, rexglue codegen
+# --xex_apply_patches=true --probes). Feed the resulting probe.json summary to
+# tools/make-symbol-order.py to produce a LAVENDER_SHIFT_SYMBOL_ORDER_FILE.
+
+[project]
+name = "lavender_shift"
+sdk_version = "0.10.0"
+game_root = "../.local/game/codegen"
+
+[entrypoint]
+file_path = "../.local/game/codegen/default.xex"
+out_directory_path = "../.local/generated-probe/default"
+includes = ["analysis/default.toml", "analysis/thunks-default.toml"]
+
+[[modules]]
+guest_path = "XMediaFacade_default.xex"
+file_path = "../.local/game/codegen/XMediaFacade_default.xex"
+out_directory_path = "../.local/generated-probe/xmedia"
+includes = ["analysis/xmedia-facade.toml", "analysis/thunks-xmedia.toml"]
+
+[[modules]]
+guest_path = "SpeechFacade_default.xex"
+file_path = "../.local/game/codegen/SpeechFacade_default.xex"
+out_directory_path = "../.local/generated-probe/speech"
+includes = ["analysis/thunks-speech.toml"]

@@ -1,0 +1,50 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Functional Long Drive: sustained ~7,000-frame stability, memory-leak, and
+# streaming stress route in FH2 Free Roam with alternating steering, periodic
+# braking, and captures every 1,000 frames.
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 11.0
+capture 860 drive_start
+input 900 0000 0 255 0 0 0 0
+wait 920 2400 vehicle-moved 30
+input 1200 0000 0 255 -6000 0 0 0
+input 1500 0000 0 255 6000 0 0 0
+input 1800 0000 0 255 -6000 0 0 0
+capture 2000 drive_2000
+input 2100 0000 0 255 6000 0 0 0
+input 2400 0000 0 255 0 0 0 0
+input 2700 0000 0 255 6000 0 0 0
+capture 3000 drive_3000
+input 3060 0000 0 255 -6000 0 0 0
+input 3300 0000 200 0 0 0 0 0
+input 3360 0000 0 255 0 0 0 0
+input 3600 0000 0 255 6000 0 0 0
+input 3900 0000 0 255 -6000 0 0 0
+capture 4000 drive_4000
+input 4200 0000 0 255 0 0 0 0
+input 4500 0000 0 255 -6000 0 0 0
+input 4800 0000 0 255 6000 0 0 0
+capture 5000 drive_5000
+input 5100 0000 0 255 -6000 0 0 0
+input 5400 0000 0 255 6000 0 0 0
+input 5600 0000 200 0 0 0 0 0
+input 5660 0000 0 255 0 0 0 0
+capture 6000 drive_6000
+input 6060 0000 0 255 6000 0 0 0
+input 6360 0000 0 255 -6000 0 0 0
+input 6660 0000 0 255 6000 0 0 0
+capture 7000 drive_7000
+input 7060 0000 0 255 -6000 0 0 0
+input 7360 0000 0 255 0 0 0 0
+input 7600 0000 200 0 0 0 0 0
+input 7660 0000 0 255 0 0 0 0
+capture 8000 drive_8000
+input 8060 0000 0 0 0 0 0 0
+capture 8120 drive_end
+stop 8180

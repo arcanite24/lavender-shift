@@ -53,7 +53,9 @@
 #include <SDL3/SDL_video.h>
 #endif
 
+#include "achievements/achievement_progress.h"
 #include "auto_start.h"
+#include "cheats.h"
 #include "config/default_keys.h"
 #include "cvar_cycle.h"
 #include "diagnostics.h"
@@ -63,6 +65,8 @@
 #include "frame_rate.h"
 #include "graphics_hooks.h"
 #include "guest_native/guest_native.h"
+#include "guest_native/retire_code.h"
+#include "hud_toggle.h"
 #include "install_paths.h"
 #include "mods/data_patches.h"
 #include "mods/immersive_camera.h"
@@ -607,6 +611,7 @@ void LavenderShiftApp::OnPostLoadXexImage() {
   char title[16]{};
   std::snprintf(title, sizeof(title), "%08X", title_id);
   lavender_shift::diagnostics::RecordEvent("xex.loaded", {{"title_id", title}});
+  lavender_shift::guest_native::RetireGuestCode(runtime() ? runtime()->memory() : nullptr);
   ApplyFirstRunDefaults();
 }
 
@@ -1035,7 +1040,11 @@ void LavenderShiftApp::OnPostSetup() {
                           }
                         });
   rex::ui::RegisterBind("bind_hud", lavender_shift::config::kHudKeys, "Hide or show the game's HUD",
-                        [] { lavender_shift::graphics::ToggleHud(); });
+                        [] { lavender_shift::hud::Toggle(); });
+  lavender_shift::cheats::InstallChangeLog();
+  rex::ui::UnregisterBind("bind_achievements");
+  rex::ui::RegisterBind("bind_achievements_menu", "Shift+F7", "Open the Achievements menu",
+                        [this] { CreateAchievementsOverlay(); });
   if (!lavender_shift::config::kQuitKeys.empty()) {
     rex::ui::RegisterBind("bind_quit", lavender_shift::config::kQuitKeys, "Quit the game",
                           [this] { QuitFromMenu(); });
@@ -1124,6 +1133,9 @@ void LavenderShiftApp::OnPostSetup() {
     xam_dialogs_ = lavender_shift::ui::CreateXamDialogs(
         [this]() -> lavender_shift::hostui::HostUi* {
           return EnsureHostUi() ? host_ui_.get() : nullptr;
+        },
+        [this]() -> std::unique_ptr<lavender_shift::hostui::MenuScreen> {
+          return CreateAchievementsMenu();
         });
     rex::kernel::xam::SetXamUiProvider(xam_dialogs_.get());
     // LAVENDER_SHIFT_XAM_DIALOG_SELF_TEST=<seconds>: a message box, then a
@@ -1172,6 +1184,44 @@ void LavenderShiftApp::OnPostSetup() {
 void LavenderShiftApp::OnPreLaunchModule() {
   lavender_shift::diagnostics::RefreshCrashReporter();
   lavender_shift::diagnostics::RecordEvent("guest.launch.begin");
+  if (!user_root_.empty()) {
+    achievement_ui_state_ = std::make_unique<lavender_shift::ui::AchievementUiState>(
+        user_root_ / "achievements" / "lavender-shift-ui.toml");
+    lavender_shift::achievements::SetWanted(achievement_ui_state_->tracked().has_value());
+  }
+  if (runtime() && runtime()->kernel_state()) {
+    achievement_listener_ = achievements().RegisterNotificationCallback(
+        [this](const rex::system::AchievementEvent& event) {
+          if (!window()) return;
+          const auto info = event.achievement;
+          window()->app_context().CallInUIThreadDeferred([this, info] {
+            if (!EnsureHostUi() || !achievement_ui_state_) return;
+            EnsureAchievementUi();
+            lavender_shift::ui::ShowAchievementUnlock(*host_ui_, achievements(),
+                                                      achievement_icons_.get(),
+                                                      *achievement_ui_state_, info);
+          });
+        });
+  }
+  lavender_shift::achievements::SetChangedCallback(
+      [this](lavender_shift::achievements::ProgressSource source, uint32_t previous,
+             uint32_t current) {
+        if (!window()) return;
+        window()->app_context().CallInUIThreadDeferred([this, source, previous, current] {
+          if (!EnsureHostUi() || !achievement_ui_state_) return;
+          EnsureAchievementUi();
+          lavender_shift::ui::ShowAchievementProgress(*host_ui_, achievements(),
+                                                      achievement_icons_.get(),
+                                                      *achievement_ui_state_, source, previous,
+                                                      current);
+        });
+      });
+  lavender_shift::achievements::SetFreeRoamCallback([this](bool) {
+    if (!window()) return;
+    window()->app_context().CallInUIThreadDeferred([this] {
+      if (host_ui_) host_ui_->HudChanged();
+    });
+  });
 }
 
 void LavenderShiftApp::OnPostLaunchModule(rex::system::XThread* thread) {
@@ -1308,6 +1358,13 @@ void LavenderShiftApp::OnShutdown() {
   lavender_shift::cvar_cycle::Stop();
   lavender_shift::frame_rate::Uninstall();
   rex::ui::UnregisterBind("bind_hud");
+  rex::ui::UnregisterBind("bind_achievements_menu");
+  lavender_shift::achievements::SetChangedCallback(nullptr);
+  lavender_shift::achievements::SetFreeRoamCallback(nullptr);
+  if (achievement_listener_ && runtime() && runtime()->kernel_state()) {
+    achievements().UnregisterCallback(achievement_listener_);
+    achievement_listener_ = 0;
+  }
   rex::ui::UnregisterBind("bind_photo");
   rex::ui::UnregisterBind("bind_music_next");
   rex::ui::UnregisterBind("bind_music_previous");
@@ -1338,6 +1395,7 @@ void LavenderShiftApp::OnShutdown() {
   // Before the presenter and drawer it uses are torn down.
   rex::kernel::xam::SetXamUiProvider(nullptr);
   xam_dialogs_.reset();
+  achievement_icons_.reset();
   host_ui_.reset();
   // Takes the exit backup when the saves changed since the last one.
   save_backups_.reset();
@@ -1456,7 +1514,46 @@ bool LavenderShiftApp::EnsureHostUi() {
     }
     return discs;
   });
+  host_ui_->SetTrackSource([this] {
+    if (!achievement_ui_state_ || !runtime() || !runtime()->kernel_state()) {
+      return lavender_shift::hostui::HostUi::TrackChip{};
+    }
+    EnsureAchievementUi();
+    return lavender_shift::ui::BuildTrackedAchievementChip(
+        achievements(), achievement_icons_.get(), *achievement_ui_state_);
+  });
   return true;
+}
+
+void LavenderShiftApp::EnsureAchievementUi() {
+  if (!achievement_ui_state_ && !user_root_.empty()) {
+    achievement_ui_state_ = std::make_unique<lavender_shift::ui::AchievementUiState>(
+        user_root_ / "achievements" / "lavender-shift-ui.toml");
+  }
+  if (!achievement_icons_ && immediate_drawer() && !user_root_.empty()) {
+    achievement_icons_ = std::make_unique<lavender_shift::ui::AchievementIcons>(
+        *immediate_drawer(), user_root_ / "0000000000000000" / "4D530AA4" / "00000002");
+  }
+}
+
+std::unique_ptr<lavender_shift::hostui::MenuScreen> LavenderShiftApp::CreateAchievementsMenu() {
+  if (!runtime() || !runtime()->kernel_state()) return nullptr;
+  EnsureAchievementUi();
+  if (!achievement_ui_state_) return nullptr;
+  return lavender_shift::ui::CreateAchievementsScreen(achievements(), achievement_icons_.get(),
+                                                      *achievement_ui_state_);
+}
+
+std::unique_ptr<rex::ui::ImGuiDialog> LavenderShiftApp::CreateAchievementsOverlay() {
+  if (host_ui_ && host_ui_->is_open()) {
+    host_ui_->Close();
+    return nullptr;
+  }
+  if (!EnsureHostUi()) return nullptr;
+  if (auto screen = CreateAchievementsMenu()) {
+    host_ui_->Open(std::move(screen));
+  }
+  return nullptr;
 }
 
 void LavenderShiftApp::ToggleSettingsMenu() {
@@ -1527,6 +1624,7 @@ void LavenderShiftApp::ToggleSettingsMenu() {
     return lavender_shift::platform::RecommendHardwarePreset(
         lavender_shift::platform::ProbeActiveGpu(provider));
   };
+  services.achievements = [this] { return CreateAchievementsMenu(); };
   host_ui_->Open(lavender_shift::ui::CreateSettingsMenu(*host_ui_, *host_config_, services));
 }
 

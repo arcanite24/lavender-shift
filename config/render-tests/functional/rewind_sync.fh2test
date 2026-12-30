@@ -1,0 +1,32 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Functional Rewind Sync: accelerate in Free Roam until the car has moved at
+# least 30 world units, capture before rewind, trigger Rewind (Y = 8000),
+# capture the rewinding state and rewind prompt, resume (A = 1000), and verify
+# clean gameplay continuation.
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 12.0
+capture 860 freeroam_start
+# Accelerate forward until the vehicle has clearly moved
+input 900 0000 0 255 0 0 0 0
+wait 920 1800 vehicle-moved 30
+capture 1140 drive_before_rewind
+# Release throttle and trigger Rewind (Y = 8000)
+input 1180 0000 0 0 0 0 0 0
+input 1200 8000 0 0 0 0 0 0
+input 1208 0000 0 0 0 0 0 0
+capture 1260 rewinding
+capture 1360 rewind_prompt
+# Resume from rewind (A = 1000) and accelerate again
+input 1420 1000 0 0 0 0 0 0
+input 1428 0000 0 0 0 0 0 0
+capture 1520 resumed
+input 1560 0000 0 220 0 0 0 0
+capture 1700 resumed_driving
+input 1740 0000 0 0 0 0 0 0
+stop 1800

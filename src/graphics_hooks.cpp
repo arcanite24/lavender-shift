@@ -15,6 +15,10 @@
 #include <rex/ppc/context.h>
 #include <rex/ui/upscaler.h>
 
+#include "achievements/achievement_progress.h"
+#include "cheats.h"
+#include "dlc_token_unlocks.h"
+#include "dlc_treasure_map.h"
 #include "graphics_hooks.h"
 #include "guest_memory.h"
 #include "guest_native/render_profile.h"
@@ -41,9 +45,6 @@ REXCVAR_DEFINE_BOOL(disable_depth_of_field, false, "Lavender Shift",
 REXCVAR_DEFINE_DOUBLE(lavender_fov_scale, 1.0, "Lavender Shift",
                       "Scale every camera's vertical field of view")
     .range(0.5, 2.0);
-// Not saved: a hidden HUD at the next start would look like a bug.
-REXCVAR_DEFINE_BOOL(hud_hidden, false, "Lavender Shift",
-                    "Hide the game's HUD for clean screenshots; F2 flips it");
 
 namespace {
 
@@ -174,29 +175,26 @@ void LavenderObserveSaveDecrypted(PPCRegister& r24, PPCRegister& r30) {
   const uint32_t addr =
       lavender_shift::guest::Readable(r30.u32, 4u) ? lavender_shift::guest::LoadU32(r30.u32) : 0u;
   if (addr == 0u || size == 0u || size > (16u << 20)) return;
+  if (lavender_shift::guest::Readable(addr, size)) {
+    uint8_t* body = lavender_shift::guest::Pointer(addr);
+    lavender_shift::cheats::EditLoadedProfile(body, size);
+    lavender_shift::dlc::GrantProfileUnlocks(body, size);
+    lavender_shift::dlc::InvalidateTreasureMap();
+    lavender_shift::dlc::InvalidateTokenUnlocks();
+    lavender_shift::achievements::ObserveProfile(body, size);
+  }
   lavender_shift::native_renderer::forzatech_bridge::NotifySaveDecrypted();
 }
 
 namespace {
 
-// Each HUD element's visibility update hides the element while this byte is
-// set (TU v2 0x83449CA2; FH1 v4 0x833F0F91). The toggle holds it at 1 while
-// the HUD is hidden and restores the old value when it is shown.
-constexpr uint32_t kHudHidden = 0x83449CA2u;
-bool g_hud_applied = false;
-
 void CountHook(HookId id) {
   g_hook_calls[id].fetch_add(1, std::memory_order_relaxed);
 }
-uint8_t g_hud_saved = 0;
 
 }  // namespace
 
 namespace lavender_shift::graphics {
-
-void ToggleHud() {
-  rex::cvar::SetFlagByName("hud_hidden", REXCVAR_GET(hud_hidden) ? "false" : "true");
-}
 
 void LogHookCalls() {
   if (!REXCVAR_GET(lavender_log_hooks)) return;
@@ -226,20 +224,6 @@ void ApplyMotionBlur() {
   }
   REXLOG_INFO("Motion blur at {:.0f}% ({} of {} blur objects)", scale * 100.0, written,
               g_blur_strengths.size());
-}
-
-void UpdateHud() {
-  const bool hidden = REXCVAR_GET(hud_hidden);
-  if (hidden) {
-    if (!g_hud_applied) g_hud_saved = guest::LoadU8(kHudHidden);
-    guest::StoreU8(kHudHidden, 1);
-  } else if (g_hud_applied) {
-    guest::StoreU8(kHudHidden, g_hud_saved);
-  }
-  if (hidden != g_hud_applied) {
-    g_hud_applied = hidden;
-    REXLOG_INFO("HUD {}", hidden ? "hidden" : "shown");
-  }
 }
 
 }  // namespace lavender_shift::graphics

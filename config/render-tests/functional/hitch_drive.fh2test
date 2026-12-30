@@ -1,0 +1,18 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Functional Hitch Drive: capture-free 2400-frame sustained driving window for
+# first-visit vs warmed frame-pacing, streaming, and hitch comparisons. Keep
+# the single end capture outside hitch totals.
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 12.0
+# Start sustained driving window (zero captures between frames 960 and 3360)
+input 960 0000 0 255 0 0 0 0
+wait 980 2400 vehicle-moved 30
+input 3360 0000 0 0 0 0 0 0
+capture 3380 end
+stop 3400

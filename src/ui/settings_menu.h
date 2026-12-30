@@ -54,6 +54,8 @@ struct SettingsServices {
   SaveSync* save_sync = nullptr;
   // Recommended Native ForzaTech hardware preset for the active GPU.
   std::function<lavender_shift::platform::HardwarePreset()> recommended_preset;
+  // Achievements screen (SETTINGS > ACHIEVEMENTS, Shift+F7).
+  std::function<std::unique_ptr<hostui::MenuScreen>()> achievements;
 };
 
 // The in-game settings screen: DISPLAY and GRAPHICS pages over the host UI.

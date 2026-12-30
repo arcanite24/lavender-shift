@@ -1,0 +1,16 @@
+# Template for an llvm-bolt v1 YAML profile for FH2 TU2 (lavender_shift).
+# Generate the real lavender_shift-tu2.yaml, rexruntime.yaml, and rexgpu-fh1.yaml
+# with `perf2bolt ... -w <output.yaml>` on a Linux build linked with
+# -DLAVENDER_SHIFT_EMIT_RELOCS=ON (see README.md).
+---
+header:
+  profile-version: 1
+  binary-name:     lavender_shift
+  binary-build-id: '<unknown>'
+  profile-flags:   [ sample ]
+  profile-origin:  perf data aggregator
+  profile-events:  'cycles:u:'
+  dfs-order:       false
+  hash-func:       xxh3
+functions: []
+...

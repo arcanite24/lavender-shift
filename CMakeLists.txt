@@ -123,10 +123,20 @@ set(LAVENDER_SHIFT_SOURCES
     src/stall_dump.cpp
     src/save_backups.cpp
     src/save_sync.cpp
+    src/save/profile_body.cpp
+    src/save/live_profile.cpp
     src/fixed_steps.cpp
     src/frame_rate.cpp
     src/install_paths.cpp
     src/cheats.cpp
+    src/cheats_actions.cpp
+    src/cheats_map.cpp
+    src/dlc_token_unlocks.cpp
+    src/dlc_treasure_map.cpp
+    src/hud_toggle.cpp
+    src/achievements/fh2_achievements.cpp
+    src/achievements/achievement_progress.cpp
+    src/achievements/achievement_strings.cpp
     src/gamma_hooks.cpp
     src/guest_native/guest_native.cpp
     src/guest_native/crt_math.cpp
@@ -142,6 +152,10 @@ set(LAVENDER_SHIFT_SOURCES
     src/guest_native/ui_update.cpp
     src/guest_native/ui4_passive_ppc_hooks.cpp
     src/guest_native/scene_cull.cpp
+    src/guest_native/car_physics.cpp
+    src/guest_native/retire_code.cpp
+    src/guest_native/reference_verify.cpp
+    src/guest_native/region_oracle.cpp
     src/ring_wait.cpp
     src/runtime_guards.cpp
     src/simulation_hooks.cpp
@@ -174,6 +188,8 @@ set(LAVENDER_SHIFT_SOURCES
     src/platform/graphics_probe.cpp
     src/platform/hardware_profile.cpp
     src/ui/frame_inspector.cpp
+    src/ui/achievement_icons.cpp
+    src/ui/achievements_menu.cpp
     src/ui/host_style.cpp
     src/ui/music.cpp
     src/ui/settings_menu.cpp
@@ -388,6 +404,13 @@ if(NOT ANDROID)
         hostui_tests
         ui4_menu_scene_tests
         pad_chord_tests
+        frame_inspector_tests
+        loading_screen_aspect_tests
+        save_backups_tests
+        profile_body_tests
+        camera_tuning_tests
+        cheats_rework_tests
+        fh2_achievements_tests
     )
 
     add_executable(bridge_view_policy_tests
@@ -634,6 +657,96 @@ if(NOT ANDROID)
             VERBATIM)
     endif()
     add_test(NAME pad_chord_tests COMMAND pad_chord_tests)
+
+    add_executable(frame_inspector_tests
+        tests/ui/frame_inspector_test.cpp
+    )
+    target_include_directories(frame_inspector_tests PRIVATE
+        "${LAVENDER_SHIFT_SDK_SOURCE_DIR}/include")
+    add_test(NAME frame_inspector_tests COMMAND frame_inspector_tests)
+
+    add_executable(loading_screen_aspect_tests
+        tests/ui/loading_screen_aspect_test.cpp
+    )
+    target_link_libraries(loading_screen_aspect_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET loading_screen_aspect_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:loading_screen_aspect_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside loading_screen_aspect_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME loading_screen_aspect_tests COMMAND loading_screen_aspect_tests)
+
+    add_executable(save_backups_tests
+        tests/save/save_backups_test.cpp
+        src/save_backups.cpp
+    )
+    target_include_directories(save_backups_tests PRIVATE src)
+    target_link_libraries(save_backups_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET save_backups_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:save_backups_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside save_backups_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME save_backups_tests COMMAND save_backups_tests)
+
+    add_executable(profile_body_tests
+        tests/save/profile_body_test.cpp
+        src/save/profile_body.cpp
+    )
+    target_include_directories(profile_body_tests PRIVATE src)
+    add_test(NAME profile_body_tests COMMAND profile_body_tests)
+
+    add_executable(camera_tuning_tests
+        tests/camera_tuning_tests.cpp
+    )
+    target_include_directories(camera_tuning_tests PRIVATE src)
+    add_test(NAME camera_tuning_tests COMMAND camera_tuning_tests)
+
+    add_executable(cheats_rework_tests
+        tests/cheats/cheats_rework_test.cpp
+        src/cheats.cpp
+        src/save/profile_body.cpp
+    )
+    target_include_directories(cheats_rework_tests PRIVATE src)
+    target_link_libraries(cheats_rework_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET cheats_rework_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:cheats_rework_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside cheats_rework_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME cheats_rework_tests COMMAND cheats_rework_tests
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+
+    add_executable(fh2_achievements_tests
+        tests/achievements/fh2_achievements_test.cpp
+        src/achievements/fh2_achievements.cpp
+        src/achievements/achievement_progress.cpp
+        src/achievements/achievement_strings.cpp
+    )
+    target_include_directories(fh2_achievements_tests PRIVATE src)
+    target_link_libraries(fh2_achievements_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET fh2_achievements_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:fh2_achievements_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside fh2_achievements_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME fh2_achievements_tests COMMAND fh2_achievements_tests)
 
     # These checks use assert; Release must execute them instead of compiling
     # away the test operations themselves.

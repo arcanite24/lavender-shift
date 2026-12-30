@@ -1,0 +1,34 @@
+lavender-shift-fh2-render-test-v1
+# clock-hz 60
+# Lifecycle Pause & World Map: verifies Free Roam -> Pause Menu -> Free Roam
+# and Free Roam -> World Map (pan) -> Free Roam transitions on a pinned FH2
+# freeroam seed (matching suite_06_showroom_hub.fh2test timing).
+input 0 0000 0 0 0 0 0 0
+input 360 1000 0 0 0 0 0 0
+input 366 0000 0 0 0 0 0 0
+input 480 1000 0 0 0 0 0 0
+input 486 0000 0 0 0 0 0 0
+wait 540 4800 freeroam
+cvar 720 lavender_cheat_time_of_day 12
+capture 900 freeroam_before
+# 1. Open Pause Menu (Start = 0010), navigate down/up, and return (B = 2000)
+input 960 0010 0 0 0 0 0 0
+input 968 0000 0 0 0 0 0 0
+capture 1060 pause_menu
+input 1100 0002 0 0 0 0 0 0
+input 1108 0000 0 0 0 0 0 0
+capture 1160 pause_menu_scrolled
+input 1200 2000 0 0 0 0 0 0
+input 1208 0000 0 0 0 0 0 0
+capture 1300 freeroam_after_pause
+# 2. Open World Map (Back = 0020), pan cursor, and return (B = 2000)
+input 1360 0020 0 0 0 0 0 0
+input 1368 0000 0 0 0 0 0 0
+capture 1480 world_map_open
+input 1520 0000 0 0 18000 8000 0 0
+input 1580 0000 0 0 0 0 0 0
+capture 1640 world_map_panned
+input 1680 2000 0 0 0 0 0 0
+input 1688 0000 0 0 0 0 0 0
+capture 1780 freeroam_after_map
+stop 1840

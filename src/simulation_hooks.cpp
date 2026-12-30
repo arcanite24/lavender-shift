@@ -15,14 +15,22 @@
 #include <rex/ppc/context.h>
 #include <rex/thread.h>
 
+#include "achievements/achievement_progress.h"
 #include "ai_driver.h"
 #include "audio_mix.h"
 #include "camera_editor.h"
+#include "cheats.h"
+#include "cheats_actions.h"
+#include "cheats_map.h"
+#include "cheats_travel.h"
 #include "dev_options.h"
+#include "dlc_token_unlocks.h"
+#include "dlc_treasure_map.h"
 #include "graphics_hooks.h"
 #include "guest_memory.h"
 #include "guest_native/render_profile.h"
 #include "head_tracking/head_tracking.h"
+#include "hud_toggle.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "oracle_trace.h"
 #include "render_settings.h"
@@ -103,7 +111,7 @@ void LavenderObserveSimulationDelta(PPCRegister& f31) {
   PROFILE_SIMULATION_TICK();
   PROFILE_SIMULATION_TIME_NS(int64_t(std::llround(seconds * 1e9)));
   lavender_shift::guest_native::NoteSimulationStep(seconds);
-  lavender_shift::graphics::UpdateHud();
+  lavender_shift::hud::Update();
   lavender_shift::graphics::ApplyMotionBlur();
   lavender_shift::render_settings::Apply();
   lavender_shift::dev_options::Update();
@@ -114,6 +122,15 @@ void LavenderObserveSimulationDelta(PPCRegister& f31) {
   lavender_shift::music::SetInGame(lavender_shift::ai_driver::GameMode() != 0xFFFFFFFFu);
   lavender_shift::audio_mix::Update();
   lavender_shift::trainer::Update(seconds);
+  {
+    lavender_shift::dlc::ScopedReadablePageCache dlc_cache;
+    lavender_shift::cheats::UpdateLiveActions(seconds);
+    lavender_shift::cheats::UpdateCollectibleMarkers();
+    lavender_shift::cheats::UpdateDestinations();
+    lavender_shift::dlc::UpdateTreasureMap();
+    lavender_shift::dlc::UpdateTokenUnlocks();
+  }
+  lavender_shift::achievements::Update();
   lavender_shift::telemetry::Update();
   lavender_shift::head_tracking::Update();
   lavender_shift::oracle_trace::OnSimulationStep(seconds);
