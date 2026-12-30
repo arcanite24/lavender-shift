@@ -549,11 +549,17 @@ void TestGuestSlotSyncCarryOverLinearFlagAndNativeElide() {
   rec.ResetFrame(103, 1280, 720);
   assert(rec.BuildCommandStream(0).command_count == 0u);  // negative control: 3rd empty clears!
 
-  // Verify lavender_ui4_native_elide defaults strictly OFF (compare=5 lockstep intact)
-  // and elides cleanly ONLY when both enabled and native executor is ready.
+  // Verify lavender_ui4_native_elide defaults ON (Wave 3 Zero-Xenos default-on),
+  // respects explicit off override (compare=5 lockstep), and elides cleanly ONLY
+  // when both enabled and native executor is ready.
   auto& bridge = Ui4PassiveBridge::Instance();
   bridge.SetNativeElideOverrideForTest(-1);
   bridge.ResetElideCounters();
+  assert(bridge.IsNativeElideEnabled());
+  assert(!bridge.ShouldElideGuestUi4Draw(false));  // negative control: never elide if native not ready
+  assert(bridge.ShouldElideGuestUi4Draw(true));
+
+  bridge.SetNativeElideOverrideForTest(0);
   assert(!bridge.IsNativeElideEnabled());
   assert(!bridge.ShouldElideGuestUi4Draw(true));
   bridge.RecordGuestUi4DrawSubmitted();
@@ -933,8 +939,9 @@ void TestWave13Ui4ElideGateLogFormatAndZeroXenosPolicies() {
   bridge.SetNativeExecutorReady(false);
   bridge.ResetElideCounters();
 
-  // Wave 1 default contract: lavender_ui4_native_elide defaults strictly OFF (flip in Wave 3).
-  assert(!bridge.IsNativeElideEnabled());
+  // Wave 3 Zero-Xenos default-on contract: lavender_ui4_native_elide defaults ON
+  // after 60+ dB L1-L4 live compare=5 verification.
+  assert(bridge.IsNativeElideEnabled());
 
   // Negative control 1: elide=false with executor ready preserves 100% of Xenos draws.
   bridge.SetNativeExecutorReady(true);

@@ -21,9 +21,9 @@ REXCVAR_DEFINE_STRING(
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_BOOL(
-    lavender_ui4_native_elide, false, "Diagnostics",
-    "Opt-in Wave P2-5: elide guest Xenos D3D9 UI4 draw calls when Native "
-    "ShiftFixedFuncUiExecutor owns UI4 (keep false for compare=5 Xenos oracle)")
+    lavender_ui4_native_elide, true, "Diagnostics",
+    "Wave 3 Zero-Xenos default-on: elide guest Xenos D3D9 UI4 draw calls when Native "
+    "ShiftFixedFuncUiExecutor owns UI4 (pass false for compare=5 Xenos oracle)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace lavender_shift::native_renderer::ui4_bridge {
