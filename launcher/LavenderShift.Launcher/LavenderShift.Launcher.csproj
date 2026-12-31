@@ -8,7 +8,9 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>LavenderShiftLauncher</AssemblyName>
     <RootNamespace>LavenderShift.Launcher</RootNamespace>
-    <Version>0.2.0</Version>
+    <Version>1.0.0-rc1</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
     <Product>Lavender Shift Launcher</Product>
     <Description>Imports and launches Lavender Shift (Forza Horizon 2 TU2) from the player's own disc image and title update.</Description>
     <Authors>Lavender Shift contributors</Authors>

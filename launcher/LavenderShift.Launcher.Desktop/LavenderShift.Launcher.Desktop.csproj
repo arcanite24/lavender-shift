@@ -8,9 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>LavenderShiftLauncher</AssemblyName>
     <RootNamespace>LavenderShift.Launcher.Desktop</RootNamespace>
-    <Version>0.2.0</Version>
-    <AssemblyVersion>0.2.0.0</AssemblyVersion>
-    <FileVersion>0.2.0.0</FileVersion>
+    <Version>1.0.0-rc1</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
     <Product>Lavender Shift Launcher</Product>
     <Description>Imports your Forza Horizon 2 (USA) disc image and Title Update v2 and launches Lavender Shift with Native ForzaTech.</Description>
     <Authors>Lavender Shift contributors</Authors>
