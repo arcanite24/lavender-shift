@@ -335,6 +335,7 @@ std::atomic<bool> g_full_bypass_active{false};
 std::atomic<bool> g_boot_zero_xenos_primed{false};
 std::atomic<bool> g_pure_driving_active{false};
 std::atomic<bool> g_host_ui_suppress_guest_ui4{false};
+std::atomic<bool> g_host_ui_live_preview{false};
 std::atomic<bool> g_renderer_ready{false};
 std::atomic<bool> g_phase1_ready{false};
 #ifdef SHIFT_VK_FEAT_DEFER_3D_INIT
@@ -3921,8 +3922,9 @@ class BridgeState {
       PresentationShowroomSnapshot sr{};
       if (TryGetFreshPresentationShowroom(sr_now_ns, sr)) {
         const bool host_ui_open = rex::kernel::xam::xeXamIsUIActive();
+        const bool live_preview = g_host_ui_live_preview.load(std::memory_order_acquire);
         out.host_ui_open = host_ui_open;
-        out.is_paused = host_ui_open;
+        out.is_paused = ShouldApplyPauseBlur(false, host_ui_open, live_preview);
         out.is_showroom = true;
         out.is_rewinding = false;
         out.pure_driving_stage4 = false;
@@ -4065,9 +4067,11 @@ class BridgeState {
       return;
     }
     const bool host_ui_open = rex::kernel::xam::xeXamIsUIActive();
+    const bool live_preview = g_host_ui_live_preview.load(std::memory_order_acquire);
     out.host_ui_open = host_ui_open;
-    // Keep pause blur on Pause menus and Host UI (F6); Garage/Autoshow/Paintshop/Hub render crisp 3D.
-    out.is_paused = pause_open || host_ui_open;
+    // Keep pause blur on Pause menus and Host UI (F6), except during HostUi Live World Preview;
+    // Garage/Autoshow/Paintshop/Hub render crisp 3D.
+    out.is_paused = ShouldApplyPauseBlur(pause_open, host_ui_open, live_preview);
     out.is_showroom = is_showroom_track;
     out.is_rewinding = rewind_active;
     out.game_mode = mode;
@@ -4965,7 +4969,7 @@ class BridgeState {
       if (GuestReadable(mem, 0x83449CA2u, 1u)) {
         hud_hidden = (ReadU8(mem, 0x83449CA2u) != 0u);
       }
-      out.hud.enabled = (!hud_hidden && !out.is_paused) ? 1u : 0u;
+      out.hud.enabled = (!hud_hidden && !out.is_paused && !out.host_ui_open) ? 1u : 0u;
       const bool in_supported_mode =
           (mode == 3u || mode == 17u || mode == 18u || mode == 20u);
       // Restrict Stage 4 native HUD to verified FH2 TU2 driving modes (3=Race, 17=FreeRoam, 18=Event).
@@ -4993,7 +4997,7 @@ class BridgeState {
         ai.pure_driving = audio_driving;
         ai.pre_event = pre_event_active;
         ai.vo_ducking = vo_duck_active;
-        ai.is_paused = out.is_paused;
+        ai.is_paused = pause_open || host_ui_open;
         ai.is_rewinding = out.is_rewinding;
         ai.in_race = out.hud.in_race != 0u;
         ai.is_cockpit = (out.camera_mode == 2u);
@@ -6476,7 +6480,7 @@ class BridgeState {
                                  applied_quality_ == kQualityRetailNextGen);
     if ((!nextgen_active && REXCVAR_GET(disable_motion_blur)) ||
         REXCVAR_GET(lavender_native_velocity_blur) == 0u || psnap.suppress_motion_blur ||
-        psnap.is_paused || psnap.is_rewinding || psnap.is_showroom) {
+        psnap.is_paused || psnap.host_ui_open || psnap.is_rewinding || psnap.is_showroom) {
       pfx |= SHIFT_POST_FX_DISABLE_MOTION_BLUR;
     }
     if (!REXCVAR_GET(lavender_native_bloom)) pfx |= SHIFT_POST_FX_DISABLE_BLOOM;
@@ -6657,11 +6661,13 @@ class BridgeState {
         const bool need_initial = !has_debug_stats_atomic_.load(std::memory_order_relaxed);
         const bool need_once = poll_stats_once_.exchange(false, std::memory_order_acq_rel);
         const bool overlay_vis = debug_overlay_visible_.load(std::memory_order_relaxed);
+        const bool live_preview = g_host_ui_live_preview.load(std::memory_order_relaxed);
         const bool sess_rec = session_recording_enabled_.load(std::memory_order_relaxed);
         const uint64_t poll_interval_ns =
-            (overlay_vis || now_ns <= active_until) ? 100'000'000ull : 500'000'000ull;
+            (overlay_vis || live_preview || now_ns <= active_until) ? 100'000'000ull
+                                                                    : 500'000'000ull;
         if (need_initial || need_once ||
-            ((overlay_vis || sess_rec || now_ns <= active_until) &&
+            ((overlay_vis || live_preview || sess_rec || now_ns <= active_until) &&
              now_ns - last_debug_stats_poll_ns_ >= poll_interval_ns)) {
           std::unique_lock<std::mutex> stats_lk(ctx_mutex_, std::defer_lock);
           if (cl.owns_lock() || stats_lk.try_lock()) {
@@ -6680,12 +6686,15 @@ class BridgeState {
   }
 
   void SyncHotReloadAndLiveryLocked(const SceneSnapshot& latest) {
-    if (!has_applied_gfx_desc_ || (++gfx_poll_counter_ & 3u) == 0u) {
+    const bool live_preview = g_host_ui_live_preview.load(std::memory_order_acquire);
+    if (!has_applied_gfx_desc_ || live_preview || (++gfx_poll_counter_ & 3u) == 0u) {
       const ShiftNativeGraphicsDesc gfx = BuildNativeGraphicsDesc();
       const uint64_t now_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                            std::chrono::steady_clock::now().time_since_epoch())
                                            .count());
-      if (gfx_debouncer_.ShouldApply(gfx, now_ns)) {
+      const uint64_t debounce_ns = live_preview ? Fh2PromotionDefaults::kLivePreviewGfxDebounceNs
+                                                : Fh2PromotionDefaults::kGfxDebounceNs;
+      if (gfx_debouncer_.ShouldApply(gfx, now_ns, debounce_ns)) {
         const bool need_idle =
             !has_applied_gfx_desc_ || gfx.msaa != applied_gfx_desc_.msaa ||
             gfx.shadow_size != applied_gfx_desc_.shadow_size ||
@@ -7089,9 +7098,10 @@ class BridgeState {
       payload.snap = {};
       payload.snap.seq = req.frame_sequence;
     } else if (host_ui_open) {
+      const bool live_preview = g_host_ui_live_preview.load(std::memory_order_acquire);
       payload.snap_hold.reset();
       payload.snap = *use_snap_sp;
-      payload.snap.is_paused = true;
+      payload.snap.is_paused = ShouldApplyPauseBlur(use_snap_sp->is_paused, true, live_preview);
       payload.snap.host_ui_open = true;
     } else {
       payload.snap_hold = std::move(use_snap_sp);
@@ -8045,6 +8055,60 @@ void SetHostUiSuppressingGuestUi4(bool suppress) noexcept {
 
 bool IsHostUiSuppressingGuestUi4() noexcept {
   return g_host_ui_suppress_guest_ui4.load(std::memory_order_acquire);
+}
+
+void SetHostUiLivePreview(bool active) noexcept {
+  g_host_ui_live_preview.store(active, std::memory_order_release);
+}
+
+bool IsHostUiLivePreview() noexcept {
+  return g_host_ui_live_preview.load(std::memory_order_acquire);
+}
+
+std::string FormatLivePreviewStats() {
+  lavender_shift::diagnostics::ProfilerUiSnapshot prof{};
+  lavender_shift::diagnostics::GetProfilerUiSnapshot(prof);
+  NativeRenderUiSnapshot nr{};
+  GetNativeRenderUiSnapshot(nr);
+
+  float fps = 0.0f;
+  if (prof.history_count > 0u) {
+    const uint32_t window = std::min<uint32_t>(prof.history_count, 20u);
+    const uint32_t start = prof.history_count - window;
+    double sum_ms = 0.0;
+    uint32_t valid = 0u;
+    for (uint32_t i = start; i < prof.history_count; ++i) {
+      const float ms = prof.frame_ms_history[i];
+      if (ms > 0.1f && ms < 2000.0f) {
+        sum_ms += double(ms);
+        ++valid;
+      }
+    }
+    if (valid > 0u) {
+      fps = float(1000.0 / (sum_ms / double(valid)));
+    }
+  } else if (prof.has_frame && prof.latest.frame_ms > 0.1f) {
+    fps = 1000.0f / prof.latest.frame_ms;
+  }
+
+  float gpu_ms = 0.0f;
+  if (prof.has_frame && prof.latest.total_gpu_ms > 0.01f) {
+    gpu_ms = prof.latest.total_gpu_ms;
+  } else if (prof.has_frame && prof.latest.native_scene_gpu_ms > 0.01f) {
+    gpu_ms = prof.latest.native_scene_gpu_ms;
+  } else if (nr.has_stats && nr.gpu_frame_ms > 0.01f) {
+    gpu_ms = nr.gpu_frame_ms;
+  }
+
+  char buf[64]{};
+  if (fps >= 1.0f && gpu_ms > 0.01f) {
+    std::snprintf(buf, sizeof(buf), "%.0f FPS | %.1f MS GPU", fps, gpu_ms);
+  } else if (fps >= 1.0f) {
+    std::snprintf(buf, sizeof(buf), "%.0f FPS", fps);
+  } else if (gpu_ms > 0.01f) {
+    std::snprintf(buf, sizeof(buf), "%.1f MS GPU", gpu_ms);
+  }
+  return std::string(buf);
 }
 
 bool BeginDualCapture(std::string* reason_out) {

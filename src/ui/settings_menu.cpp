@@ -33,6 +33,7 @@
 #include "config/default_keys.h"
 #include "manual_save.h"
 #include "mods/mods.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "native_renderer/forzatech_bridge/nextgen_graphics_policy.h"
 #include "save_backups.h"
 #include "save_sync.h"
@@ -223,6 +224,7 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   hostui::HostUi& host_ui_;
   config::HostConfig& config_;
   SettingsServices services_;
+  hostui::LivePreviewMode live_preview_mode_ = hostui::LivePreviewMode::kSideBySide;
 };
 
 // The row shows the choice that matches the running values (CUSTOM when
@@ -1159,6 +1161,45 @@ std::unique_ptr<MenuScreen> SettingsPages::NativeGraphics() {
 std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
   std::vector<MenuRow> rows;
   const bool native_active = SameValue(Unquote(Saved("lavender_native_renderer")), "native");
+  auto screen_ref = std::make_shared<MenuScreen*>(nullptr);
+  if (native_active) {
+    MenuRow preview_row;
+    preview_row.label = "LIVE WORLD PREVIEW";
+    preview_row.description =
+        "Inspect graphics changes live on the unblurred 3D world. Press Y or Tab anytime to "
+        "cycle Split View, Fullscreen Peek (95%+ unobstructed), and Classic Menu.";
+    preview_row.value = [self = shared_from_this()] {
+      switch (self->live_preview_mode_) {
+        case hostui::LivePreviewMode::kSideBySide:
+          return std::string("SPLIT VIEW");
+        case hostui::LivePreviewMode::kFullscreenPeek:
+          return std::string("FULLSCREEN PEEK");
+        case hostui::LivePreviewMode::kOff:
+          return std::string("OFF");
+      }
+      return std::string("OFF");
+    };
+    preview_row.adjust = [self = shared_from_this(), screen_ref](int direction) {
+      static constexpr hostui::LivePreviewMode kModes[3] = {
+          hostui::LivePreviewMode::kSideBySide,
+          hostui::LivePreviewMode::kFullscreenPeek,
+          hostui::LivePreviewMode::kOff,
+      };
+      int idx = 0;
+      for (int i = 0; i < 3; ++i) {
+        if (kModes[i] == self->live_preview_mode_) {
+          idx = i;
+          break;
+        }
+      }
+      idx = (idx + direction + 3) % 3;
+      self->live_preview_mode_ = kModes[idx];
+      if (*screen_ref) {
+        (*screen_ref)->set_live_preview_mode(self->live_preview_mode_);
+      }
+    };
+    rows.push_back(std::move(preview_row));
+  }
   {
     const size_t r_idx = rows.size();
     MenuRow r_row = Setting(
@@ -1169,7 +1210,17 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
     r_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), r_idx](int dir) {
       base(dir);
       auto next = self->Graphics();
-      next->SetFocus(r_idx);
+      bool focused = false;
+      for (size_t i = 0; i < next->rows().size(); ++i) {
+        if (next->rows()[i].label == "3D RENDERER") {
+          next->SetFocus(i);
+          focused = true;
+          break;
+        }
+      }
+      if (!focused && !next->rows().empty()) {
+        next->SetFocus(std::min(r_idx, next->rows().size() - 1));
+      }
       self->host_ui_.ReplaceTop(std::move(next));
     };
     rows.push_back(std::move(r_row));
@@ -1564,7 +1615,18 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
                             {"HUD LOCKSTEP DIFF", {{"lavender_native_renderer_compare", "4"}}},
                             {"HUD SIDE BY SIDE", {{"lavender_native_renderer_compare", "5"}}}}));
     rows.push_back(Toggle("NATIVE WMV9 FMV", "lavender_native_fmv"));
-    return std::make_unique<MenuScreen>("GRAPHICS", std::move(rows));
+    auto screen = std::make_unique<MenuScreen>("GRAPHICS", std::move(rows));
+    *screen_ref = screen.get();
+    screen->set_live_preview_supported(true);
+    screen->set_live_preview_mode(live_preview_mode_);
+    screen->set_on_live_preview_changed(
+        [self = shared_from_this()](hostui::LivePreviewMode mode) {
+          self->live_preview_mode_ = mode;
+        });
+    screen->set_live_stats([] {
+      return lavender_shift::native_renderer::forzatech_bridge::FormatLivePreviewStats();
+    });
+    return screen;
   }
   // Legacy Xenos graphics controls (shown when 3D RENDERER == XENOS).
   // Presets leave the frame rate alone (DISPLAY > FRAME RATE), but for

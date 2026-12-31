@@ -487,7 +487,8 @@ void Ui4MenuRenderer::DrawDescriptionCard(const MenuScreen& screen,
 
 void Ui4MenuRenderer::DrawButtonBar(const MenuScreen& screen, bool is_root_screen,
                                     Ui4MenuDrawContext& ctx) const {
-  if (scene_.button_grad_idx >= 0) {
+  if (scene_.button_grad_idx >= 0 &&
+      screen.live_preview_mode() != LivePreviewMode::kSideBySide) {
     DrawModelNode(scene_.button_grad_idx, kFh2ButtonGrad, {}, ctx);
   }
   if (scene_.help_slots.empty()) return;
@@ -505,6 +506,12 @@ void Ui4MenuRenderer::DrawButtonBar(const MenuScreen& screen, bool is_root_scree
     entries.push_back({HelpButton::kA, "SELECT"});
   }
   entries.push_back({HelpButton::kB, is_root_screen ? "RESUME" : "BACK"});
+  if (screen.live_preview_supported()) {
+    entries.push_back({HelpButton::kY,
+                       screen.live_preview_mode() == LivePreviewMode::kSideBySide
+                           ? "PEEK WORLD (TAB)"
+                           : "LIVE PREVIEW (TAB)"});
+  }
 
   const size_t count = std::min(entries.size(), scene_.help_slots.size());
   for (size_t i = 0; i < count; ++i) {
@@ -542,11 +549,16 @@ void Ui4MenuRenderer::Draw(const MenuScreen& screen, bool is_root_screen,
     last_frame_time_ = now;
   }
 
-  DrawModelNode(scene_.bg_fade_idx, kFh2BgFade, {}, ctx);
-  DrawModelNode(scene_.bg_noise_idx, kBgNoiseTint, {}, ctx);
+  const bool side_by_side = (screen.live_preview_mode() == LivePreviewMode::kSideBySide);
+  if (!side_by_side) {
+    DrawModelNode(scene_.bg_fade_idx, kFh2BgFade, {}, ctx);
+    DrawModelNode(scene_.bg_noise_idx, kBgNoiseTint, {}, ctx);
+  }
   DrawTitleTape(screen, ctx);
   DrawRowsAndNav(screen, out_row_rects, ctx, dt_sec);
-  DrawDescriptionCard(screen, ctx);
+  if (!side_by_side) {
+    DrawDescriptionCard(screen, ctx);
+  }
   DrawButtonBar(screen, is_root_screen, ctx);
 }
 

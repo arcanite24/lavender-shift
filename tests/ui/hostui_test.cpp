@@ -416,10 +416,85 @@ void TestMenu() {
   CHECK(pad.Poll(0, -20000, 0, 1610) == Commands{NavCommand::kLeft});
   CHECK(pad.Poll(PadNavigator::kButtonA, 0, 0, 1620) == Commands{NavCommand::kAccept});
   CHECK(pad.Poll(PadNavigator::kButtonA, 0, 0, 1630).empty());
+  CHECK(pad.Poll(PadNavigator::kButtonY, 0, 0, 1635) == Commands{NavCommand::kAuxY});
   CHECK(pad.Poll(PadNavigator::kButtonB, 0, 0, 1640) == Commands{NavCommand::kBack});
   CHECK(pad.Poll(PadNavigator::kStart, 0, 0, 1650) == Commands{NavCommand::kClose});
   pad.Reset();
   CHECK(pad.Poll(PadNavigator::kButtonB, 0, 0, 1660).empty());
+}
+
+void TestLivePreviewModeAndReplaceTopPersistence() {
+  // Default screen does not support live preview; kAuxY is ignored (negative control).
+  int changed_calls = 0;
+  MenuScreen plain("DISPLAY", {});
+  CHECK(!plain.live_preview_supported());
+  CHECK(plain.live_preview_mode() == LivePreviewMode::kOff);
+  CHECK(plain.live_stats().empty());
+  plain.set_on_live_preview_changed([&](LivePreviewMode) { ++changed_calls; });
+  CHECK(plain.Handle(NavCommand::kAuxY) == MenuScreen::Result::kNone);
+  CHECK(plain.live_preview_mode() == LivePreviewMode::kOff);
+  CHECK(changed_calls == 0);
+
+  // Graphics-style screen with persisted preview mode across ReplaceTop rebuilds.
+  LivePreviewMode persisted_mode = LivePreviewMode::kSideBySide;
+  int ao_tier = 5;
+  int weather_preset = 1;
+  auto build_graphics = [&]() {
+    std::vector<MenuRow> rows(2);
+    rows[0].label = "AMBIENT OCCLUSION";
+    rows[0].value = [&] { return std::to_string(ao_tier); };
+    rows[0].adjust = [&](int dir) { ao_tier += dir; };
+    rows[1].label = "WEATHER PRESET";
+    rows[1].value = [&] { return std::to_string(weather_preset); };
+    rows[1].adjust = [&](int dir) { weather_preset += dir; };
+    auto s = std::make_unique<MenuScreen>("GRAPHICS", std::move(rows));
+    s->set_live_preview_supported(true);
+    s->set_live_preview_mode(persisted_mode);
+    s->set_on_live_preview_changed([&](LivePreviewMode mode) {
+      persisted_mode = mode;
+      ++changed_calls;
+    });
+    s->set_live_stats([] { return std::string("144 FPS | 4.2 MS GPU"); });
+    return s;
+  };
+
+  auto screen = build_graphics();
+  CHECK(screen->live_preview_supported());
+  CHECK(screen->live_preview_mode() == LivePreviewMode::kSideBySide);
+  CHECK(screen->live_stats() == "144 FPS | 4.2 MS GPU");
+
+  // Cycle: kSideBySide -> kFullscreenPeek -> kOff -> kSideBySide via kAuxY.
+  CHECK(screen->Handle(NavCommand::kAuxY) == MenuScreen::Result::kChanged);
+  CHECK(screen->live_preview_mode() == LivePreviewMode::kFullscreenPeek);
+  CHECK(persisted_mode == LivePreviewMode::kFullscreenPeek);
+  CHECK(changed_calls == 1);
+
+  // Navigation & adjustments continue working seamlessly while in kFullscreenPeek.
+  CHECK(screen->Handle(NavCommand::kRight) == MenuScreen::Result::kChanged && ao_tier == 6);
+  CHECK(screen->Handle(NavCommand::kDown) == MenuScreen::Result::kChanged && screen->focus() == 1);
+  CHECK(screen->Handle(NavCommand::kLeft) == MenuScreen::Result::kChanged && weather_preset == 0);
+
+  // Simulate ReplaceTop rebuild: rebuilt screen MUST preserve kFullscreenPeek!
+  auto rebuilt = build_graphics();
+  rebuilt->SetFocus(screen->focus());
+  screen = std::move(rebuilt);
+  CHECK(screen->live_preview_mode() == LivePreviewMode::kFullscreenPeek);
+  CHECK(screen->focus() == 1);
+
+  // Continue cycle: kFullscreenPeek -> kOff -> kSideBySide.
+  CHECK(screen->Handle(NavCommand::kAuxY) == MenuScreen::Result::kChanged);
+  CHECK(screen->live_preview_mode() == LivePreviewMode::kOff);
+  CHECK(persisted_mode == LivePreviewMode::kOff);
+  CHECK(screen->Handle(NavCommand::kAuxY) == MenuScreen::Result::kChanged);
+  CHECK(screen->live_preview_mode() == LivePreviewMode::kSideBySide);
+  CHECK(persisted_mode == LivePreviewMode::kSideBySide);
+  CHECK(changed_calls == 3);
+
+  // Disabling live preview support resets mode back to kOff.
+  screen->set_live_preview_supported(false);
+  CHECK(!screen->live_preview_supported());
+  CHECK(screen->live_preview_mode() == LivePreviewMode::kOff);
+  CHECK(screen->Handle(NavCommand::kAuxY) == MenuScreen::Result::kNone);
 }
 
 }  // namespace
@@ -481,6 +556,7 @@ int main(int argc, char** argv) {
   TestVectorFont();
   TestTextures();
   TestMenu();
+  TestLivePreviewModeAndReplaceTopPersistence();
   TestPadGlyphs();
   if (failures) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);

@@ -58,6 +58,16 @@ void TestGfxPresetDebouncer300Ms() {
   assert(!deb.ShouldApply(p_high, 900'000'000ull));
   assert(!deb.HasPending());
   assert(!deb.ShouldApply(p_high, 1'500'000'000ull));
+
+  // Live preview 100 ms debounce applies snappily once 100 ms have elapsed.
+  static_assert(Fh2PromotionDefaults::kLivePreviewGfxDebounceNs == 100'000'000ull);
+  assert(!deb.ShouldApply(p_low, 2'000'000'000ull,
+                          Fh2PromotionDefaults::kLivePreviewGfxDebounceNs));
+  assert(!deb.ShouldApply(p_low, 2'099'999'999ull,
+                          Fh2PromotionDefaults::kLivePreviewGfxDebounceNs));
+  assert(deb.ShouldApply(p_low, 2'100'000'000ull,
+                         Fh2PromotionDefaults::kLivePreviewGfxDebounceNs));
+  deb.MarkApplied(p_low);
 }
 
 void TestHardwarePresetPromotionBehavior() {

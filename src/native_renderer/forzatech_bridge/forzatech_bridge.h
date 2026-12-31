@@ -215,6 +215,15 @@ uint64_t GetGuestLiveryBakeGeneration() noexcept;
 void SetHostUiSuppressingGuestUi4(bool suppress) noexcept;
 bool IsHostUiSuppressingGuestUi4() noexcept;
 
+// When HostUi displays a live 3D world preview (e.g., F6 -> Graphics Split View
+// or Fullscreen Peek), keep `is_paused = false` (skipping heavy Gaussian pause
+// blur) and apply live graphics toggles with a shorter (~100 ms) debounce.
+void SetHostUiLivePreview(bool active) noexcept;
+bool IsHostUiLivePreview() noexcept;
+
+// Read-only formatted live FPS / GPU ms summary for the HostUi Live Preview pill.
+std::string FormatLivePreviewStats();
+
 // Wave 2 Desktop Playtest Session Recorder (Render ABI v28+).
 struct MissingEventRecord {
   uint32_t category = 0u;

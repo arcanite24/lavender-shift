@@ -144,4 +144,40 @@ inline bool ShouldCloseNativeFmv(bool native_finished, bool valid_3d_active,
   return false;
 }
 
+// Pure pause-blur policy for native 3D frames:
+// Apply the pause Gaussian blur when the guest pause menu or HostUi is open,
+// EXCEPT when HostUi Live World Preview (F6 -> Graphics Split View / Fullscreen
+// Peek) is active so the live 3D world renders 100% crisp and unblurred.
+inline bool ShouldApplyPauseBlur(bool pause_open, bool host_ui_open,
+                                 bool host_ui_live_preview) noexcept {
+  if (host_ui_live_preview) return false;
+  return pause_open || host_ui_open;
+}
+
+// Pure guest UI4 suppression policy for HostUi:
+// Suppress guest UI4 stream playback whenever HostUi displays a full UI4 menu
+// OR Live World Preview (so guest pause menus never bleed over the 3D scene).
+inline bool ShouldSuppressGuestUi4ForHostUi(bool full_ui4_menu_suppress,
+                                            bool host_ui_live_preview) noexcept {
+  return full_ui4_menu_suppress || host_ui_live_preview;
+}
+
+struct HostUiBridgeFlags {
+  bool live_preview = false;
+  bool suppress_guest_ui4 = false;
+};
+
+// Pure state-transition resolver for HostUi -> ForzaTech bridge flags
+// (including FinishClose cleanup when `is_open == false`).
+inline HostUiBridgeFlags ResolveHostUiBridgeFlags(bool is_open, bool ui4_renderer_ready,
+                                                  bool screen_painted, bool full_backdrop,
+                                                  bool screen_live_preview) noexcept {
+  if (!is_open) {
+    return {false, false};
+  }
+  const bool full_ui4_suppress = ui4_renderer_ready && !screen_painted && full_backdrop;
+  return {screen_live_preview,
+          ShouldSuppressGuestUi4ForHostUi(full_ui4_suppress, screen_live_preview)};
+}
+
 }  // namespace lavender_shift::native_renderer::forzatech_bridge

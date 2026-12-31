@@ -20,6 +20,7 @@
 
 #include "diagnostics.h"
 #include "native_audio/forzatech_audio_bridge.h"
+#include "native_renderer/forzatech_bridge/bridge_view_policy.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "ui/hostui/fh1_archive.h"
 #include "ui/hostui/pad_glyphs.h"
@@ -414,7 +415,10 @@ void HostUi::FinishClose() {
   registered_ = false;
   window_.RemoveInputListener(this);
   SetGuestUiActive(false);
-  native_renderer::forzatech_bridge::SetHostUiSuppressingGuestUi4(false);
+  const auto closed_flags =
+      native_renderer::forzatech_bridge::ResolveHostUiBridgeFlags(false, false, false, false, false);
+  native_renderer::forzatech_bridge::SetHostUiLivePreview(closed_flags.live_preview);
+  native_renderer::forzatech_bridge::SetHostUiSuppressingGuestUi4(closed_flags.suppress_guest_ui4);
   if (toasts_.empty() && !HasHud()) {
     ReleaseDrawer();
   }
@@ -495,13 +499,17 @@ void HostUi::RunOnTopScreen(const std::function<void(MenuScreen&)>& callback) {
     RemoveScreen(finished);
     return;
   }
+  SyncGuestUi4Suppression();
   RequestPaint();
 }
 
 void HostUi::SyncGuestUi4Suppression() {
-  const bool suppress = ui4_menu_renderer_ && is_open() && !screens_.back()->painted() &&
-                        screens_.back()->backdrop_gap().first >= 1.0f;
-  native_renderer::forzatech_bridge::SetHostUiSuppressingGuestUi4(suppress);
+  const auto flags = native_renderer::forzatech_bridge::ResolveHostUiBridgeFlags(
+      is_open(), ui4_menu_renderer_ != nullptr, is_open() && screens_.back()->painted(),
+      is_open() && screens_.back()->backdrop_gap().first >= 1.0f,
+      is_open() && screens_.back()->live_preview_mode() != LivePreviewMode::kOff);
+  native_renderer::forzatech_bridge::SetHostUiLivePreview(flags.live_preview);
+  native_renderer::forzatech_bridge::SetHostUiSuppressingGuestUi4(flags.suppress_guest_ui4);
 }
 
 void HostUi::Apply(NavCommand command) {
@@ -532,6 +540,8 @@ void HostUi::Apply(NavCommand command) {
     native_audio::forzatech_audio_bridge::TriggerUiCue(kUiCueAccept);
   } else if (command == NavCommand::kBack) {
     native_audio::forzatech_audio_bridge::TriggerUiCue(kUiCueCancel);
+  } else if (command == NavCommand::kAuxY && result == MenuScreen::Result::kChanged) {
+    native_audio::forzatech_audio_bridge::TriggerUiCue(kUiCueMove);
   }
   if (close_pending_) {
     close_pending_ = false;
@@ -561,6 +571,8 @@ void HostUi::Apply(NavCommand command) {
     SyncGuestUi4Suppression();
     diagnostics::RecordEvent("hostui.screen", {{"screen", screens_.back()->title()},
                                                {"depth", std::to_string(screens_.size())}});
+  } else if (result == MenuScreen::Result::kChanged) {
+    SyncGuestUi4Suppression();
   }
   RequestPaint();
 }
@@ -1618,6 +1630,106 @@ ImmediateTexture* HostUi::HelpButtonIconFor(HelpButton button) {
   return nullptr;
 }
 
+void HostUi::DrawLivePreviewPill(const MenuScreen& screen) {
+  const std::string stats = screen.live_stats();
+  const std::string text = stats.empty() ? std::string("LIVE PREVIEW")
+                                         : ("LIVE PREVIEW | " + stats);
+  constexpr float kFontSize = 16.0f;
+  constexpr float kHeight = 30.0f;
+  const float text_w = MeasureTextTitlePx(Face::kLabel, kFontSize, text);
+  const float width = std::max(148.0f, text_w + 34.0f);
+  const float x = kSafeRight - width;
+  const float y = kSafeTop + 6.0f;
+  DrawRect(x, y, width, kHeight, Rgba(18, 22, 28, 208));
+  DrawRect(x, y, 4.0f, kHeight, Rgba(255, 87, 36, 255));
+  DrawRect(x + 12.0f, y + 11.0f, 8.0f, 8.0f, Rgba(72, 224, 132, 255));
+  DrawText(Face::kLabel, kFontSize, text, x + 26.0f, y + 21.0f, kWhite);
+}
+
+void HostUi::DrawSideBySideDescriptionBar(const MenuScreen& screen, float bar_y, float bar_h) {
+  const auto& rows = screen.rows();
+  const MenuRow* focused = screen.focus() < rows.size() ? &rows[screen.focus()] : nullptr;
+  std::string desc = focused ? focused->description : std::string();
+  const std::string note = screen.note();
+  if (desc.empty() && note.empty()) {
+    return;
+  }
+  constexpr float kX = kSafeLeft;
+  constexpr float kWidth = 520.0f;
+  const bool compact = (bar_h <= 44.0f);
+  const float font_px = compact ? 13.5f : 15.0f;
+  const int max_lines = compact ? (note.empty() ? 2 : 1) : (note.empty() ? 3 : 2);
+  DrawRect(kX, bar_y, kWidth, bar_h, Rgba(24, 28, 34, 224));
+  DrawRect(kX, bar_y, 4.0f, bar_h, Rgba(255, 87, 36, 255));
+  if (!desc.empty()) {
+    DrawWrapped(Face::kBody, font_px, desc, kX + 12.0f, bar_y + (compact ? 1.0f : 4.0f),
+                kWidth - 22.0f, Rgba(236, 240, 245, 255), max_lines);
+  }
+  if (!note.empty()) {
+    const float note_y = desc.empty() ? (bar_y + bar_h * 0.65f) : (bar_y + bar_h - 6.0f);
+    DrawText(Face::kLabel, compact ? 13.0f : 15.0f, note, kX + 12.0f, note_y, kOrange);
+  }
+}
+
+void HostUi::DrawFullscreenPeek(const MenuScreen& screen) {
+  DrawLivePreviewPill(screen);
+
+  const auto& rows = screen.rows();
+  row_rects_.assign(rows.size(), RowRect{0.0f, 0.0f, -1.0f, -1.0f});
+  const MenuRow* focused = screen.focus() < rows.size() ? &rows[screen.focus()] : nullptr;
+
+  constexpr float kBarWidth = 800.0f;
+  constexpr float kBarHeight = 52.0f;
+  const float bar_x = (kTitleWidth - kBarWidth) * 0.5f;
+  const float bar_y = kSafeBottom - kBarHeight;
+
+  DrawRect(bar_x, bar_y, kBarWidth, kBarHeight, Rgba(16, 19, 25, 214));
+  DrawRect(bar_x, bar_y, 4.0f, kBarHeight, Rgba(255, 87, 36, 255));
+  DrawRect(bar_x + 4.0f, bar_y, kBarWidth - 4.0f, 1.5f, Rgba(255, 87, 36, 175));
+
+  if (focused) {
+    const std::string index_tag =
+        "[" + std::to_string(screen.focus() + 1u) + "/" + std::to_string(rows.size()) + "]";
+    const float row1_base = bar_y + 23.0f;
+    float left_x = bar_x + 14.0f;
+    left_x += DrawText(Face::kLabel, 16.0f, index_tag, left_x, row1_base,
+                       Rgba(255, 130, 76, 255)) +
+              10.0f;
+    DrawText(Face::kHeading, 20.0f, focused->label, left_x, row1_base, kWhite);
+
+    if (focused->value) {
+      const std::string val = focused->value();
+      const bool adjustable = focused->adjust && focused->is_enabled();
+      const uint32_t val_col = focused->is_enabled() ? kWhite : kDisabled;
+      float right_x = bar_x + kBarWidth - 16.0f;
+      if (adjustable) {
+        right_x -= DrawText(Face::kLabel, 20.0f, ">", right_x, row1_base,
+                            Rgba(255, 106, 48, 255), 1.0f) +
+                   8.0f;
+      }
+      right_x -= DrawText(Face::kLabel, 20.0f, val, right_x, row1_base, val_col, 1.0f);
+      if (adjustable) {
+        DrawText(Face::kLabel, 20.0f, "<", right_x - 8.0f, row1_base,
+                 Rgba(255, 106, 48, 255), 1.0f);
+      }
+    }
+
+    row_rects_[screen.focus()] = RowRect{
+        canvas_.x + bar_x * canvas_.scale,
+        canvas_.y + bar_y * canvas_.scale,
+        canvas_.x + (bar_x + kBarWidth) * canvas_.scale,
+        canvas_.y + (bar_y + kBarHeight) * canvas_.scale,
+    };
+  }
+
+  const char* legend =
+      (focused && focused->value && focused->adjust)
+          ? "[Y/TAB] MENU   [A / < >] CHANGE   [UP/DN] SETTING   [B] BACK"
+          : "[Y/TAB] MENU   [A] SELECT   [UP/DN] SETTING   [B] BACK";
+  DrawText(Face::kLabel, 14.0f, legend, bar_x + kBarWidth * 0.5f, bar_y + 44.0f,
+           Rgba(212, 220, 232, 230), 0.5f);
+}
+
 void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
   if (!PrepareCanvas(context)) {
     if (!draw_skip_reported_) {
@@ -1632,13 +1744,27 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
   }
   drawn_since_open_ = true;
   const MenuScreen& screen = *screens_.back();
+  const LivePreviewMode preview_mode = screen.live_preview_mode();
 
   drawer_.Begin(context, float(context.render_target_width()),
                 float(context.render_target_height()));
-  // Dim the title behind the menu across the whole guest image, except for
-  // the screen's gap.
+  // Dim the title behind the menu according to live preview mode:
+  // - kOff: full guest image dimmed (except backdrop_gap).
+  // - kSideBySide: clean left-panel fade (0..46% width fading smoothly to alpha 0 by 54%
+  //   width — zero dimming over the center/right 3D world).
+  // - kFullscreenPeek: zero backdrop dimming (95%+ unobstructed 3D world).
   const auto [gap_top, gap_bottom] = screen.backdrop_gap();
-  const auto dim = [this, gap_top, gap_bottom](float width, float height) {
+  const auto dim = [this, gap_top, gap_bottom, preview_mode](float width, float height) {
+    if (preview_mode == LivePreviewMode::kFullscreenPeek) {
+      return;
+    }
+    if (preview_mode == LivePreviewMode::kSideBySide) {
+      const float solid_w = width * 0.46f;
+      const float fade_w = width * 0.08f;
+      DrawGradient(0.0f, 0.0f, solid_w, height, Rgba(8, 6, 12, 220), Rgba(8, 6, 12, 176));
+      DrawGradient(solid_w, 0.0f, fade_w, height, Rgba(8, 6, 12, 176), Rgba(8, 6, 12, 0));
+      return;
+    }
     DrawGradient(0.0f, 0.0f, width, height * gap_top, kBackdropLeft, kBackdropRight);
     if (gap_bottom < 1.0f) {
       DrawGradient(0.0f, height * gap_bottom, width, height * (1.0f - gap_bottom),
@@ -1653,8 +1779,8 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
   } else {
     dim(kTitleWidth, kTitleHeight);
   }
-  const size_t content_batch = batches_.size() - 1;
-  const size_t content_vertex = batches_.back().vertices.size();
+  const size_t content_batch = batches_.empty() ? 0u : batches_.size() - 1u;
+  const size_t content_vertex = batches_.empty() ? 0u : batches_.back().vertices.size();
 
   if (screen.painted()) {
     // The screen lays out its own title and content.
@@ -1668,6 +1794,15 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
   }
   painted_screen_ = nullptr;
   hit_rects_.clear();
+
+  if (preview_mode == LivePreviewMode::kFullscreenPeek) {
+    DrawFullscreenPeek(screen);
+    RecordLayout(screen.title(), content_batch, content_vertex);
+    Flush();
+    drawer_.End();
+    RequestPaint();
+    return;
+  }
 
   if (ui4_menu_renderer_ && gap_top >= 1.0f) {
     struct Adapter final : Ui4MenuDrawContext {
@@ -1717,6 +1852,10 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
     for (size_t i = 0; i < hit_rects.size(); ++i) {
       row_rects_[i] = RowRect{hit_rects[i].x0, hit_rects[i].y0, hit_rects[i].x1, hit_rects[i].y1};
     }
+    if (preview_mode == LivePreviewMode::kSideBySide) {
+      DrawSideBySideDescriptionBar(screen, 612.0f, 38.0f);
+      DrawLivePreviewPill(screen);
+    }
     RecordLayout(screen.title(), content_batch, content_vertex);
     Flush();
     drawer_.End();
@@ -1724,12 +1863,23 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
     return;
   }
 
-  DrawText(Face::kDisplay, kTitleSize, screen.title(), kRowsLeft - 16.0f, kTitleBaseline, kWhite);
+  const bool side_by_side = (preview_mode == LivePreviewMode::kSideBySide);
+  const float title_size = side_by_side ? 48.0f : kTitleSize;
+  const float title_baseline = side_by_side ? 112.0f : kTitleBaseline;
+  const float rows_left = side_by_side ? (kSafeLeft + 16.0f) : kRowsLeft;
+  const float value_right = side_by_side ? 548.0f : kValueRight;
+  const float row_size = side_by_side ? 26.0f : kRowSize;
+  const float value_size = side_by_side ? 22.0f : kValueSize;
+  const float row_pitch = side_by_side ? 42.0f : kRowPitch;
+  const float base_rows_top = side_by_side ? 142.0f : kRowsTop;
+
+  DrawText(Face::kDisplay, title_size, screen.title(), rows_left - 16.0f, title_baseline, kWhite);
   // A dialog's text sits between the title and its rows.
-  float rows_top = kRowsTop;
+  float rows_top = base_rows_top;
   if (!screen.body().empty()) {
-    rows_top += DrawWrapped(Face::kLabel, kValueSize, screen.body(), kRowsLeft, kRowsTop,
-                            kSafeRight - kRowsLeft - 64.0f, kDimWhite) +
+    const float body_w = side_by_side ? (value_right - rows_left) : (kSafeRight - kRowsLeft - 64.0f);
+    rows_top += DrawWrapped(Face::kLabel, value_size, screen.body(), rows_left, base_rows_top,
+                            body_w, kDimWhite) +
                 16.0f;
   }
 
@@ -1738,9 +1888,10 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
   const std::string note = screen.note();
   // The body takes the place of the rows it pushes down, so the last rows
   // scroll into view instead of sliding under the button help.
-  const size_t body_rows = size_t(std::ceil((rows_top - kRowsTop) / kRowPitch));
-  const size_t room = kVisibleRows > body_rows + 1 ? kVisibleRows - body_rows : 1;
-  const size_t visible_rows = note.empty() || room == 1 ? room : room - 1;
+  const size_t max_rows = side_by_side ? 9u : kVisibleRows;
+  const size_t body_rows = size_t(std::ceil((rows_top - base_rows_top) / row_pitch));
+  const size_t room = max_rows > body_rows + 1 ? max_rows - body_rows : 1;
+  const size_t visible_rows = (note.empty() || side_by_side || room == 1) ? room : room - 1;
   size_t first = 0;
   if (rows.size() > visible_rows && screen.focus() >= visible_rows / 2) {
     first = std::min(screen.focus() - visible_rows / 2, rows.size() - visible_rows);
@@ -1750,48 +1901,62 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
     const MenuRow& row = rows[i];
     const bool focused = i == screen.focus();
     const bool enabled = row.is_enabled();
-    const float top = rows_top + float(i - first) * kRowPitch;
-    const float baseline = top + kRowPitch * 0.72f;
-    const float row_right = row.value ? kValueRight + 40.0f : kRowsLeft + 560.0f;
+    const float top = rows_top + float(i - first) * row_pitch;
+    const float baseline = top + row_pitch * 0.72f;
+    const float row_right = side_by_side
+                                ? (value_right + 20.0f)
+                                : (row.value ? kValueRight + 40.0f : kRowsLeft + 560.0f);
     if (focused) {
-      DrawRect(kRowsLeft - 36.0f, top + 2.0f, row_right - kRowsLeft + 72.0f, kRowPitch - 4.0f,
-               kMagenta, selection_mask_.get(), 10.0f, kSelectionMaskPanel);
+      const float pad_x = side_by_side ? 16.0f : 36.0f;
+      DrawRect(rows_left - pad_x, top + 2.0f, row_right - rows_left + pad_x * 2.0f,
+               row_pitch - 4.0f, kMagenta, selection_mask_.get(), side_by_side ? 6.0f : 10.0f,
+               kSelectionMaskPanel);
     }
     const uint32_t label_color = !enabled ? kDisabled : (focused ? kWhite : kDimWhite);
     const float label_width =
-        DrawText(Face::kDisplay, kRowSize, row.label, kRowsLeft, baseline, label_color);
+        DrawText(Face::kDisplay, row_size, row.label, rows_left, baseline, label_color);
     // Rows that usually apply at once show the badge only while a change
     // still waits for a restart.
     const bool pending = row.restart_pending && row.restart_pending();
     if (row.restart_required || pending) {
-      DrawText(Face::kLabel, kBadgeSize, "RESTART", kRowsLeft + label_width + 16.0f,
+      DrawText(Face::kLabel, kBadgeSize, "RESTART", rows_left + label_width + 16.0f,
                baseline - 12.0f, pending ? kOrange : kDisabled);
     }
     if (row.value) {
       const std::string value = row.value();
       const float value_baseline = baseline - 3.0f;
       const float value_width =
-          DrawText(Face::kLabel, kValueSize, value, kValueRight, value_baseline, label_color, 1.0f);
+          DrawText(Face::kLabel, value_size, value, value_right, value_baseline, label_color, 1.0f);
       if (focused && row.adjust) {
-        DrawText(Face::kLabel, kValueSize, "<", kValueRight - value_width - 16.0f, value_baseline,
+        DrawText(Face::kLabel, value_size, "<", value_right - value_width - 12.0f, value_baseline,
                  kWhite, 1.0f);
-        DrawText(Face::kLabel, kValueSize, ">", kValueRight + 16.0f, value_baseline, kWhite);
+        DrawText(Face::kLabel, value_size, ">", value_right + 12.0f, value_baseline, kWhite);
       }
     }
-    row_rects_[i] = RowRect{canvas_.x + (kRowsLeft - 36.0f) * canvas_.scale,
+    row_rects_[i] = RowRect{canvas_.x + (rows_left - 16.0f) * canvas_.scale,
                             canvas_.y + top * canvas_.scale,
-                            canvas_.x + (row_right + 36.0f) * canvas_.scale,
-                            canvas_.y + (top + kRowPitch) * canvas_.scale};
+                            canvas_.x + (row_right + 16.0f) * canvas_.scale,
+                            canvas_.y + (top + row_pitch) * canvas_.scale};
   }
 
-  if (!note.empty()) {
-    const float note_top = rows_top + float(std::min(rows.size(), visible_rows)) * kRowPitch;
-    DrawText(Face::kLabel, kValueSize, note, kRowsLeft, note_top + 44.0f, kOrange);
+  if (side_by_side) {
+    DrawSideBySideDescriptionBar(screen, 536.0f, 68.0f);
+    DrawLivePreviewPill(screen);
+  } else if (!note.empty()) {
+    const float note_top = rows_top + float(std::min(rows.size(), visible_rows)) * row_pitch;
+    DrawText(Face::kLabel, value_size, note, rows_left, note_top + 44.0f, kOrange);
   }
 
   // Button help bar, with the marks of the pad in hand.
-  DrawHelp({{HelpButton::kA, "SELECT"},
-            {HelpButton::kB, screens_.size() > 1 ? "BACK" : "RESUME"}});
+  std::vector<HelpEntry> help_entries = {
+      {HelpButton::kA, "SELECT"},
+      {HelpButton::kB, screens_.size() > 1 ? "BACK" : "RESUME"},
+  };
+  if (screen.live_preview_supported()) {
+    help_entries.push_back(
+        {HelpButton::kY, side_by_side ? "PEEK WORLD (TAB)" : "LIVE PREVIEW (TAB)"});
+  }
+  DrawHelp(help_entries);
 
   RecordLayout(screen.title(), content_batch, content_vertex);
   Flush();
@@ -1864,6 +2029,13 @@ void HostUi::OnKeyDown(rex::ui::KeyEvent& e) {
       }
       break;
     default:
+      // Live 3D world preview toggle (Tab / T in addition to gamepad Y) on screens that support it.
+      if (!e.prev_state() && !screens_.back()->painted() && !screens_.back()->accepts_text() &&
+          screens_.back()->live_preview_supported() &&
+          (key == VirtualKey::kTab || key == VirtualKey::kT)) {
+        Apply(NavCommand::kAuxY);
+        break;
+      }
       // A painted screen's tabs and actions (LB/RB, X and Y on a pad).
       if (!e.prev_state() && screens_.back()->painted() && !screens_.back()->accepts_text()) {
         switch (key) {
@@ -2006,8 +2178,10 @@ void HostUi::OnMouseDown(rex::ui::MouseEvent& e) {
   if (row.value && row.adjust) {
     // Clicking a value row steps it: on the value's left part backwards,
     // anywhere else forwards.
+    const bool use_rect_split =
+        ui4_menu_renderer_ || screens_.back()->live_preview_mode() != LivePreviewMode::kOff;
     const float split =
-        ui4_menu_renderer_
+        use_rect_split
             ? (row_rects_[focus].x0 + (row_rects_[focus].x1 - row_rects_[focus].x0) * 0.72f)
             : (canvas_.x + (kValueRight - 60.0f) * canvas_.scale);
     Apply(float(e.x()) < split ? NavCommand::kLeft : NavCommand::kRight);

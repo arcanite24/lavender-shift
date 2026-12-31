@@ -5,16 +5,20 @@
 #include <cstdint>
 #include <limits>
 
+using lavender_shift::native_renderer::forzatech_bridge::HostUiBridgeFlags;
 using lavender_shift::native_renderer::forzatech_bridge::ResolveCockpitSteerWheelRad;
+using lavender_shift::native_renderer::forzatech_bridge::ResolveHostUiBridgeFlags;
 using lavender_shift::native_renderer::forzatech_bridge::ResolveHudOnlyDiffMode;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldAllow2dUi4Only;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldAllowNativeValid3d;
+using lavender_shift::native_renderer::forzatech_bridge::ShouldApplyPauseBlur;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldCloseNativeFmv;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldDrawNativeHud;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldEnableUi4ZeroXenosBypass;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldHoldLoadingScreenForPriming;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldRecordSeparateLegacyHudOverlay;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldSkipXenosHudComposite;
+using lavender_shift::native_renderer::forzatech_bridge::ShouldSuppressGuestUi4ForHostUi;
 using lavender_shift::native_renderer::forzatech_bridge::ShouldUseSeparateLegacyHudOverlay;
 
 namespace {
@@ -186,6 +190,65 @@ void TestNativeFmvClosePolicyAndNegativeControls() {
   assert(!ShouldCloseNativeFmv(false, false, false, 2'000'000'000ull, 0ull));
 }
 
+void TestLivePreviewPauseBlurSuppressionAndFinishCloseCleanup() {
+  // Active Live World Preview MUST suppress pause blur (is_paused = false) even when
+  // both guest pause menu (from XN_SYS_UI) and HostUi are open.
+  assert(!ShouldApplyPauseBlur(/*pause_open=*/false, /*host_ui_open=*/true,
+                               /*host_ui_live_preview=*/true));
+  assert(!ShouldApplyPauseBlur(/*pause_open=*/true, /*host_ui_open=*/true,
+                               /*host_ui_live_preview=*/true));
+  assert(!ShouldApplyPauseBlur(/*pause_open=*/true, /*host_ui_open=*/false,
+                               /*host_ui_live_preview=*/true));
+
+  // Negative controls: without Live World Preview, pause blur stays active on Pause / HostUi.
+  assert(ShouldApplyPauseBlur(/*pause_open=*/true, /*host_ui_open=*/false,
+                              /*host_ui_live_preview=*/false));
+  assert(ShouldApplyPauseBlur(/*pause_open=*/false, /*host_ui_open=*/true,
+                              /*host_ui_live_preview=*/false));
+  assert(ShouldApplyPauseBlur(/*pause_open=*/true, /*host_ui_open=*/true,
+                              /*host_ui_live_preview=*/false));
+  assert(!ShouldApplyPauseBlur(/*pause_open=*/false, /*host_ui_open=*/false,
+                               /*host_ui_live_preview=*/false));
+
+  // Guest UI4 suppression stays active during Live Preview even without ui4_menu_renderer_.
+  assert(ShouldSuppressGuestUi4ForHostUi(false, true));
+  assert(ShouldSuppressGuestUi4ForHostUi(true, true));
+  assert(ShouldSuppressGuestUi4ForHostUi(true, false));
+  assert(!ShouldSuppressGuestUi4ForHostUi(false, false));
+
+  // HostUi bridge flags: open Graphics with Live Preview -> both flags true.
+  const HostUiBridgeFlags split_flags =
+      ResolveHostUiBridgeFlags(/*is_open=*/true, /*ui4_renderer_ready=*/true,
+                               /*screen_painted=*/false, /*full_backdrop=*/true,
+                               /*screen_live_preview=*/true);
+  assert(split_flags.live_preview);
+  assert(split_flags.suppress_guest_ui4);
+
+  // Non-UI4 fallback with Live Preview -> STILL suppresses guest UI4 so pause menu never bleeds.
+  const HostUiBridgeFlags fallback_flags =
+      ResolveHostUiBridgeFlags(/*is_open=*/true, /*ui4_renderer_ready=*/false,
+                               /*screen_painted=*/false, /*full_backdrop=*/true,
+                               /*screen_live_preview=*/true);
+  assert(fallback_flags.live_preview);
+  assert(fallback_flags.suppress_guest_ui4);
+
+  // Classic menu (kOff) -> live_preview false, full UI4 suppression stays true.
+  const HostUiBridgeFlags classic_flags =
+      ResolveHostUiBridgeFlags(/*is_open=*/true, /*ui4_renderer_ready=*/true,
+                               /*screen_painted=*/false, /*full_backdrop=*/true,
+                               /*screen_live_preview=*/false);
+  assert(!classic_flags.live_preview);
+  assert(classic_flags.suppress_guest_ui4);
+
+  // FinishClose cleanup (`is_open == false`) -> BOTH flags MUST reset to false!
+  const HostUiBridgeFlags closed_flags =
+      ResolveHostUiBridgeFlags(/*is_open=*/false, /*ui4_renderer_ready=*/true,
+                               /*screen_painted=*/false, /*full_backdrop=*/true,
+                               /*screen_live_preview=*/true);
+  assert(!closed_flags.live_preview);
+  assert(!closed_flags.suppress_guest_ui4);
+}
+
 }  // namespace
 
 int main() {
@@ -196,5 +259,6 @@ int main() {
   TestLoadingScreenHoldPolicy();
   TestCockpitSteerWheelPolicy();
   TestNativeFmvClosePolicyAndNegativeControls();
+  TestLivePreviewPauseBlurSuppressionAndFinishCloseCleanup();
   return 0;
 }

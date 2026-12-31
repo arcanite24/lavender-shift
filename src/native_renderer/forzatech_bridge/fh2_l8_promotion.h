@@ -11,7 +11,8 @@ struct Fh2PromotionDefaults {
   static constexpr std::string_view kDefaultRenderer = "native";
   static constexpr uint32_t kDefaultBypassStage = 4u;
   static constexpr std::string_view kReadbackEnclosingSizes = "2048x2048,1024x1024";
-  static constexpr uint64_t kGfxDebounceNs = 300'000'000ull;  // 300 ms
+  static constexpr uint64_t kGfxDebounceNs = 300'000'000ull;             // 300 ms
+  static constexpr uint64_t kLivePreviewGfxDebounceNs = 100'000'000ull;  // 100 ms
   static constexpr uint32_t kAndroidHighTargetWidth = 1920u;
   static constexpr uint32_t kAndroidHighTargetHeight = 1080u;
   static constexpr std::string_view kAndroidHighUpscaler = "bilinear";
@@ -36,8 +37,9 @@ class GfxPresetDebouncer {
 
   // Evaluate whether `candidate` should be applied at `now_ns`.
   // Returns true on the first apply (!has_applied_) or once a differing `candidate`
-  // has remained unchanged for at least `kDebounceNs`.
-  bool ShouldApply(const DescT& candidate, uint64_t now_ns) {
+  // has remained unchanged for at least `debounce_ns` (defaults to `kDebounceNs`).
+  bool ShouldApply(const DescT& candidate, uint64_t now_ns,
+                   uint64_t debounce_ns = kDebounceNs) {
     if (!has_applied_) {
       has_pending_ = false;
       return true;
@@ -52,7 +54,7 @@ class GfxPresetDebouncer {
       pending_changed_ns_ = now_ns;
       return false;
     }
-    if (now_ns >= pending_changed_ns_ && (now_ns - pending_changed_ns_) >= kDebounceNs) {
+    if (now_ns >= pending_changed_ns_ && (now_ns - pending_changed_ns_) >= debounce_ns) {
       has_pending_ = false;
       return true;
     }

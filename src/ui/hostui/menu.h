@@ -27,6 +27,14 @@ enum class NavCommand {
 
 class Painter;
 
+// Live real-time 3D world preview modes for screens that support adjusting
+// graphics settings over the unblurred live scene (e.g., F6 -> GRAPHICS).
+enum class LivePreviewMode {
+  kOff,
+  kSideBySide,
+  kFullscreenPeek,
+};
+
 // A button in a painted screen's help bar.
 enum class HelpButton { kA, kB, kX, kY, kLB, kRB };
 struct HelpEntry {
@@ -108,6 +116,24 @@ class MenuScreen {
   // does not dim (the HDR calibration patterns show there), or none.
   void set_backdrop_gap(float top, float bottom) { backdrop_gap_ = {top, bottom}; }
   std::pair<float, float> backdrop_gap() const { return backdrop_gap_; }
+  // Live 3D world preview support (F6 -> GRAPHICS): allows toggling between
+  // Split View (side-by-side), Fullscreen Peek (95%+ unobstructed 3D world),
+  // and Classic Menu (kOff) via gamepad Y, Tab, or T.
+  void set_live_preview_supported(bool supported) {
+    live_preview_supported_ = supported;
+    if (!supported) {
+      live_preview_mode_ = LivePreviewMode::kOff;
+    }
+  }
+  bool live_preview_supported() const { return live_preview_supported_; }
+  void set_live_preview_mode(LivePreviewMode mode) { live_preview_mode_ = mode; }
+  LivePreviewMode live_preview_mode() const { return live_preview_mode_; }
+  LivePreviewMode CycleLivePreviewMode();
+  void set_on_live_preview_changed(std::function<void(LivePreviewMode)> callback) {
+    on_live_preview_changed_ = std::move(callback);
+  }
+  void set_live_stats(std::function<std::string()> stats) { live_stats_ = std::move(stats); }
+  std::string live_stats() const { return live_stats_ ? live_stats_() : std::string(); }
   // A screen that draws itself instead of rows (the achievements screen):
   // the host UI dims the title, draws the title text and calls `paint`
   // between them and the help bar. Commands go to `command`, pointer
@@ -160,6 +186,10 @@ class MenuScreen {
   std::function<std::vector<HelpEntry>()> help_;
   size_t focus_ = 0;
   std::pair<float, float> backdrop_gap_ = {1.0f, 1.0f};
+  bool live_preview_supported_ = false;
+  LivePreviewMode live_preview_mode_ = LivePreviewMode::kOff;
+  std::function<void(LivePreviewMode)> on_live_preview_changed_;
+  std::function<std::string()> live_stats_;
 };
 
 // Turns polled pad state into navigation commands with the usual menu key
