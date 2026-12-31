@@ -130,6 +130,10 @@ struct NativeRenderUiSnapshot {
   bool streaming_active = false;
   bool has_tod = false;
   bool has_lut = false;
+  bool xb1_pack_mounted = false;
+  uint8_t xb1_hd_tex_count = 0u;
+  uint8_t xb1_hd_lut_count = 0u;
+  uint8_t quality_preset = 4u;
   uint32_t render_w = 0u;
   uint32_t render_h = 0u;
   uint32_t output_w = 0u;

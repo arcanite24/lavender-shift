@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -50,17 +51,103 @@ struct StickyThreadRow {
   double last_seen_s = 0.0;
 };
 
+bool ContainsCaseInsensitive(std::string_view hay, std::string_view needle) {
+  if (needle.empty() || needle.size() > hay.size()) return false;
+  for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+    bool match = true;
+    for (size_t j = 0; j < needle.size(); ++j) {
+      if (std::tolower(static_cast<unsigned char>(hay[i + j])) !=
+          std::tolower(static_cast<unsigned char>(needle[j]))) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
+const char* QualityPresetLabel(uint8_t q) {
+  switch (q) {
+    case 0u:
+      return "Low";
+    case 1u:
+      return "Medium";
+    case 2u:
+      return "High";
+    case 3u:
+      return "Ultra";
+    case 4u:
+      return "Retail Pure";
+    case 5u:
+      return "Custom";
+    case 6u:
+      return "Next-Gen";
+    case 7u:
+      return "Retail Next-Gen";
+    default:
+      return "Unknown";
+  }
+}
+
 int CanonicalPassOrder(std::string_view name) {
   static constexpr std::string_view kOrder[] = {
-      "Shadow", "Shadows", "ShadowMap", "Env",     "EnvMap",  "IBL",
-      "Cull",   "HiZ",     "World",     "Terrain", "Car",     "Cars",
-      "Sky",    "Water",   "VFX",       "Smoke",   "Post",    "Bloom",
-      "Motion", "SSR",     "HUD",       "UI4",     "Present", "XenosHUD",
+      "zpre",           "hiz",          "cull",       "shadows",       "shadowmap",
+      "hl_shadows",     "shadow",       "envmap",     "env",           "ibl",
+      "world",          "wg_op",        "wg_cut",     "terrain",       "sky",
+      "water",          "car",          "cars",       "driver",        "contact_shadow",
+      "gtao",           "sscs",         "ssao",       "xb1_ssr_prepass", "ssr",
+      "volumetric",     "xb1_rain",     "particles",  "vfx",           "smoke",
+      "tonemap_msaa",   "xb1_lut8",     "bloom",      "post",          "mblur_tiles",
+      "motion",         "fxaa",         "hdr",        "upscale",       "hud",
+      "ui4",            "ui",           "present",    "xenoshud",
   };
   for (size_t i = 0; i < std::size(kOrder); ++i) {
-    if (name.find(kOrder[i]) != std::string_view::npos) return int(i);
+    if (ContainsCaseInsensitive(name, kOrder[i])) return int(i);
   }
   return 100;
+}
+
+int CanonicalPassBucket(std::string_view name) {
+  // 0=World, 1=Cars, 2=Shadows, 3=AO/SSCS, 4=SSR, 5=Rain/VFX, 6=Vol, 7=Post
+  if (ContainsCaseInsensitive(name, "contact_shadow") ||
+      ContainsCaseInsensitive(name, "car") || ContainsCaseInsensitive(name, "driver")) {
+    return 1;
+  }
+  if (ContainsCaseInsensitive(name, "hl_shadows") || ContainsCaseInsensitive(name, "shadow")) {
+    return 2;
+  }
+  if (ContainsCaseInsensitive(name, "gtao") || ContainsCaseInsensitive(name, "sscs") ||
+      ContainsCaseInsensitive(name, "ssao")) {
+    return 3;
+  }
+  if (ContainsCaseInsensitive(name, "xb1_ssr") || ContainsCaseInsensitive(name, "ssr")) {
+    return 4;
+  }
+  if (ContainsCaseInsensitive(name, "xb1_rain") || ContainsCaseInsensitive(name, "rain") ||
+      ContainsCaseInsensitive(name, "particle") || ContainsCaseInsensitive(name, "vfx") ||
+      ContainsCaseInsensitive(name, "smoke")) {
+    return 5;
+  }
+  if (ContainsCaseInsensitive(name, "volumetric")) {
+    return 6;
+  }
+  if (ContainsCaseInsensitive(name, "tonemap") || ContainsCaseInsensitive(name, "xb1_lut8") ||
+      ContainsCaseInsensitive(name, "bloom") || ContainsCaseInsensitive(name, "post") ||
+      ContainsCaseInsensitive(name, "motion") || ContainsCaseInsensitive(name, "mblur") ||
+      ContainsCaseInsensitive(name, "fxaa") || ContainsCaseInsensitive(name, "hdr") ||
+      ContainsCaseInsensitive(name, "upscale") || ContainsCaseInsensitive(name, "ui") ||
+      ContainsCaseInsensitive(name, "hud") || ContainsCaseInsensitive(name, "present")) {
+    return 7;
+  }
+  if (ContainsCaseInsensitive(name, "zpre") || ContainsCaseInsensitive(name, "hiz") ||
+      ContainsCaseInsensitive(name, "world") || ContainsCaseInsensitive(name, "wg_") ||
+      ContainsCaseInsensitive(name, "sky") || ContainsCaseInsensitive(name, "terrain") ||
+      ContainsCaseInsensitive(name, "water") || ContainsCaseInsensitive(name, "cull") ||
+      ContainsCaseInsensitive(name, "env")) {
+    return 0;
+  }
+  return -1;
 }
 
 double SteadySeconds() {
@@ -199,6 +286,15 @@ class DebugHudState {
       const size_t p99_idx = std::min<size_t>(prof.history_count - 1u,
                                               size_t(std::ceil(prof.history_count * 0.99)) - 1u);
       ema(ema_p99_ms_, sorted[p99_idx]);
+      const size_t top_n =
+          std::max<size_t>(1u, size_t(std::ceil(double(prof.history_count) * 0.01)));
+      float top_sum = 0.0f;
+      for (size_t i = prof.history_count - top_n; i < prof.history_count; ++i) {
+        top_sum += sorted[i];
+      }
+      const float avg_top_ms = top_sum / float(top_n);
+      const float low_1pct_fps = (avg_top_ms > 0.01f) ? (1000.0f / avg_top_ms) : 0.0f;
+      ema(ema_1pct_low_fps_, low_1pct_fps);
     }
 
     if (prof.has_frame) {
@@ -211,7 +307,24 @@ class DebugHudState {
       ema(ema_xenos_dec_ms_, f.xenos_decode_cpu_ms);
       ema(ema_xenos_rec_ms_, f.xenos_record_busy_ms);
       ema(ema_xenos_sub_ms_, f.xenos_submit_busy_ms);
+      ema(ema_lzx_io_ms_, f.file_io_ms + f.lzx_ms);
+      ema(ema_sync_waits_ms_, f.crit_region_ms + f.gpu_fence_wait_ms);
       ema(ema_waits_ms_, f.crit_region_ms + f.file_io_ms + f.lzx_ms + f.gpu_fence_wait_ms);
+      float sim_guest_ms = 0.0f;
+      bool found_guest_thread = false;
+      for (uint32_t i = 0; i < f.thread_count; ++i) {
+        if (!f.threads[i].name[0]) continue;
+        const std::string_view tn(f.threads[i].name);
+        if (ContainsCaseInsensitive(tn, "main") || ContainsCaseInsensitive(tn, "sim") ||
+            ContainsCaseInsensitive(tn, "guest") || ContainsCaseInsensitive(tn, "xthread")) {
+          sim_guest_ms = std::max(sim_guest_ms, f.threads[i].cpu_ms);
+          found_guest_thread = true;
+        }
+      }
+      if (!found_guest_thread) {
+        sim_guest_ms = std::max(0.0f, f.frame_ms - f.native_cpu_total_ms - f.gpu_fence_wait_ms);
+      }
+      ema(ema_sim_guest_ms_, sim_guest_ms);
       ema(ema_cap_ms_, f.capture_guest_ms);
       ema(ema_mutex_ms_, f.mutex_wait_ms);
       ema(ema_liv_ms_, f.livery_sync_ms);
@@ -429,12 +542,14 @@ class DebugHudState {
   void DrawOverviewTab(const rex::ui::DebugOverlayFrameMetrics& m, rex::ui::Presenter* presenter,
                        const ProfilerUiSnapshot& prof, const NativeRenderUiSnapshot& nr,
                        float inner_w) {
+    (void)m;
+    // 1. 4-col KPI Strip: FPS / 1% LOW | FRAME / P99 | GPU TOTAL | HITCH (>=25ms)
     if (ImGui::BeginTable("##kpi", 4,
                           ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame)) {
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
-      ImGui::TextColored(ColorVec4(150, 162, 182), "SHOWN FPS");
-      ImGui::TextColored(ColorVec4(240, 244, 250), "%5.1f", ema_fps_);
+      ImGui::TextColored(ColorVec4(150, 162, 182), "FPS / 1%% LOW");
+      ImGui::TextColored(ColorVec4(240, 244, 250), "%4.1f / %4.1f", ema_fps_, ema_1pct_low_fps_);
       ImGui::TableNextColumn();
       ImGui::TextColored(ColorVec4(150, 162, 182), "FRAME / P99");
       ImGui::Text("%4.1f / %4.1f", ema_frame_ms_, ema_p99_ms_);
@@ -442,50 +557,117 @@ class DebugHudState {
       ImGui::TextColored(ColorVec4(150, 162, 182), "GPU TOTAL");
       ImGui::Text("%5.2f ms", ema_total_gpu_ms_);
       ImGui::TableNextColumn();
-      ImGui::TextColored(ColorVec4(150, 162, 182), "NATIVE CPU");
-      ImGui::Text("%5.2f ms", ema_native_cpu_ms_);
+      ImGui::TextColored(ColorVec4(150, 162, 182), "HITCH (>=25ms)");
+      ImGui::TextColored(prof.total_hitches > 0 ? ColorVec4(250, 96, 96) : ColorVec4(150, 224, 175),
+                         "%llu", static_cast<unsigned long long>(prof.total_hitches));
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Gameplay hitches: %llu\nBoot/loading hitches: %llu",
+                          static_cast<unsigned long long>(prof.total_hitches),
+                          static_cast<unsigned long long>(prof.boot_loading_hitches));
+      }
       ImGui::EndTable();
     }
 
+    // 2. Frame-Time Sparkline
     if (prof.history_count > 1u) {
       DrawFrameSparkline(prof.frame_ms_history, prof.history_count, inner_w, 62.0f, spark_max_ms_,
                          false);
     }
 
     const float bar_scale = std::max({ema_frame_ms_, ema_total_gpu_ms_, 8.33f});
-    ImGui::TextColored(ColorVec4(160, 172, 192), "GPU  Native %.2f  XenosHUD %.2f  Pres %.2f",
+
+    // 3. Compact 2-line CPU Debug Block + stacked bar
+    const float bridge_ms = ema_cap_ms_ + ema_mutex_ms_ + ema_liv_ms_;
+    ImGui::TextColored(ColorVec4(160, 172, 192), "CPU  Sim/Guest %.2f  Bridge %.2f  VkRec %.2f",
+                       ema_sim_guest_ms_, bridge_ms, ema_vkrec_ms_);
+    ImGui::TextColored(ColorVec4(148, 160, 180),
+                       "     CarUp %.2f  LZX/IO %.2f  Waits %.2f  (H:%llu)", ema_car_ms_,
+                       ema_lzx_io_ms_, ema_sync_waits_ms_,
+                       static_cast<unsigned long long>(prof.total_hitches));
+    const StackedSegment cpu_segs[] = {
+        {"Sim/Guest", ema_sim_guest_ms_, ColorU32(84, 176, 250)},
+        {"Bridge+VkRec", bridge_ms + ema_vkrec_ms_, ColorU32(142, 134, 248)},
+        {"CarUp", ema_car_ms_, ColorU32(250, 182, 58)},
+        {"LZX/IO+Waits", ema_lzx_io_ms_ + ema_sync_waits_ms_, ColorU32(236, 86, 98)},
+    };
+    DrawStackedBar("##cpu_bar", cpu_segs, std::size(cpu_segs), bar_scale, 9.0f, inner_w);
+
+    // 4. Compact GPU Debug Block + stacked bar + 2x4 canonical pass bucket table
+    ImGui::TextColored(ColorVec4(160, 172, 192),
+                       "GPU %.2f ms  (Native %.2f  HUD %.2f  Pres %.2f)", ema_total_gpu_ms_,
                        ema_native_gpu_ms_, ema_xenos_hud_gpu_ms_, ema_present_gpu_ms_);
     const StackedSegment gpu_segs[] = {
         {"Native Scene GPU", ema_native_gpu_ms_, ColorU32(64, 196, 130)},
         {"Xenos HUD GPU", ema_xenos_hud_gpu_ms_, ColorU32(250, 142, 48)},
         {"Present GPU", ema_present_gpu_ms_, ColorU32(96, 164, 248)},
     };
-    DrawStackedBar("##gpu_bar", gpu_segs, std::size(gpu_segs), bar_scale, 10.0f, inner_w);
+    DrawStackedBar("##gpu_bar", gpu_segs, std::size(gpu_segs), bar_scale, 9.0f, inner_w);
 
-    const float xenos_cpu = ema_xenos_dec_ms_ + ema_xenos_rec_ms_ + ema_xenos_sub_ms_;
-    ImGui::TextColored(ColorVec4(160, 172, 192), "CPU  Native %.2f  Xenos %.2f  Waits %.2f",
-                       ema_native_cpu_ms_, xenos_cpu, ema_waits_ms_);
-    const StackedSegment cpu_segs[] = {
-        {"Native CPU", ema_native_cpu_ms_, ColorU32(84, 176, 250)},
-        {"Xenos Decode/Rec/Sub", xenos_cpu, ColorU32(236, 178, 58)},
-        {"Sync/IO Waits", ema_waits_ms_, ColorU32(236, 86, 98)},
+    float buckets[8]{};
+    for (const auto& row : sticky_passes_) {
+      const int b = CanonicalPassBucket(row.name);
+      if (b >= 0 && b < 8) buckets[b] += row.ema_ms;
+    }
+    static constexpr const char* kBucketNames[8] = {
+        "World", "Cars", "Shadows", "AO/SSCS", "SSR", "Rain/VFX", "Vol", "Post",
     };
-    DrawStackedBar("##cpu_bar", cpu_segs, std::size(cpu_segs), bar_scale, 10.0f, inner_w);
-
-    if (presenter) {
-      const auto p = presenter->GetPresentStatsFromUIThread();
-      ImGui::TextColored(ColorVec4(175, 186, 204),
-                         "Out %ux%u  MSAA %ux  %s  VSync:%s  Speed:%4.1f%%",
-                         nr.output_w ? nr.output_w : p.output_width,
-                         nr.output_h ? nr.output_h : p.output_height, nr.msaa,
-                         p.hdr ? "HDR" : "SDR", p.vsync ? "ON" : "OFF", m.title_speed * 100.0);
+    if (ImGui::BeginTable("##gpu_bkt", 4,
+                          ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame)) {
+      for (int r = 0; r < 2; ++r) {
+        ImGui::TableNextRow();
+        for (int c = 0; c < 4; ++c) {
+          const int idx = r * 4 + c;
+          const float val = buckets[idx];
+          ImGui::TableNextColumn();
+          const ImVec4 col = (val > 0.005f) ? ColorVec4(216, 224, 238) : ColorVec4(104, 114, 130);
+          ImGui::TextColored(col, "%s %.2f", kBucketNames[idx], val);
+        }
+      }
+      ImGui::EndTable();
     }
 
+    // 5. Memory, Config & XB1 HD Pack Strip (2 compact lines)
+    uint32_t out_w = nr.output_w;
+    uint32_t out_h = nr.output_h;
+    bool hdr = false;
+    bool vsync = false;
+    if (presenter) {
+      const auto p = presenter->GetPresentStatsFromUIThread();
+      if (!out_w) out_w = p.output_width;
+      if (!out_h) out_h = p.output_height;
+      hdr = p.hdr;
+      vsync = p.vsync;
+    }
+    const double vram_used_mb = double(nr.vram_used_bytes >> 20);
+    const double vram_bud_mb = double(nr.vram_budget_bytes >> 20);
+    if (nr.vram_budget_bytes > 0u) {
+      ImGui::TextColored(ColorVec4(175, 186, 204),
+                         "VRAM %.0f / %.0f MB  |  %ux%u->%ux%u  MSAA %ux  %s  VSync:%s",
+                         vram_used_mb, vram_bud_mb, nr.render_w ? nr.render_w : out_w,
+                         nr.render_h ? nr.render_h : out_h, out_w, out_h, nr.msaa,
+                         hdr ? "HDR" : "SDR", vsync ? "ON" : "OFF");
+    } else {
+      ImGui::TextColored(ColorVec4(175, 186, 204),
+                         "VRAM %.0f MB  |  %ux%u->%ux%u  MSAA %ux  %s  VSync:%s", vram_used_mb,
+                         nr.render_w ? nr.render_w : out_w, nr.render_h ? nr.render_h : out_h, out_w,
+                         out_h, nr.msaa, hdr ? "HDR" : "SDR", vsync ? "ON" : "OFF");
+    }
+    ImGui::TextColored(ColorVec4(175, 186, 204), "Preset: %s  |  XB1 HD Pack:",
+                       QualityPresetLabel(nr.quality_preset));
+    ImGui::SameLine();
+    ImGui::TextColored(nr.xb1_pack_mounted ? ColorVec4(72, 224, 132) : ColorVec4(134, 144, 162),
+                       "%s (%ut / %uL)", nr.xb1_pack_mounted ? "ON" : "OFF",
+                       static_cast<unsigned>(nr.xb1_hd_tex_count),
+                       static_cast<unsigned>(nr.xb1_hd_lut_count));
+
+    // 6. Enriched sticky Last Hitch line
     if (prof.hitch_log_count > 0u) {
       const ProfilerHitchEntry& h = prof.hitch_log[0];
       const double age_s = std::max(0.0, double(prof.now_ns - h.recorded_ns) / 1e9);
       const ImVec4 col = (age_s < 5.0) ? ColorVec4(255, 92, 84) : ColorVec4(236, 188, 86);
-      ImGui::TextColored(col, "Last hitch %.1fms (%.0fs ago): %s", h.frame_ms, age_s, h.culprit);
+      ImGui::TextColored(col, "Last hitch %.1fms (%.0fs ago): %s  [Pass:%s Thr:%s]", h.frame_ms,
+                         age_s, h.culprit, h.top_gpu_pass[0] ? h.top_gpu_pass : "-",
+                         h.top_thread[0] ? h.top_thread : "-");
     }
   }
 
@@ -769,11 +951,11 @@ class DebugHudState {
     ImGui::Separator();
     ImGui::TextColored(ColorVec4(152, 166, 188), "Native Quality Preset:");
     const std::string cur_q = rex::cvar::GetFlagByName("lavender_native_renderer_quality");
-    static constexpr const char* kQLabels[] = {"Retail", "Low", "Med", "High", "Ultra", "Next-Gen",
-                                               "Custom"};
-    static constexpr const char* kQVals[] = {"4", "0", "1", "2", "3", "6", "5"};
-    for (int i = 0; i < 7; ++i) {
-      if (i > 0) ImGui::SameLine();
+    static constexpr const char* kQLabels[] = {"Retail", "Retail NG", "Low",      "Med",
+                                               "High",   "Ultra",     "Next-Gen", "Custom"};
+    static constexpr const char* kQVals[] = {"4", "7", "0", "1", "2", "3", "6", "5"};
+    for (int i = 0; i < 8; ++i) {
+      if (i != 0 && i != 4) ImGui::SameLine();
       const bool active = (cur_q == kQVals[i]);
       if (active) ImGui::PushStyleColor(ImGuiCol_Button, ColorVec4(42, 146, 92));
       char label[32];
@@ -784,7 +966,7 @@ class DebugHudState {
       if (active) ImGui::PopStyleColor();
     }
 
-    if (cur_q == "6" || cur_q == "5") {
+    if (cur_q == "6" || cur_q == "7" || cur_q == "5") {
       ImGui::TextColored(ColorVec4(152, 166, 188), "Weather Preset:");
       const std::string cur_wp = rex::cvar::GetFlagByName("lavender_native_weather_preset");
       static constexpr const char* kWpLabels[] = {"Dry", "Dyn", "Ovrcst", "Rain", "Storm"};
@@ -867,6 +1049,7 @@ class DebugHudState {
   int selected_hitch_ = 0;
 
   float ema_fps_ = 0.0f;
+  float ema_1pct_low_fps_ = 0.0f;
   float ema_frame_ms_ = 0.0f;
   float ema_p99_ms_ = 0.0f;
   float ema_total_gpu_ms_ = 0.0f;
@@ -874,6 +1057,9 @@ class DebugHudState {
   float ema_present_gpu_ms_ = 0.0f;
   float ema_xenos_hud_gpu_ms_ = 0.0f;
   float ema_native_cpu_ms_ = 0.0f;
+  float ema_sim_guest_ms_ = 0.0f;
+  float ema_lzx_io_ms_ = 0.0f;
+  float ema_sync_waits_ms_ = 0.0f;
   float ema_xenos_dec_ms_ = 0.0f;
   float ema_xenos_rec_ms_ = 0.0f;
   float ema_xenos_sub_ms_ = 0.0f;

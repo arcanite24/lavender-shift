@@ -1343,6 +1343,8 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
         const bool is_high = (prev_q == "2");
         const bool is_med = (prev_q == "1");
         const bool is_retail = (prev_q == "4");
+        const bool is_retail_ng = (prev_q == "7");
+        const bool is_retail_base = (is_retail || is_retail_ng);
         set_both("lavender_native_ssao",
                  is_ultra ? "3" : is_high ? (kMobile ? "1" : "3") : (is_med && !kMobile) ? "1" : "0");
         set_both("lavender_native_contact_shadows",
@@ -1353,17 +1355,17 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
         set_both("lavender_native_shadow_pcss",
                  (is_ultra || is_high || (is_med && !kMobile)) ? "true" : "false");
         set_both("lavender_native_shadow_distance", is_ultra ? "2" : is_high ? "1" : "0");
-        set_both("lavender_native_vrs", (is_retail || is_ultra) ? "false" : "true");
+        set_both("lavender_native_vrs", (is_retail_base || is_ultra) ? "false" : "true");
         set_both("lavender_native_tonemapper", "0");
         set_both("lavender_native_hex_tiling", (!kMobile && (is_ultra || is_high)) ? "true" : "false");
         set_both("lavender_native_model_lod",
-                 (is_ultra || (is_retail && !kMobile)) ? "3" : is_high ? "2" : (is_med || is_retail) ? "1" : "0");
+                 (is_ultra || (is_retail_base && !kMobile)) ? "3" : is_high ? "2" : (is_med || is_retail_base) ? "1" : "0");
         set_both("lavender_native_draw_distance",
-                 (is_ultra || (is_retail && !kMobile)) ? "3" : is_high ? "2" : (is_med || is_retail) ? "1" : "0");
+                 (is_ultra || (is_retail_base && !kMobile)) ? "3" : is_high ? "2" : (is_med || is_retail_base) ? "1" : "0");
         set_both("lavender_native_car_detail",
                  (is_ultra || (is_retail && !kMobile) || (is_high && !kMobile)) ? "true" : "false");
         set_both("lavender_native_max_lod", is_ultra ? "true" : "false");
-        const bool is_nextgen = (prev_q == "6");
+        const bool is_nextgen = (prev_q == "6" || is_retail_ng);
         set_both("lavender_native_weather", is_nextgen ? (kMobile ? "2" : "3") : "0");
         set_both("lavender_native_atmosphere", is_nextgen ? "2" : "0");
         set_both("lavender_native_cloud_shadows", is_nextgen ? (kMobile ? "1" : "2") : "0");
@@ -1377,6 +1379,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
       const size_t q_idx = rows.size();
       MenuRow q_row = Setting("QUALITY PRESET",
                               {{"RETAIL PURE", {{"lavender_native_renderer_quality", "4"}}},
+                               {"RETAIL NEXT-GEN", {{"lavender_native_renderer_quality", "7"}}},
                                {"LOW", {{"lavender_native_renderer_quality", "0"}}},
                                {"MEDIUM", {{"lavender_native_renderer_quality", "1"}}},
                                {"HIGH", {{"lavender_native_renderer_quality", "2"}}},
@@ -1399,8 +1402,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
       };
       rows.push_back(std::move(q_row));
     }
-    // Live Weather Preset & Surface Wetness controls directly on NEXT-GEN (hidden on Retail Pure..Ultra).
-    if (SameValue(saved_q, "6")) {
+    // Live Weather Preset & Surface Wetness controls on NEXT-GEN & RETAIL NEXT-GEN
+    // (strictly hidden on Retail Pure..Ultra; Custom exposes them in its own section).
+    if (SameValue(saved_q, "6") || SameValue(saved_q, "7")) {
       rows.push_back(Setting("WEATHER PRESET",
                              {{"DRY", {{"lavender_native_weather_preset", "0"}}},
                               {"DYNAMIC", {{"lavender_native_weather_preset", "1"}}},

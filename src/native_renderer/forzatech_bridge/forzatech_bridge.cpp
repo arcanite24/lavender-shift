@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -58,6 +59,7 @@ bool xeXamIsUIActive();
 #include <shift/forzatech_render_api.h>
 static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 30u,
               "lavender-shift native render bridge requires ForzaTech Render ABI v30+");
+constexpr uint8_t kQualityRetailNextGen = 7u;
 #include "native_audio/fh2_audio_l7.h"
 #include "native_renderer/forzatech_bridge/fh2_auth_lighting.h"
 #include "native_renderer/forzatech_bridge/fh2_car_l4.h"
@@ -103,8 +105,8 @@ REXCVAR_DEFINE_UINT32(lavender_native_renderer_shadow_cascades, 3, "Graphics",
 REXCVAR_DEFINE_UINT32(
     lavender_native_renderer_quality, 4, "Graphics",
     "Native ForzaTech renderer quality preset (0=Low, 1=Medium, 2=High, 3=Ultra, 4=Retail Pure, "
-    "5=Custom, 6=Next-Gen)")
-    .range(0, 6)
+    "5=Custom, 6=Next-Gen, 7=Retail Next-Gen)")
+    .range(0, 7)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_UINT32(lavender_native_renderer_rt, 0, "Graphics",
                       "Native ForzaTech hardware ray tracing (0=Off, 1=Hybrid, 2=PathTrace)")
@@ -3394,7 +3396,8 @@ ShiftNativeGraphicsDesc BuildNativeGraphicsDesc() {
 
 class BridgeState {
  public:
-  static constexpr uint32_t kRingSize = 8;
+  static constexpr uint32_t kRingSize = 16;
+  static constexpr uint32_t kSnapPoolCapacity = 24;
   static constexpr uint32_t kTargetSlots = 4;
 
   void Install(rex::system::IGraphicsSystem* gs, const MountConfig& mount) {
@@ -3483,7 +3486,7 @@ class BridgeState {
     const bool want_audio = REXCVAR_GET(lavender_native_audio);
     const bool render_test_active = lavender_shift::fh2_render_test::Enabled();
     if (!want_native && !want_audio && !render_test_active) {
-      if (g_bypass_active.load(std::memory_order_acquire) && has_last_valid_snap_) {
+      if (g_bypass_active.load(std::memory_order_acquire) && HasLastValidSnap()) {
         exit_hold_until_seq_.store(seq, std::memory_order_release);
         if (g_full_bypass_active.load(std::memory_order_acquire)) {
           stage4_exit_hold_seq_.store(seq, std::memory_order_release);
@@ -3506,27 +3509,25 @@ class BridgeState {
       ProbeGuestSpawnForPriming();
     }
     MaybeReleaseHeldLoadingScreen();
-    const uint32_t slot = ring_write_.load(std::memory_order_relaxed) & (kRingSize - 1u);
-    if (last_valid_ring_slot_ == slot && !has_last_valid_snap_) {
-      last_valid_snap_ = ring_[slot];
-      has_last_valid_snap_ = true;
+    // BF-3: Acquire an unreferenced recycled SceneSnapshot slot so Guest NEVER
+    // overwrites a snapshot still read by PrepareNativePreSwap or ExecuteRecord.
+    std::shared_ptr<SceneSnapshot> snap_sp = AcquireSnapshotSlot();
+    SceneSnapshot& snap = *snap_sp;
+    {
+      auto pe = std::move(snap.particle_emitters);
+      auto pt = std::move(snap.particles);
+      pe.clear();
+      pt.clear();
+      snap = {};
+      snap.particle_emitters = std::move(pe);
+      snap.particles = std::move(pt);
     }
-    SceneSnapshot& snap = ring_[slot];
-    snap = {};
     snap.seq = seq;
     const auto ct0 = std::chrono::steady_clock::now();
     CaptureGuestScene(snap);
     const double cap_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ct0).count();
     last_capture_ms_.store(cap_ms, std::memory_order_relaxed);
-    if (snap.valid_3d) {
-      last_valid_ring_slot_ = slot;
-      has_last_valid_snap_ = false;
-    } else if (last_valid_ring_slot_ != UINT32_MAX && !has_last_valid_snap_ &&
-               last_valid_ring_slot_ != slot) {
-      last_valid_snap_ = ring_[last_valid_ring_slot_];
-      has_last_valid_snap_ = true;
-    }
     // Always publish game_mode and player vehicle pose to scripted render tests
     // before the !want_native early return so --lavender_native_renderer=xenos
     // (xenos_bisect_nc) properly satisfies `wait ... freeroam` / `vehicle` gates.
@@ -3540,7 +3541,7 @@ class BridgeState {
       OnVdSwapParity(seq, snap.valid_3d, compare_mode != 0u);
     }
     if (!want_native) {
-      if (g_bypass_active.load(std::memory_order_acquire) && has_last_valid_snap_) {
+      if (g_bypass_active.load(std::memory_order_acquire) && HasLastValidSnap()) {
         exit_hold_until_seq_.store(seq, std::memory_order_release);
         if (g_full_bypass_active.load(std::memory_order_acquire)) {
           stage4_exit_hold_seq_.store(seq, std::memory_order_release);
@@ -3552,7 +3553,15 @@ class BridgeState {
       lavender_shift::diagnostics::RecordProfilerFrame(seq, float(cap_ms), false);
       return;
     }
-    ring_write_.fetch_add(1u, std::memory_order_release);
+    {
+      std::shared_ptr<const SceneSnapshot> published = snap_sp;
+      std::lock_guard<std::mutex> slk(snap_ring_mutex_);
+      snap_ring_[ring_write_ & (kRingSize - 1u)] = published;
+      ++ring_write_;
+      if (published->valid_3d) {
+        last_valid_snap_ = published;
+      }
+    }
     {
       const uint32_t gsig = (uint32_t(snap.valid_3d ? 1u : 0u)) |
                             (uint32_t(snap.load_game_ready ? 1u : 0u) << 1) |
@@ -3581,16 +3590,16 @@ class BridgeState {
     // so we never lock priming onto pre-load stale coordinates before save/script placement settles.
     if (g_renderer_ready.load(std::memory_order_acquire)) {
       if (snap.car_count > 0u && !prime_running_.load(std::memory_order_acquire)) {
-        // Always prewarm the player car immediately; defer non-player AI/traffic car prewarming
-        // until scene_primed_ is true so startup priming never contends with 11 AI car loads
-        // before the first driving frame.
-        const bool allow_ai_prewarm = scene_primed_.load(std::memory_order_acquire);
-        const uint32_t prewarm_limit = allow_ai_prewarm ? snap.car_count : 1u;
-        for (uint32_t ci = 0u; ci < prewarm_limit; ++ci) {
-          const int32_t cid = snap.cars[ci].car_id;
-          const char* mname = snap.cars[ci].media_name[0] ? snap.cars[ci].media_name : nullptr;
+        // NC-1: Only prewarm the player car (is_player != 0) via PrewarmPlayerCar.
+        // AI/traffic/drivatar cars must NEVER be enqueued with for_player=true (which
+        // evicts primary_asset_idx_ and triggers a double synchronous reload on GPU Submission);
+        // resolve_car_asset already streams them asynchronously with for_player=false and
+        // prefer_slod=(driver_type == 4).
+        if (snap.cars[0].is_player != 0u) {
+          const int32_t cid = snap.cars[0].car_id;
+          const char* mname = snap.cars[0].media_name[0] ? snap.cars[0].media_name : nullptr;
           if (cid > 0 || mname) {
-            PrewarmPlayerCar(cid, mname, snap.cars[ci].stable_id);
+            PrewarmPlayerCar(cid, mname, snap.cars[0].stable_id);
           }
         }
       }
@@ -4971,7 +4980,8 @@ class BridgeState {
           const uint32_t q = REXCVAR_GET(lavender_native_renderer_quality);
           const bool ng_weather =
               !IsParityStrictRetailEnabled() && (q != SHIFT_RENDER_QUALITY_RETAIL) &&
-              (q == SHIFT_RENDER_QUALITY_NEXTGEN || REXCVAR_GET(lavender_native_weather) > 0u);
+              (q == SHIFT_RENDER_QUALITY_NEXTGEN || q == kQualityRetailNextGen ||
+               (q == SHIFT_RENDER_QUALITY_CUSTOM && REXCVAR_GET(lavender_native_weather) > 0u));
           if (ng_weather && !is_showroom_track) {
             const uint32_t wp = REXCVAR_GET(lavender_native_weather_preset);
             const double wov = REXCVAR_GET(lavender_native_wetness_override);
@@ -5308,20 +5318,22 @@ class BridgeState {
     const uint32_t begin = ReadBeU32(mem, world + 128u);
     const uint32_t end = ReadBeU32(mem, world + 132u);
     if (end <= begin || end - begin > 4u * 64u || !GuestReadable(mem, begin, end - begin)) return;
-    const bool allow_ai_prewarm = scene_primed_.load(std::memory_order_acquire);
     bool started_prime = false;
     for (uint32_t entry = begin; entry < end; entry += 4u) {
       const uint32_t car = ReadGuestPtr(mem, entry, 12448u);
       if (!car) continue;
       const uint32_t driver_type = ReadBeU32(mem, car + Fh2CarL4Layout::kCarDriverTypeOfs);
-      if (driver_type != 0u && !allow_ai_prewarm) continue;  // defer AI prewarm until scene_primed_
+      // NC-1: Restrict PrewarmPlayerCar strictly to the player car (driver_type == 0).
+      // AI/traffic/drivatar cars are already streamed asynchronously by resolve_car_asset
+      // with for_player=false and prefer_slod=(driver_type == 4).
+      if (driver_type != 0u) continue;
       const int32_t cid = int32_t(ReadBeU32(mem, car + Fh2CarL4Layout::kCarIdOfs));
       char mname[64]{};
       ReadGuestMsvcString(mem, car + Fh2CarL4Layout::kCarMediaNameOfs, mname, sizeof(mname));
       if (cid > 0 || mname[0] != '\0') {
         PrewarmPlayerCar(cid, mname[0] ? mname : nullptr, car);
       }
-      if (driver_type != 0u || started_prime) continue;  // spawn prime focus uses player only
+      if (started_prime) continue;  // spawn prime focus uses player only
       if (!prime_running_.load(std::memory_order_acquire) &&
           !scene_primed_.load(std::memory_order_acquire)) {
         const uint32_t loader = ReadGuestPtr(mem, Fh2VfxL5Layout::kLoadGameSingleton, 4u);
@@ -5909,6 +5921,7 @@ class BridgeState {
       applied_shadow_cascades_ = init_gfx.shadow_cascades;
       applied_rt_ = init_gfx.rt_mode;
       applied_quality_ = init_gfx.quality_preset;
+      applied_quality_atomic_.store(init_gfx.quality_preset, std::memory_order_relaxed);
       gfx_debouncer_.SeedApplied(init_gfx);
       applied_gfx_desc_ = init_gfx;
       has_applied_gfx_desc_ = true;
@@ -5973,6 +5986,7 @@ class BridgeState {
       applied_shadow_cascades_ = init_gfx.shadow_cascades;
       applied_rt_ = init_gfx.rt_mode;
       applied_quality_ = init_gfx.quality_preset;
+      applied_quality_atomic_.store(init_gfx.quality_preset, std::memory_order_relaxed);
       gfx_debouncer_.SeedApplied(init_gfx);
       applied_gfx_desc_ = init_gfx;
       has_applied_gfx_desc_ = true;
@@ -6038,6 +6052,7 @@ class BridgeState {
       applied_shadow_cascades_ = init_gfx.shadow_cascades;
       applied_rt_ = init_gfx.rt_mode;
       applied_quality_ = init_gfx.quality_preset;
+      applied_quality_atomic_.store(init_gfx.quality_preset, std::memory_order_relaxed);
     }
     if (api_.set_session_recording && session_recording_enabled_.load(std::memory_order_acquire)) {
       api_.set_session_recording(ctx_, 1u);
@@ -6176,15 +6191,48 @@ class BridgeState {
       std::lock_guard<std::mutex> plk(prewarm_mutex_);
       prewarmed_car_ids_.clear();
     }
+    for (uint32_t i = 0u; i < kTargetSlots; ++i) {
+      payloads_[i].snap_hold.reset();
+    }
+    {
+      std::lock_guard<std::mutex> slk(snap_ring_mutex_);
+      for (auto& s : snap_ring_) s.reset();
+      last_valid_snap_.reset();
+      ring_write_ = 0u;
+    }
     last_depth_view_.store(0u, std::memory_order_relaxed);
     last_motion_view_.store(0u, std::memory_order_relaxed);
     last_depth_w_.store(0u, std::memory_order_relaxed);
     last_depth_h_.store(0u, std::memory_order_relaxed);
   }
 
+  std::shared_ptr<SceneSnapshot> AcquireSnapshotSlot() {
+    std::lock_guard<std::mutex> slk(snap_ring_mutex_);
+    for (uint32_t attempt = 0u; attempt < kSnapPoolCapacity; ++attempt) {
+      const uint32_t idx = (snap_pool_cursor_ + attempt) % kSnapPoolCapacity;
+      auto& slot = snap_pool_[idx];
+      if (!slot) {
+        slot = std::make_shared<SceneSnapshot>();
+        snap_pool_cursor_ = (idx + 1u) % kSnapPoolCapacity;
+        return slot;
+      }
+      if (slot.use_count() == 1) {
+        std::atomic_thread_fence(std::memory_order_acquire);
+        snap_pool_cursor_ = (idx + 1u) % kSnapPoolCapacity;
+        return slot;
+      }
+    }
+    return std::make_shared<SceneSnapshot>();
+  }
+
+  bool HasLastValidSnap() {
+    std::lock_guard<std::mutex> slk(snap_ring_mutex_);
+    return last_valid_snap_ != nullptr;
+  }
+
   struct RecordPayload {
     BridgeState* self = nullptr;
-    const SceneSnapshot* snap_ptr = nullptr;
+    std::shared_ptr<const SceneSnapshot> snap_hold;
     SceneSnapshot snap{};
     TargetSlot target{};
     TargetSlot hud_target{};
@@ -6294,7 +6342,10 @@ class BridgeState {
   }
 
   void ExecuteRecord(void* vk_cmd, const RecordPayload& p) {
-    const SceneSnapshot& psnap = p.snap_ptr ? *p.snap_ptr : p.snap;
+    // BF-3: Retain a local shared_ptr reference so the snapshot stays immutable
+    // for the entire duration of ExecuteRecord regardless of Guest frame rate.
+    const std::shared_ptr<const SceneSnapshot> snap_guard = p.snap_hold;
+    const SceneSnapshot& psnap = snap_guard ? *snap_guard : p.snap;
     const uint8_t hud_diff_mode =
         ResolveHudOnlyDiffMode(p.hud_only_diff, p.separate_hud_overlay, p.ui4_owns_hud);
     // Pure 2D/UI4 frames (title screen, loading screen, menus during Phase-2 init or spawn
@@ -6390,7 +6441,8 @@ class BridgeState {
       prev_race_started_vfx_ = false;
     }
     uint8_t pfx = 0u;
-    const bool nextgen_active = (applied_quality_ == SHIFT_RENDER_QUALITY_NEXTGEN);
+    const bool nextgen_active = (applied_quality_ == SHIFT_RENDER_QUALITY_NEXTGEN ||
+                                 applied_quality_ == kQualityRetailNextGen);
     if ((!nextgen_active && REXCVAR_GET(disable_motion_blur)) ||
         REXCVAR_GET(lavender_native_velocity_blur) == 0u || psnap.suppress_motion_blur ||
         psnap.is_paused || psnap.is_rewinding || psnap.is_showroom) {
@@ -6629,6 +6681,7 @@ class BridgeState {
             applied_shadow_cascades_ = gfx.shadow_cascades;
             applied_rt_ = gfx.rt_mode;
             applied_quality_ = gfx.quality_preset;
+            applied_quality_atomic_.store(gfx.quality_preset, std::memory_order_relaxed);
             if (need_idle) {
               last_depth_view_.store(0u, std::memory_order_relaxed);
               last_motion_view_.store(0u, std::memory_order_relaxed);
@@ -6649,6 +6702,7 @@ class BridgeState {
             applied_shadow_cascades_ = gfx.shadow_cascades;
             applied_rt_ = gfx.rt_mode;
             applied_quality_ = gfx.quality_preset;
+            applied_quality_atomic_.store(gfx.quality_preset, std::memory_order_relaxed);
             if (need_idle) {
               last_depth_view_.store(0u, std::memory_order_relaxed);
               last_motion_view_.store(0u, std::memory_order_relaxed);
@@ -6860,6 +6914,7 @@ class BridgeState {
         if (EnsureTargetLocked(targets_[slot], req.width, req.height)) {
           RecordPayload& payload = payloads_[slot];
           payload.self = this;
+          payload.snap_hold.reset();
           payload.target = targets_[slot];
           payload.is_fmv = true;
           out.active = true;
@@ -6884,7 +6939,16 @@ class BridgeState {
     const bool phase2_ready = g_renderer_ready.load(std::memory_order_acquire);
     const bool phase1_ready = g_phase1_ready.load(std::memory_order_acquire);
     if (!phase2_ready && !phase1_ready) return false;
-    const uint32_t wr = ring_write_.load(std::memory_order_acquire);
+    uint32_t wr = 0u;
+    bool latest_ring_valid_3d = false;
+    {
+      std::lock_guard<std::mutex> slk(snap_ring_mutex_);
+      wr = ring_write_;
+      if (wr > 0u) {
+        const auto& newest = snap_ring_[(wr - 1u) & (kRingSize - 1u)];
+        latest_ring_valid_3d = newest && newest->valid_3d;
+      }
+    }
     const bool ui4_native_elide_active =
         lavender_shift::native_renderer::ui4_bridge::Ui4PassiveBridge::Instance()
             .IsNativeElideActive();
@@ -6894,8 +6958,6 @@ class BridgeState {
         (api_.submit_ui4_stream != nullptr) &&
         (cvar_compare == 4u || cvar_compare == 5u || ui4_owns_hud) &&
         ui4_stream_latch_.HasFrame(req.frame_sequence, pre_scene_ui4_lockstep);
-    const bool latest_ring_valid_3d =
-        (wr > 0u) && ring_[(wr - 1u) & (kRingSize - 1u)].valid_3d;
     const bool pre_scene_2d_only =
         !phase2_ready || (wr == 0u) ||
         (!scene_primed_.load(std::memory_order_acquire) &&
@@ -6926,37 +6988,49 @@ class BridgeState {
 
     const bool host_ui_open = rex::kernel::xam::xeXamIsUIActive();
     const bool ui4_lockstep = (compare_mode != 0u || cap_st != 0u);
-    const SceneSnapshot* latest_ptr = nullptr;
-    const SceneSnapshot* use_snap_ptr = nullptr;
+    std::shared_ptr<const SceneSnapshot> use_snap_sp;
     bool allow_2d_ui4_only = pre_scene_2d_only;
     if (!pre_scene_2d_only) {
-      // Match req.frame_sequence in ring_ so CP never reads 1-2 frames ahead of the frame being swapped.
-      const uint32_t avail = std::min(wr, kRingSize);
-      const SceneSnapshot* chosen = nullptr;
-      const SceneSnapshot* best_le = nullptr;
-      for (uint32_t k = 0; k < avail; ++k) {
-        const SceneSnapshot& s = ring_[(wr - 1u - k) & (kRingSize - 1u)];
-        if (s.seq == req.frame_sequence) {
-          chosen = &s;
-          break;
+      // BF-3: Snapshot selection under snap_ring_mutex_, capped to kRingSize - 1,
+      // holding immutable shared_ptr references for both ring slots and last_valid_snap_.
+      std::shared_ptr<const SceneSnapshot> latest_snap;
+      std::shared_ptr<const SceneSnapshot> last_valid_copy;
+      {
+        std::lock_guard<std::mutex> slk(snap_ring_mutex_);
+        const uint32_t cur_wr = ring_write_;
+        const uint32_t avail = std::min(cur_wr, kRingSize - 1u);
+        std::shared_ptr<const SceneSnapshot> chosen;
+        std::shared_ptr<const SceneSnapshot> best_le;
+        for (uint32_t k = 0u; k < avail; ++k) {
+          const auto& s = snap_ring_[(cur_wr - 1u - k) & (kRingSize - 1u)];
+          if (!s) continue;
+          if (s->seq == req.frame_sequence) {
+            chosen = s;
+            break;
+          }
+          if (s->seq <= req.frame_sequence && (!best_le || s->seq > best_le->seq)) {
+            best_le = s;
+          }
         }
-        if (s.seq <= req.frame_sequence && (!best_le || s.seq > best_le->seq)) {
-          best_le = &s;
+        if (chosen) {
+          latest_snap = std::move(chosen);
+        } else if (best_le) {
+          latest_snap = std::move(best_le);
+        } else if (cur_wr > 0u) {
+          latest_snap = snap_ring_[(cur_wr - 1u) & (kRingSize - 1u)];
         }
+        last_valid_copy = last_valid_snap_;
       }
-      latest_ptr = chosen ? chosen : (best_le ? best_le : &ring_[(wr - 1u) & (kRingSize - 1u)]);
+      if (!latest_snap) return false;
       const bool holding_exit =
           ((req.frame_sequence <= exit_hold_until_seq_.load(std::memory_order_acquire)) ||
            host_ui_open) &&
-          has_last_valid_snap_;
-      use_snap_ptr = (!latest_ptr->valid_3d && holding_exit) ? &last_valid_snap_ : latest_ptr;
+          (last_valid_copy != nullptr);
+      use_snap_sp = (!latest_snap->valid_3d && holding_exit) ? last_valid_copy : latest_snap;
       allow_2d_ui4_only = ShouldAllow2dUi4Only(
-          use_snap_ptr->valid_3d, ui4_owns_hud, compare_mode, api_.submit_ui4_stream != nullptr,
+          use_snap_sp->valid_3d, ui4_owns_hud, compare_mode, api_.submit_ui4_stream != nullptr,
           ui4_stream_latch_.HasFrame(req.frame_sequence, ui4_lockstep));
-      if (!use_snap_ptr->valid_3d && !allow_2d_ui4_only) return false;
-      if (latest_ptr->valid_3d && has_last_valid_snap_) {
-        has_last_valid_snap_ = false;
-      }
+      if (!use_snap_sp->valid_3d && !allow_2d_ui4_only) return false;
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -6977,21 +7051,20 @@ class BridgeState {
 
     RecordPayload& payload = payloads_[slot];
     payload.self = this;
-    // Zero-copy steady path: ring_ has kRingSize=8 slots and at most 2 frames are
-    // queued on SubmissionWorker, giving 5 full frames of margin without deep copies.
+    // BF-3: Zero-copy immutable snapshot handoff via recycled shared_ptr pool.
     if (allow_2d_ui4_only) {
+      payload.snap_hold.reset();
       payload.snap = {};
       payload.snap.seq = req.frame_sequence;
-      payload.snap_ptr = &payload.snap;
     } else if (host_ui_open) {
-      payload.snap = *use_snap_ptr;
+      payload.snap_hold.reset();
+      payload.snap = *use_snap_sp;
       payload.snap.is_paused = true;
       payload.snap.host_ui_open = true;
-      payload.snap_ptr = &payload.snap;
     } else {
-      payload.snap_ptr = use_snap_ptr;
+      payload.snap_hold = std::move(use_snap_sp);
     }
-    const SceneSnapshot& use_snap = *payload.snap_ptr;
+    const SceneSnapshot& use_snap = payload.snap_hold ? *payload.snap_hold : payload.snap;
     payload.target = targets_[slot];
     payload.want_motion = allow_2d_ui4_only ? false : ((compare_mode == 0u) && req.want_motion_vectors);
     payload.is_fmv = false;
@@ -7359,12 +7432,26 @@ class BridgeState {
     out.native_active = g_bypass_active.load(std::memory_order_acquire);
     out.full_bypass = g_full_bypass_active.load(std::memory_order_acquire);
     out.capture_ms = last_capture_ms_.load(std::memory_order_relaxed);
+    out.quality_preset = uint8_t(REXCVAR_GET(lavender_native_renderer_quality));
     std::lock_guard<std::mutex> dlock(debug_stats_mutex_);
     out.has_stats = has_debug_stats_;
     if (has_debug_stats_) {
       out.streaming_active = last_debug_stats_.streaming_active != 0u;
       out.has_tod = last_debug_stats_.has_tod != 0u;
       out.has_lut = last_debug_stats_.has_lut != 0u;
+#if defined(SHIFT_STATS_XB1_MOUNTED)
+      out.xb1_hd_tex_count = last_debug_stats_.xb1_hd_tex_count;
+      const uint8_t xb1_meta = last_debug_stats_.xb1_pack_meta;
+      out.xb1_pack_mounted = (xb1_meta & SHIFT_STATS_XB1_MOUNTED) != 0u;
+      out.xb1_hd_lut_count =
+          uint8_t((xb1_meta >> SHIFT_STATS_XB1_LUT_SHIFT) & SHIFT_STATS_XB1_LUT_MASK);
+#else
+      out.xb1_hd_tex_count = last_debug_stats_.reserved[0];
+      const uint8_t xb1_meta = last_debug_stats_.reserved[1];
+      out.xb1_pack_mounted = (xb1_meta & 0x01u) != 0u;
+      out.xb1_hd_lut_count = uint8_t((xb1_meta >> 1u) & 0x0Fu);
+#endif
+      out.quality_preset = applied_quality_atomic_.load(std::memory_order_relaxed);
       out.render_w = last_debug_stats_.render_w;
       out.render_h = last_debug_stats_.render_h;
       out.output_w = last_debug_stats_.output_w;
@@ -7574,8 +7661,8 @@ class BridgeState {
       uint32_t id;
       const char* label;
     } kPresets[] = {
-        {4u, "Retail Pure"}, {0u, "Low"},   {1u, "Med"},
-        {2u, "High"},        {3u, "Ultra"}, {6u, "Next-Gen"},
+        {4u, "Retail Pure"}, {7u, "Retail NG"}, {0u, "Low"},      {1u, "Med"},
+        {2u, "High"},        {3u, "Ultra"},     {6u, "Next-Gen"},
     };
     ImGui::TextUnformatted("  Preset:");
     for (const auto& pr : kPresets) {
@@ -7687,11 +7774,12 @@ class BridgeState {
   uint32_t notify_seq_ = 0u;
   float notify_age_s_ = 0.0f;
 
-  SceneSnapshot ring_[kRingSize]{};
-  std::atomic<uint32_t> ring_write_{0};
-  uint32_t last_valid_ring_slot_ = UINT32_MAX;
-  SceneSnapshot last_valid_snap_{};
-  bool has_last_valid_snap_ = false;
+  std::mutex snap_ring_mutex_;
+  std::array<std::shared_ptr<SceneSnapshot>, kSnapPoolCapacity> snap_pool_{};
+  uint32_t snap_pool_cursor_ = 0u;
+  std::array<std::shared_ptr<const SceneSnapshot>, kRingSize> snap_ring_{};
+  uint32_t ring_write_ = 0u;
+  std::shared_ptr<const SceneSnapshot> last_valid_snap_;
   std::atomic<uint64_t> exit_hold_until_seq_{0u};
   std::atomic<uint64_t> stage4_exit_hold_seq_{0u};
   uint32_t entry_stable_frames_ = 0u;
@@ -7707,6 +7795,7 @@ class BridgeState {
   uint32_t applied_shadow_cascades_ = 2u;
   uint8_t applied_rt_ = 0u;
   uint8_t applied_quality_ = 4u;
+  std::atomic<uint8_t> applied_quality_atomic_{4u};
   ShiftNativeGraphicsDesc applied_gfx_desc_{};
   bool has_applied_gfx_desc_ = false;
   uint32_t gfx_poll_counter_ = 0u;
