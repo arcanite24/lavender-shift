@@ -158,9 +158,10 @@ REXCVAR_DEFINE_DOUBLE(lavender_native_mip_bias, 0.0, "Graphics",
                       "Native ForzaTech texture mip LOD bias (-1.0..+0.5)")
     .range(-1.0, 0.5)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_UINT32(lavender_native_ssao, 0, "Graphics",
-                      "Native ForzaTech GTAO/SSAO quality (0=Off, 1=Low, 2=Medium, 3=High)")
-    .range(0, 3)
+REXCVAR_DEFINE_UINT32(
+    lavender_native_ssao, 0, "Graphics",
+    "Native ForzaTech GTAO/SSAO quality (0=Off, 1=Low, 2=Medium, 3=High, 4=Ultra, 5=VB-GTAO)")
+    .range(0, 5)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(lavender_native_contact_shadows, false, "Graphics",
                     "Native ForzaTech screen-space contact shadows")
@@ -4978,8 +4979,10 @@ class BridgeState {
         ai.dt_sec = out.dt_sec;
         {
           const uint32_t q = REXCVAR_GET(lavender_native_renderer_quality);
+          const bool strict_retail = IsParityStrictRetailEnabled();
+          ai.xb1_quality_preset = strict_retail ? uint32_t(SHIFT_RENDER_QUALITY_RETAIL) : q;
           const bool ng_weather =
-              !IsParityStrictRetailEnabled() && (q != SHIFT_RENDER_QUALITY_RETAIL) &&
+              !strict_retail && (q != SHIFT_RENDER_QUALITY_RETAIL) &&
               (q == SHIFT_RENDER_QUALITY_NEXTGEN || q == kQualityRetailNextGen ||
                (q == SHIFT_RENDER_QUALITY_CUSTOM && REXCVAR_GET(lavender_native_weather) > 0u));
           if (ng_weather && !is_showroom_track) {
@@ -7450,6 +7453,17 @@ class BridgeState {
       const uint8_t xb1_meta = last_debug_stats_.reserved[1];
       out.xb1_pack_mounted = (xb1_meta & 0x01u) != 0u;
       out.xb1_hd_lut_count = uint8_t((xb1_meta >> 1u) & 0x0Fu);
+#endif
+#if defined(SHIFT_STATS_HAS_XB1_EXT_COUNTS)
+      out.xb1_world_hd_tex_count = last_debug_stats_.xb1_world_hd_tex_count;
+      out.xb1_car_model_count = last_debug_stats_.xb1_car_model_count;
+#else
+      static_assert(offsetof(ShiftRenderDebugStats, broken_props) == 80u &&
+                        offsetof(ShiftRenderDebugStats, vram_used_bytes) == 88u,
+                    "ShiftRenderDebugStats ABI v30 pad slot mismatch");
+      const auto* raw_stats = reinterpret_cast<const uint8_t*>(&last_debug_stats_);
+      std::memcpy(&out.xb1_world_hd_tex_count, raw_stats + 84u, sizeof(uint16_t));
+      std::memcpy(&out.xb1_car_model_count, raw_stats + 86u, sizeof(uint16_t));
 #endif
       out.quality_preset = applied_quality_atomic_.load(std::memory_order_relaxed);
       out.render_w = last_debug_stats_.render_w;

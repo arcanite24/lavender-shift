@@ -119,6 +119,7 @@ struct AudioApi {
   decltype(&shift_audio_trigger_firework) trigger_firework = nullptr;
   decltype(&shift_audio_set_pa_emitter) set_pa_emitter = nullptr;
   void (*set_weather_intensity)(ShiftAudioContext*, float, float) = nullptr;
+  void (*set_xb1_quality)(ShiftAudioContext*, uint32_t) = nullptr;
   decltype(&shift_audio_render_stereo) render_stereo = nullptr;
   decltype(&shift_audio_get_stats) get_stats = nullptr;
   decltype(&shift_audio_set_session_recording) set_session_recording = nullptr;
@@ -231,6 +232,8 @@ struct AudioApi {
         reinterpret_cast<decltype(set_pa_emitter)>(sym("shift_audio_set_pa_emitter"));
     set_weather_intensity =
         reinterpret_cast<decltype(set_weather_intensity)>(sym("shift_audio_set_weather_intensity"));
+    set_xb1_quality =
+        reinterpret_cast<decltype(set_xb1_quality)>(sym("shift_audio_set_xb1_quality"));
     render_stereo = reinterpret_cast<decltype(render_stereo)>(sym("shift_audio_render_stereo"));
     get_stats = reinterpret_cast<decltype(get_stats)>(sym("shift_audio_get_stats"));
     set_session_recording =
@@ -288,6 +291,8 @@ struct AudioApi {
     push_showcase = nullptr;
     trigger_firework = nullptr;
     set_pa_emitter = nullptr;
+    set_weather_intensity = nullptr;
+    set_xb1_quality = nullptr;
     render_stereo = nullptr;
     get_stats = nullptr;
     set_session_recording = nullptr;
@@ -515,6 +520,10 @@ class AudioBridgeState {
         const float cam_t = in.is_cockpit ? 1.0f : 0.0f;
         api_.set_ambience_state(ctx_, in.in_race ? 1.0f : 0.0f, in.pre_event ? 1.0f : 0.0f,
                                 cam_t, in.in_race ? 0.85f : 0.25f);
+      }
+      if (api_.set_xb1_quality && in.xb1_quality_preset != last_xb1_quality_) {
+        api_.set_xb1_quality(ctx_, in.xb1_quality_preset);
+        last_xb1_quality_ = in.xb1_quality_preset;
       }
       if (api_.set_weather_intensity) {
         api_.set_weather_intensity(ctx_, in.weather_rain_intensity, in.weather_storm_weight);
@@ -1221,6 +1230,7 @@ class AudioBridgeState {
   uint32_t last_snap_ = UINT32_MAX;
   int32_t last_race_mode_ = -1;
   int32_t last_homespace_mode_ = -1;
+  uint32_t last_xb1_quality_ = UINT32_MAX;
   int32_t last_audit_snaps_[10]{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
   float duck_gain_ = 1.0f;
   float last_applied_duck_ = 1.0f;

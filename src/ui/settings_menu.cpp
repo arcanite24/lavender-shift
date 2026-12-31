@@ -1345,8 +1345,12 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
         const bool is_retail = (prev_q == "4");
         const bool is_retail_ng = (prev_q == "7");
         const bool is_retail_base = (is_retail || is_retail_ng);
+        const bool is_nextgen = (prev_q == "6" || is_retail_ng);
         set_both("lavender_native_ssao",
-                 is_ultra ? "3" : is_high ? (kMobile ? "1" : "3") : (is_med && !kMobile) ? "1" : "0");
+                 is_nextgen ? "5"
+                            : (is_ultra ? "3"
+                                        : is_high ? (kMobile ? "1" : "3")
+                                                  : (is_med && !kMobile) ? "1" : "0"));
         set_both("lavender_native_contact_shadows",
                  (is_ultra || (is_high && !kMobile) || (is_med && !kMobile)) ? "true" : "false");
         set_both("lavender_native_ssr", kMobile ? "0" : is_ultra ? "2" : is_high ? "1" : "0");
@@ -1365,7 +1369,6 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
         set_both("lavender_native_car_detail",
                  (is_ultra || (is_retail && !kMobile) || (is_high && !kMobile)) ? "true" : "false");
         set_both("lavender_native_max_lod", is_ultra ? "true" : "false");
-        const bool is_nextgen = (prev_q == "6" || is_retail_ng);
         set_both("lavender_native_weather", is_nextgen ? (kMobile ? "2" : "3") : "0");
         set_both("lavender_native_atmosphere", is_nextgen ? "2" : "0");
         set_both("lavender_native_cloud_shadows", is_nextgen ? (kMobile ? "1" : "2") : "0");
@@ -1478,7 +1481,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
                  {{"OFF", {{"lavender_native_ssao", "0"}}},
                   {"LOW", {{"lavender_native_ssao", "1"}}},
                   {"MEDIUM", {{"lavender_native_ssao", "2"}}},
-                  {"HIGH", {{"lavender_native_ssao", "3"}}}});
+                  {"HIGH", {{"lavender_native_ssao", "3"}}},
+                  {"ULTRA", {{"lavender_native_ssao", "4"}}},
+                  {"VB-GTAO (SOTA)", {{"lavender_native_ssao", "5"}}}});
       add_custom("CONTACT SHADOWS",
                  {{"OFF", {{"lavender_native_contact_shadows", "false"}}},
                   {"ON", {{"lavender_native_contact_shadows", "true"}}}});

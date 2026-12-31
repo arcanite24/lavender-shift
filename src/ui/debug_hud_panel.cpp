@@ -96,7 +96,7 @@ int CanonicalPassOrder(std::string_view name) {
       "hl_shadows",     "shadow",       "envmap",     "env",           "ibl",
       "world",          "wg_op",        "wg_cut",     "terrain",       "sky",
       "water",          "car",          "cars",       "driver",        "contact_shadow",
-      "gtao",           "sscs",         "ssao",       "xb1_ssr_prepass", "ssr",
+      "vbgtao",         "gtao",         "sscs",       "ssao",          "xb1_ssr_prepass", "ssr",
       "volumetric",     "xb1_rain",     "particles",  "vfx",           "smoke",
       "tonemap_msaa",   "xb1_lut8",     "bloom",      "post",          "mblur_tiles",
       "motion",         "fxaa",         "hdr",        "upscale",       "hud",
@@ -604,12 +604,15 @@ class DebugHudState {
     DrawStackedBar("##gpu_bar", gpu_segs, std::size(gpu_segs), bar_scale, 9.0f, inner_w);
 
     float buckets[8]{};
+    bool has_vbgtao = ContainsCaseInsensitive(nr.features, "VBGTAO");
     for (const auto& row : sticky_passes_) {
+      if (ContainsCaseInsensitive(row.name, "vbgtao")) has_vbgtao = true;
       const int b = CanonicalPassBucket(row.name);
       if (b >= 0 && b < 8) buckets[b] += row.ema_ms;
     }
-    static constexpr const char* kBucketNames[8] = {
-        "World", "Cars", "Shadows", "AO/SSCS", "SSR", "Rain/VFX", "Vol", "Post",
+    const char* bucket_names[8] = {
+        "World", "Cars", "Shadows", has_vbgtao ? "VB-GTAO" : "AO/SSCS",
+        "SSR",   "Rain/VFX", "Vol", "Post",
     };
     if (ImGui::BeginTable("##gpu_bkt", 4,
                           ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame)) {
@@ -620,7 +623,7 @@ class DebugHudState {
           const float val = buckets[idx];
           ImGui::TableNextColumn();
           const ImVec4 col = (val > 0.005f) ? ColorVec4(216, 224, 238) : ColorVec4(104, 114, 130);
-          ImGui::TextColored(col, "%s %.2f", kBucketNames[idx], val);
+          ImGui::TextColored(col, "%s %.2f", bucket_names[idx], val);
         }
       }
       ImGui::EndTable();
@@ -659,15 +662,25 @@ class DebugHudState {
                        "%s (%ut / %uL)", nr.xb1_pack_mounted ? "ON" : "OFF",
                        static_cast<unsigned>(nr.xb1_hd_tex_count),
                        static_cast<unsigned>(nr.xb1_hd_lut_count));
+    ImGui::TextColored((nr.xb1_world_hd_tex_count > 0u || nr.xb1_car_model_count > 0u)
+                           ? ColorVec4(142, 214, 248)
+                           : ColorVec4(114, 124, 142),
+                       "XB1 HD Assets: World %u tex  |  Cars %u modelbin",
+                       static_cast<unsigned>(nr.xb1_world_hd_tex_count),
+                       static_cast<unsigned>(nr.xb1_car_model_count));
 
-    // 6. Enriched sticky Last Hitch line
+    // 6. Enriched sticky Last Hitch line (wrapped so thread IDs never clip on the right edge)
     if (prof.hitch_log_count > 0u) {
       const ProfilerHitchEntry& h = prof.hitch_log[0];
       const double age_s = std::max(0.0, double(prof.now_ns - h.recorded_ns) / 1e9);
       const ImVec4 col = (age_s < 5.0) ? ColorVec4(255, 92, 84) : ColorVec4(236, 188, 86);
-      ImGui::TextColored(col, "Last hitch %.1fms (%.0fs ago): %s  [Pass:%s Thr:%s]", h.frame_ms,
+      ImGui::PushStyleColor(ImGuiCol_Text, col);
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner_w);
+      ImGui::TextWrapped("Last hitch %.1fms (%.0fs ago): %s  [Pass:%s Thr:%.18s]", h.frame_ms,
                          age_s, h.culprit, h.top_gpu_pass[0] ? h.top_gpu_pass : "-",
                          h.top_thread[0] ? h.top_thread : "-");
+      ImGui::PopTextWrapPos();
+      ImGui::PopStyleColor();
     }
   }
 

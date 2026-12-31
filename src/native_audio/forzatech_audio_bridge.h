@@ -104,6 +104,7 @@ struct DrivingAudioInput {
   float dt_sec = 1.0f / 60.0f;
   float weather_rain_intensity = 0.0f;
   float weather_storm_weight = 0.0f;
+  uint32_t xb1_quality_preset = 4u;
   WheelInput wheels[4]{};
   std::vector<OtherCarInput> other_cars;
 };
