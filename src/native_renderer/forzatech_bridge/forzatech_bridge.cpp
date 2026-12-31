@@ -269,6 +269,10 @@ REXCVAR_DEFINE_UINT32(lavender_native_water, 0, "Graphics",
                       "Native ForzaTech water shading (0=Retail, 1=Enhanced 4-octave)")
     .range(0, 1)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(lavender_native_hd_cliffs, 0, "Graphics",
+                      "Native ForzaTech HD cliffs & hillsides (0=Retail, 1=XB1 2K rock + extended normals)")
+    .range(0, 1)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(
     lavender_native_xb1_sky_luts, true, "Graphics",
     "XB1 HD Asset Pack Tier 1: TimeOfDay/WeatherManager curves, 16^3 LUTs, 4K clouds, moons, lens")
@@ -3402,6 +3406,7 @@ ShiftNativeGraphicsDesc BuildNativeGraphicsDesc() {
     d.water_quality = 0u;
     d.wetness_override = -1.0f;
     SetDescXb1AssetMask(d, 0u);
+    SetDescTerrainCliffsQuality(d, 0u);
   } else {
     d.weather_quality = uint8_t(REXCVAR_GET(lavender_native_weather));
     d.weather_preset = uint8_t(REXCVAR_GET(lavender_native_weather_preset));
@@ -3413,6 +3418,7 @@ ShiftNativeGraphicsDesc BuildNativeGraphicsDesc() {
     d.bloom_grading_mode = uint8_t(REXCVAR_GET(lavender_native_bloom_grading));
     d.headlight_shadows = uint8_t(REXCVAR_GET(lavender_native_headlight_shadows));
     d.water_quality = uint8_t(REXCVAR_GET(lavender_native_water));
+    SetDescTerrainCliffsQuality(d, uint8_t(REXCVAR_GET(lavender_native_hd_cliffs)));
     d.wetness_override = float(REXCVAR_GET(lavender_native_wetness_override));
     SetDescXb1AssetMask(
         d, BuildXb1AssetMaskForPreset(q, REXCVAR_GET(lavender_native_xb1_sky_luts),

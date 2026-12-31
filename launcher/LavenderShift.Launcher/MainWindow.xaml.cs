@@ -39,9 +39,34 @@ public partial class MainWindow : Window
     private string? discPath;
     private string? updatePath;
 
+    private void FitToWorkArea()
+    {
+        var area = SystemParameters.WorkArea;
+        if (area.Width <= 0 || area.Height <= 0) return;
+        MinWidth = Math.Min(MinWidth, area.Width);
+        MinHeight = Math.Min(MinHeight, area.Height);
+        if (WindowState != WindowState.Normal) return;
+        Width = Math.Min(Width, area.Width);
+        Height = Math.Min(Height, area.Height);
+        Left = Math.Max(area.Left, Math.Min(Left, area.Right - Width));
+        Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - Height));
+    }
+
+    private void CloseSubPanels()
+    {
+        StopAndroidShare();
+        androidOpen = false;
+        modsOpen = false;
+        graphicsOpen = false;
+        xb1Open = false;
+    }
+
     public MainWindow()
     {
+        Environment.SetEnvironmentVariable("PSModulePath", null);
         InitializeComponent();
+        SourceInitialized += (_, _) => FitToWorkArea();
+        DpiChanged += (_, _) => FitToWorkArea();
         RouteList.ItemsSource = steps;
         VersionRun.Text = "Lavender Shift " + InstallLayout.Version;
         gameWatch.Tick += (_, _) => { if (mode == Mode.Playing && !GameIsRunning()) SetMode(Mode.Ready); };
@@ -109,8 +134,10 @@ public partial class MainWindow : Window
                         AppendLog($"Hardware: {HardwareCheck.Describe(t.Result)}");
                         var rec = HardwareCheck.Recommend(t.Result);
                         if (rec.Warning is not null) AppendLog($"Hardware note: {rec.Warning}");
+                        if (graphicsOpen) UpdateHardwareRecommendationUi();
                     });
             });
+            RefreshXb1Panel();
             await RunWheelSelfTestIfAskedAsync();
         };
     }
@@ -121,12 +148,17 @@ public partial class MainWindow : Window
         var running = next == Mode.Running;
         var ready = next is Mode.Ready or Mode.Playing;
         // The Android and Mods panels stay open over Ready.
-        if (next is Mode.NeedsSetup || editingFiles) { androidOpen = false; modsOpen = false; }
+        if (next is Mode.NeedsSetup || editingFiles) { CloseSubPanels(); }
+        var anySubOpen = androidOpen || modsOpen || graphicsOpen || xb1Open;
         SetupPanel.Visibility = !running && (next == Mode.NeedsSetup || editingFiles) ? Visibility.Visible : Visibility.Collapsed;
         LogPanel.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        RouteList.Visibility = (ready && !editingFiles) || androidOpen || modsOpen ? Visibility.Collapsed : Visibility.Visible;
+        RouteList.Visibility = (ready && !editingFiles) || anySubOpen ? Visibility.Collapsed : Visibility.Visible;
+        GraphicsPanel.Visibility = graphicsOpen && !running ? Visibility.Visible : Visibility.Collapsed;
+        Xb1Panel.Visibility = xb1Open && !running ? Visibility.Visible : Visibility.Collapsed;
         AndroidPanel.Visibility = androidOpen && !running ? Visibility.Visible : Visibility.Collapsed;
         ModsPanel.Visibility = modsOpen && !running ? Visibility.Visible : Visibility.Collapsed;
+        GraphicsSettingsButton.Visibility = next is Mode.Ready or Mode.Playing && !editingFiles ? Visibility.Visible : Visibility.Collapsed;
+        Xb1PackButton.Visibility = next is Mode.Ready or Mode.Playing && !editingFiles ? Visibility.Visible : Visibility.Collapsed;
         OpenAndroidButton.Visibility = next is Mode.Ready or Mode.Playing && !editingFiles && !layout!.IsBinaryRelease ? Visibility.Visible : Visibility.Collapsed;
         ModsButton.Visibility = next == Mode.Ready && !editingFiles && File.Exists(layout!.Tool("lavender.py")) ? Visibility.Visible : Visibility.Collapsed;
         WheelButton.Visibility = next == Mode.Ready && !editingFiles ? Visibility.Visible : Visibility.Collapsed;
@@ -230,6 +262,19 @@ public partial class MainWindow : Window
     private void BrowseUpdate_Click(object sender, RoutedEventArgs e) =>
         SetUpdate(Browse(updatePath, "Title update (*.zip, package)|*.*") ?? updatePath);
 
+    private void BrowseFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var folder = BrowseFolder("Choose a folder containing your FH2 disc ISO/files and/or Title Update v2");
+        if (folder is null) return;
+        var scan = GameInstaller.ScanFolder(folder);
+        if (scan.DiscSource is not null) SetDisc(scan.DiscSource);
+        if (scan.TitleUpdateSource is not null) SetUpdate(scan.TitleUpdateSource);
+        if (scan.DiscSource is null && scan.TitleUpdateSource is null)
+            ShowFailure("No Forza Horizon 2 disc image or Title Update v2 was found in that folder.", null, scan.Notes);
+        else
+            HideFailure();
+    }
+
     private string? Browse(string? current, string filter)
     {
         var dialog = new OpenFileDialog { Filter = filter, CheckFileExists = true };
@@ -237,24 +282,32 @@ public partial class MainWindow : Window
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
-    // A disc image is an .iso; any other dropped file is taken as the update.
+    // A disc image is an .iso; an XB1 dump folder/archive mounts HD assets; any other file is the update.
     private static bool TryGetDrop(DragEventArgs e, out string path)
     {
         path = "";
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] { Length: 1 } files || !File.Exists(files[0])) return false;
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] { Length: 1 } files) return false;
+        if (!File.Exists(files[0]) && !Directory.Exists(files[0])) return false;
         path = files[0];
         return true;
     }
 
     private static bool IsDiscImage(string path) =>
-        Path.GetExtension(path).Equals(".iso", StringComparison.OrdinalIgnoreCase);
+        File.Exists(path) && Path.GetExtension(path).Equals(".iso", StringComparison.OrdinalIgnoreCase);
 
     private void Window_DragOver(object sender, DragEventArgs e)
     {
         var path = "";
         var accepted = layout is not null && mode != Mode.Running && TryGetDrop(e, out path);
         if (accepted)
-            DropOverlayText.Text = IsDiscImage(path) ? "Drop to use this disc image" : "Drop to use this title update";
+        {
+            if (Directory.Exists(path) && Xb1AssetImporter.Inspect(path).IsValid)
+                DropOverlayText.Text = "Drop to link this Xbox One HD Asset Pack";
+            else if (File.Exists(path) && Xb1AssetImporter.IsArchivePath(path) && mode == Mode.Ready && !editingFiles)
+                DropOverlayText.Text = "Drop to import this Xbox One HD Asset Pack archive";
+            else
+                DropOverlayText.Text = IsDiscImage(path) ? "Drop to use this disc image" : "Drop to use this title update";
+        }
         e.Effects = accepted ? DragDropEffects.Copy : DragDropEffects.None;
         DropOverlay.Visibility = accepted ? Visibility.Visible : Visibility.Collapsed;
         e.Handled = true;
@@ -266,11 +319,35 @@ public partial class MainWindow : Window
         DropOverlay.Visibility = Visibility.Collapsed;
     }
 
-    private void Window_Drop(object sender, DragEventArgs e)
+    private async void Window_Drop(object sender, DragEventArgs e)
     {
         DropOverlay.Visibility = Visibility.Collapsed;
         e.Handled = true;
         if (layout is null || mode == Mode.Running || !TryGetDrop(e, out var path)) return;
+        if (Directory.Exists(path) && Xb1AssetImporter.Inspect(path).IsValid)
+        {
+            CloseSubPanels();
+            xb1Open = true;
+            SetMode(mode);
+            LinkXb1DumpFolder(path);
+            return;
+        }
+        if (File.Exists(path) && Xb1AssetImporter.IsArchivePath(path) && mode == Mode.Ready && !editingFiles)
+        {
+            CloseSubPanels();
+            xb1Open = true;
+            SetMode(mode);
+            await RunXb1ImportAsync(path);
+            return;
+        }
+        if (Directory.Exists(path))
+        {
+            var scan = GameInstaller.ScanFolder(path);
+            if (mode is Mode.Ready && !editingFiles) { editingFiles = true; SetMode(Mode.Ready); }
+            if (scan.DiscSource is not null) SetDisc(scan.DiscSource);
+            if (scan.TitleUpdateSource is not null) SetUpdate(scan.TitleUpdateSource);
+            return;
+        }
         if (mode is Mode.Ready && !editingFiles)
         {
             editingFiles = true;
@@ -524,6 +601,7 @@ public partial class MainWindow : Window
         cancelled = true;
         runner?.Cancel();
         binaryInstallCancel?.Cancel();
+        xb1Cancel?.Cancel();
         _updateCancel?.Cancel();
         CloseWheel();
         base.OnClosing(e);

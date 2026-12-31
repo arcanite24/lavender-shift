@@ -109,7 +109,7 @@ public partial class MainWindow
             var borderless = GetBool("present_borderless", true);
             SelectTag(DisplayModeCombo, fs ? (borderless ? "borderless" : "fullscreen") : "windowed");
             SelectTag(VsyncModeCombo, Get("present_vsync_mode", GetBool("vsync", false) ? "on" : "off"));
-            SelectTag(OutputScalingCombo, Get("swap_post_effect", "bilinear"));
+            SelectTag(OutputScalingCombo, Get("present_effect", Get("swap_post_effect", "bilinear")));
             SelectTag(FpsLimitCombo, Get("host_present_fps_limit", "0"));
             NativeAudioCheck.IsChecked = GetBool("lavender_native_audio", true);
             HorPlusCheck.IsChecked = GetBool("lavender_hor_plus", false);
@@ -143,6 +143,7 @@ public partial class MainWindow
             ["present_borderless"] = borderless ? "true" : "false",
             ["present_vsync_mode"] = $"\"{vsyncMode}\"",
             ["vsync"] = vsyncBool ? "true" : "false",
+            ["present_effect"] = $"\"{upscaler}\"",
             ["swap_post_effect"] = $"\"{upscaler}\"",
             ["host_present_fps_limit"] = fpsLimit,
             ["lavender_native_audio"] = NativeAudioCheck.IsChecked == true ? "true" : "false",
@@ -161,7 +162,14 @@ public partial class MainWindow
         var renderer = SelectedTag(RendererCombo, "native") == "native" ? "Native ForzaTech" : "Xenos";
         var quality = SelectedTag(QualityCombo, "4") switch
         {
-            "0" => "Low", "1" => "Medium", "2" => "High", "3" => "Ultra", _ => "Retail Pure",
+            "0" => "Low",
+            "1" => "Medium",
+            "2" => "High",
+            "3" => "Ultra",
+            "5" => "Custom",
+            "6" => "Next-Gen",
+            "7" => "Retail Next-Gen",
+            _ => "Retail Pure",
         };
         var res = SelectedTag(TargetResCombo, "desktop") switch
         {

@@ -55,6 +55,32 @@ inline void SetDescXb1AssetMask(DescT& d, uint8_t mask) noexcept {
   }
 }
 
+template <typename DescT>
+inline uint8_t GetDescTerrainCliffsQuality(const DescT& d) noexcept {
+  static_assert(sizeof(DescT) == 56u, "ABI v30 ShiftNativeGraphicsDesc size must be 56 bytes");
+  static_assert(offsetof(DescT, wetness_override) == 52u,
+                "ABI v30 ShiftNativeGraphicsDesc layout mismatch before wetness_override");
+  if constexpr (requires(const DescT& x) { x.terrain_cliffs_quality; }) {
+    return d.terrain_cliffs_quality;
+  } else {
+    uint8_t val = 0u;
+    std::memcpy(&val, reinterpret_cast<const uint8_t*>(&d) + 51u, 1u);
+    return val;
+  }
+}
+
+template <typename DescT>
+inline void SetDescTerrainCliffsQuality(DescT& d, uint8_t val) noexcept {
+  static_assert(sizeof(DescT) == 56u, "ABI v30 ShiftNativeGraphicsDesc size must be 56 bytes");
+  static_assert(offsetof(DescT, wetness_override) == 52u,
+                "ABI v30 ShiftNativeGraphicsDesc layout mismatch before wetness_override");
+  if constexpr (requires(DescT& x) { x.terrain_cliffs_quality; }) {
+    d.terrain_cliffs_quality = val;
+  } else {
+    std::memcpy(reinterpret_cast<uint8_t*>(&d) + 51u, &val, 1u);
+  }
+}
+
 // Compute ABI v30 xb1_asset_mask for a quality preset:
 // - Strictly 0u on Retail Pure (4) and Low..Ultra (0..3).
 // - SHIFT_XB1_ASSETS_CUSTOM_MASK | bits(0..4) on Custom (5), Next-Gen (6), Retail Next-Gen (7).
@@ -255,6 +281,16 @@ inline const std::vector<NextGenToggleSpec>& NextGenToggleCatalog() {
        nullptr,
        nullptr,
        {{"RETAIL", "0"}, {"ENHANCED (4-OCTAVE)", "1"}}},
+      // 13. HD CLIFFS & HILLSIDES
+      {"HD CLIFFS & HILLSIDES",
+       "lavender_native_hd_cliffs",
+       "Xbox One 2K BC7/BC5 cliff & hillside rock textures, extended 240-420m hillside normal "
+       "relief, and Spire noise-modulated grass-to-rock cliff transitions.",
+       NextGenToggleKind::kShaderTier,
+       nullptr,
+       nullptr,
+       nullptr,
+       {{"RETAIL", "0"}, {"HD CLIFFS (XB1)", "1"}}},
       // 13. XB1 SKY, LUTS & LENS FLARE
       {"XB1 SKY, LUTS & LENS FLARE",
        "lavender_native_xb1_sky_luts",
@@ -383,6 +419,7 @@ inline std::string EffectiveNextGenToggleValue(const NextGenToggleSpec& spec, in
   if (cvar == "lavender_native_bloom_grading") return "2";
   if (cvar == "lavender_native_headlight_shadows") return mobile ? "1" : "2";
   if (cvar == "lavender_native_water") return "1";
+  if (cvar == "lavender_native_hd_cliffs") return "1";
   return "0";
 }
 
@@ -493,6 +530,7 @@ inline std::vector<std::pair<const char*, const char*>> SeedCustomSettingsFromPr
       {"lavender_native_bloom_grading", is_nextgen ? "2" : "0"},
       {"lavender_native_headlight_shadows", is_nextgen ? (mobile ? "1" : "2") : "0"},
       {"lavender_native_water", is_nextgen ? "1" : "0"},
+      {"lavender_native_hd_cliffs", is_nextgen ? "1" : "0"},
       {"lavender_native_xb1_sky_luts", xb1_seed},
       {"lavender_native_xb1_car_pbr_vfx", xb1_seed},
       {"lavender_native_xb1_world_textures", xb1_seed},

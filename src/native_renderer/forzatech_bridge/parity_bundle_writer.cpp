@@ -305,6 +305,7 @@ void ApplyStrictRetailGraphics(ShiftNativeGraphicsDesc& d) {
   d.water_quality = 0u;
   d.wetness_override = -1.0f;
   SetDescXb1AssetMask(d, 0u);
+  SetDescTerrainCliffsQuality(d, 0u);
 }
 
 bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,

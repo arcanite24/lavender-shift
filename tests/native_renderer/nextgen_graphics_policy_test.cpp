@@ -29,9 +29,9 @@ const NextGenToggleSpec& FindSpec(std::string_view label) {
 
 void TestCatalogExact17AndZeroDuplicates() {
   const auto& cat = NextGenToggleCatalog();
-  assert(cat.size() == 17u);
+  assert(cat.size() == 18u);
 
-  static constexpr std::array<const char*, 17> kExpectedLabels = {
+  static constexpr std::array<const char*, 18> kExpectedLabels = {
       "AMBIENT OCCLUSION",
       "DYNAMIC WEATHER",
       "WEATHER PRESET",
@@ -44,6 +44,7 @@ void TestCatalogExact17AndZeroDuplicates() {
       "BLOOM & GRADING",
       "HEADLIGHT SHADOWS",
       "WATER SHADING",
+      "HD CLIFFS & HILLSIDES",
       "XB1 SKY, LUTS & LENS FLARE",
       "XB1 HD CAR PBR & PARTICLES",
       "XB1 HD WORLD TEXTURES",
@@ -85,7 +86,7 @@ void TestCatalogExact17AndZeroDuplicates() {
     if (cat[i].kind == NextGenToggleKind::kLiveWeather) ++weather_count;
     if (cat[i].kind == NextGenToggleKind::kXb1Asset) ++xb1_count;
   }
-  assert(shader_count == 10u);
+  assert(shader_count == 11u);
   assert(weather_count == 2u);
   assert(xb1_count == 5u);
 
@@ -109,8 +110,9 @@ void TestEffectiveDisplayAcrossPresets() {
   const auto& bloom = FindSpec("BLOOM & GRADING");
   const auto& hl = FindSpec("HEADLIGHT SHADOWS");
   const auto& water = FindSpec("WATER SHADING");
+  const auto& cliffs = FindSpec("HD CLIFFS & HILLSIDES");
 
-  // Retail Pure (q=4): all 10 shader/AO toggles OFF/RETAIL, weather DRY/AUTO, all 5 XB1 OFF.
+  // Retail Pure (q=4): all 11 shader/AO toggles OFF/RETAIL, weather DRY/AUTO, all 5 XB1 OFF.
   assert(EffectiveNextGenToggleLabel(ao, 4, false, "5") == "OFF");
   assert(EffectiveNextGenToggleLabel(weather, 4, false, "3") == "OFF (RETAIL)");
   assert(EffectiveNextGenToggleLabel(wpreset, 4, false, "4") == "DRY");
@@ -123,6 +125,9 @@ void TestEffectiveDisplayAcrossPresets() {
   assert(EffectiveNextGenToggleLabel(bloom, 4, false, "2") == "RETAIL");
   assert(EffectiveNextGenToggleLabel(hl, 4, false, "2") == "OFF");
   assert(EffectiveNextGenToggleLabel(water, 4, false, "1") == "RETAIL");
+  assert(EffectiveNextGenToggleLabel(cliffs, 4, false, "1") == "RETAIL");
+  assert(EffectiveNextGenToggleLabel(cliffs, 6, false, "0") == "HD CLIFFS (XB1)");
+  assert(EffectiveNextGenToggleLabel(cliffs, 7, false, "0") == "HD CLIFFS (XB1)");
   for (const auto& spec : NextGenToggleCatalog()) {
     if (spec.kind == NextGenToggleKind::kXb1Asset) {
       for (int q : {0, 1, 2, 3, 4}) {
@@ -203,6 +208,7 @@ void TestAutoSeedQ7ToQ5AndRelativeStepping() {
   assert(store["lavender_native_bloom_grading"] == "2");
   assert(store["lavender_native_headlight_shadows"] == "2");
   assert(store["lavender_native_water"] == "1");
+  assert(store["lavender_native_hd_cliffs"] == "1");
   // Weather preset chosen on q=7 preserved:
   assert(store["lavender_native_weather_preset"] == "4");
   // All 5 XB1 asset CVARs seeded to "true" from q=7!

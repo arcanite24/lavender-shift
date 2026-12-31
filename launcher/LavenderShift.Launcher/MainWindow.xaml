@@ -100,9 +100,9 @@
                 <TextBlock Grid.Row="1" x:Name="SubheadText" MaxWidth="640" HorizontalAlignment="Left"
                            TextWrapping="Wrap" LineHeight="22" FontSize="15" Foreground="{StaticResource MutedBrush}"
                            Margin="0,8,0,0" Text="Built on this PC from your own disc and title update. Nothing is uploaded."/>
-                <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,28,0,0">
+                <WrapPanel Grid.Row="2" Margin="0,28,0,0">
                     <Button x:Name="PrimaryButton" Style="{StaticResource PrimaryButton}" MinWidth="200"
-                            IsEnabled="False" Click="PrimaryButton_Click">
+                            Margin="0,0,12,8" IsEnabled="False" Click="PrimaryButton_Click">
                         <StackPanel Orientation="Horizontal">
                             <Path x:Name="PrimaryIcon" Data="M0,0 L0,14 L11,7 Z" Fill="{StaticResource InkBrush}"
                                   VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
@@ -111,23 +111,31 @@
                                        FontFamily="Bahnschrift SemiBold" FontSize="17" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
+                    <Button x:Name="GraphicsSettingsButton" Content="Settings" Style="{StaticResource QuietButton}"
+                            Height="54" Padding="20,0" Margin="0,0,12,8" Visibility="Collapsed"
+                            Click="GraphicsSettingsButton_Click"
+                            AutomationProperties.HelpText="Choose quality preset, resolution, upscaler, VSync and audio."/>
+                    <Button x:Name="Xb1PackButton" Content="HD Pack" Style="{StaticResource QuietButton}"
+                            Height="54" Padding="20,0" Margin="0,0,12,8" Visibility="Collapsed"
+                            Click="Xb1PackButton_Click"
+                            AutomationProperties.HelpText="Link or import an optional Forza Horizon 2 (Xbox One) HD Asset Pack."/>
                     <Button x:Name="ModsButton" Content="Mods" Style="{StaticResource QuietButton}"
-                            Height="54" Padding="20,0" Margin="12,0,0,0" Visibility="Collapsed"
+                            Height="54" Padding="20,0" Margin="0,0,12,8" Visibility="Collapsed"
                             Click="ModsButton_Click"
                             AutomationProperties.HelpText="Install, switch on and manage mods."/>
                     <Button x:Name="WheelButton" Content="Wheel" Style="{StaticResource QuietButton}"
-                            Height="54" Padding="20,0" Margin="12,0,0,0" Visibility="Collapsed"
+                            Height="54" Padding="20,0" Margin="0,0,12,8" Visibility="Collapsed"
                             Click="WheelButton_Click"
                             AutomationProperties.HelpText="Bind a racing wheel, pedals and buttons, and set force feedback and telemetry."/>
                     <Button x:Name="RepairButton" Content="Run setup again" Style="{StaticResource QuietButton}"
-                            Height="54" Padding="24,0" Margin="12,0,0,0" Visibility="Collapsed"
+                            Height="54" Padding="20,0" Margin="0,0,12,8" Visibility="Collapsed"
                             Click="RepairButton_Click"
                             AutomationProperties.HelpText="Check the tools, rebuild what changed and prepare the graphics pipelines again."/>
                     <Button x:Name="ChangeFilesButton" Content="Change files" Style="{StaticResource QuietButton}"
-                            Height="54" Padding="24,0" Margin="12,0,0,0" Visibility="Collapsed"
+                            Height="54" Padding="20,0" Margin="0,0,0,8" Visibility="Collapsed"
                             Click="ChangeFilesButton_Click"
                             AutomationProperties.HelpText="Choose another disc image or title update."/>
-                </StackPanel>
+                </WrapPanel>
 
                 <!-- Setup steps, while there is setup left to do. -->
                 <ItemsControl Grid.Row="3" x:Name="RouteList" Margin="0,30,0,0" Focusable="False">
@@ -175,9 +183,15 @@
                                    StrokeDashArray="5 4" IsHitTestVisible="False"/>
                         <StackPanel>
                             <DockPanel>
-                                <Button DockPanel.Dock="Right" x:Name="BrowseDiscButton" Content="Choose ISO"
-                                        Style="{StaticResource QuietButton}" VerticalAlignment="Center" MinWidth="132"
-                                        Click="BrowseDisc_Click"/>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="BrowseDiscButton" Content="Choose ISO"
+                                            Style="{StaticResource QuietButton}" MinWidth="120"
+                                            Click="BrowseDisc_Click"/>
+                                    <Button x:Name="BrowseFolderButton" Content="Scan folder"
+                                            Style="{StaticResource QuietButton}" MinWidth="112" Margin="8,0,0,0"
+                                            Click="BrowseFolder_Click"
+                                            AutomationProperties.HelpText="Scan a folder to auto-detect both your FH2 ISO and Title Update v2."/>
+                                </StackPanel>
                                 <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
                                     <TextBlock x:Name="DiscTitleText" Text="Drop your Forza Horizon 2 disc image"
                                                FontSize="17" FontFamily="Bahnschrift SemiBold" TextTrimming="CharacterEllipsis"/>
@@ -220,6 +234,187 @@
                             </TextBlock>
                         </StackPanel>
                     </Grid>
+                </Border>
+
+                <!-- Native ForzaTech display & graphics settings (from Pinyon Shift + Next-Gen presets). -->
+                <Border x:Name="GraphicsPanel" Background="{StaticResource SurfaceBrush}" CornerRadius="14"
+                        Visibility="Collapsed" VerticalAlignment="Top" Margin="0,0,0,16"
+                        AutomationProperties.Name="Graphics settings">
+                    <Grid Margin="26,22">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="16"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="16"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="16"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Renderer" FontSize="13" Foreground="{StaticResource MutedBrush}"/>
+                        <ComboBox Grid.Row="1" x:Name="RendererComboBox" Margin="0,6,0,0" SelectedIndex="0"
+                                  AutomationProperties.Name="3D Renderer" SelectionChanged="GraphicsChoice_SelectionChanged">
+                            <ComboBoxItem Tag="native">Native ForzaTech</ComboBoxItem>
+                            <ComboBoxItem Tag="xenos">Xenos (Xbox 360)</ComboBoxItem>
+                        </ComboBox>
+                        <TextBlock Grid.Column="2" Text="Quality preset" FontSize="13" Foreground="{StaticResource MutedBrush}"/>
+                        <ComboBox Grid.Row="1" Grid.Column="2" x:Name="NativeQualityComboBox" Margin="0,6,0,0" SelectedIndex="0"
+                                  AutomationProperties.Name="Quality preset" SelectionChanged="GraphicsChoice_SelectionChanged">
+                            <ComboBoxItem Tag="4">Retail Pure</ComboBoxItem>
+                            <ComboBoxItem Tag="7">Retail Next-Gen</ComboBoxItem>
+                            <ComboBoxItem Tag="6">Next-Gen</ComboBoxItem>
+                            <ComboBoxItem Tag="3">Ultra</ComboBoxItem>
+                            <ComboBoxItem Tag="2">High</ComboBoxItem>
+                            <ComboBoxItem Tag="1">Medium</ComboBoxItem>
+                            <ComboBoxItem Tag="0">Low</ComboBoxItem>
+                            <ComboBoxItem Tag="5">Custom</ComboBoxItem>
+                        </ComboBox>
+                        <TextBlock Grid.Column="4" Text="Target resolution" FontSize="13" Foreground="{StaticResource MutedBrush}"/>
+                        <ComboBox Grid.Row="1" Grid.Column="4" x:Name="TargetResolutionComboBox" Margin="0,6,0,0" SelectedIndex="0"
+                                  AutomationProperties.Name="Target resolution" SelectionChanged="GraphicsChoice_SelectionChanged">
+                            <ComboBoxItem Tag="0x0">Desktop</ComboBoxItem>
+                            <ComboBoxItem Tag="1280x720">1280 × 720</ComboBoxItem>
+                            <ComboBoxItem Tag="1920x1080">1920 × 1080</ComboBoxItem>
+                            <ComboBoxItem Tag="2560x1440">2560 × 1440</ComboBoxItem>
+                            <ComboBoxItem Tag="3840x2160">3840 × 2160 (4K)</ComboBoxItem>
+                        </ComboBox>
+                        <TextBlock Grid.Column="6" Text="Display mode" FontSize="13" Foreground="{StaticResource MutedBrush}"/>
+                        <ComboBox Grid.Row="1" Grid.Column="6" x:Name="DisplayModeComboBox" Margin="0,6,0,0" SelectedIndex="0"
+                                  AutomationProperties.Name="Display mode" SelectionChanged="GraphicsChoice_SelectionChanged">
+                            <ComboBoxItem Tag="borderless">Borderless</ComboBoxItem>
+                            <ComboBoxItem Tag="fullscreen">Fullscreen</ComboBoxItem>
+                            <ComboBoxItem Tag="windowed">Windowed</ComboBoxItem>
+                        </ComboBox>
+
+                        <TextBlock Grid.Row="2" Text="VSync mode" FontSize="13" Foreground="{StaticResource MutedBrush}" Margin="0,14,0,0"/>
+                        <ComboBox Grid.Row="3" x:Name="VsyncModeComboBox" Margin="0,6,0,0" SelectedIndex="0"
+                                  AutomationProperties.Name="VSync mode" SelectionChanged="GraphicsChoice_SelectionChanged">
+                            <ComboBoxItem Tag="auto">Auto</ComboBoxItem>
+                            <ComboBoxItem Tag="off">Off (VRR)</ComboBoxItem>
+                            <ComboBoxItem Tag="on">On (FIFO)</ComboBoxItem>
+                            <ComboBoxItem Tag="mailbox">Fast (Mailbox)</ComboBoxItem>
+                            <ComboBoxItem Tag="adaptive">Adaptive</ComboBoxItem>
+                        </ComboBox>
+                        <TextBlock Grid.Row="2" Grid.Column="2" Text="Output scaling" FontSize="13" Foreground="{StaticResource MutedBrush}" Margin="0,14,0,0"/>
+                        <ComboBox Grid.Row="3" Grid.Column="2" x:Name="OutputScalingComboBox" Margin="0,6,0,0" SelectedIndex="0"
+                                  AutomationProperties.Name="Output scaling" SelectionChanged="GraphicsChoice_SelectionChanged">
+                            <ComboBoxItem Tag="bilinear">Bilinear</ComboBoxItem>
+                            <ComboBoxItem Tag="cas">CAS sharpening</ComboBoxItem>
+                            <ComboBoxItem Tag="fsr">FSR 1</ComboBoxItem>
+                            <ComboBoxItem Tag="fsr2">FSR 2 (temporal)</ComboBoxItem>
+                            <ComboBoxItem Tag="fsr3">FSR 3 (temporal)</ComboBoxItem>
+                            <ComboBoxItem Tag="dlss">NVIDIA DLSS</ComboBoxItem>
+                            <ComboBoxItem Tag="xess">Intel XeSS</ComboBoxItem>
+                            <ComboBoxItem Tag="sgsr2">SGSR 2</ComboBoxItem>
+                        </ComboBox>
+                        <TextBlock Grid.Row="2" Grid.Column="4" Text="FPS limit" FontSize="13" Foreground="{StaticResource MutedBrush}" Margin="0,14,0,0"/>
+                        <ComboBox Grid.Row="3" Grid.Column="4" x:Name="FpsLimitComboBox" Margin="0,6,0,0" SelectedIndex="0"
+                                  AutomationProperties.Name="FPS limit" SelectionChanged="GraphicsChoice_SelectionChanged">
+                            <ComboBoxItem Tag="0">Unlimited</ComboBoxItem>
+                            <ComboBoxItem Tag="60">60 FPS</ComboBoxItem>
+                            <ComboBoxItem Tag="120">120 FPS</ComboBoxItem>
+                            <ComboBoxItem Tag="144">144 FPS</ComboBoxItem>
+                            <ComboBoxItem Tag="240">240 FPS</ComboBoxItem>
+                        </ComboBox>
+                        <StackPanel Grid.Row="3" Grid.Column="6" VerticalAlignment="Center" Margin="0,6,0,0">
+                            <CheckBox x:Name="NativeAudioCheckBox" IsChecked="True" FontFamily="Bahnschrift" FontSize="13"
+                                      AutomationProperties.Name="Native ForzaTech Audio">
+                                <TextBlock Text="Native audio" Foreground="{StaticResource FogBrush}"/>
+                            </CheckBox>
+                            <CheckBox x:Name="HorPlusCheckBox" IsChecked="False" FontFamily="Bahnschrift" FontSize="13"
+                                      Margin="0,4,0,0" AutomationProperties.Name="Ultrawide Hor+">
+                                <TextBlock Text="Ultrawide Hor+" Foreground="{StaticResource FogBrush}"/>
+                            </CheckBox>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="4" Grid.ColumnSpan="7" x:Name="ResolutionLineText" Margin="0,14,0,0"
+                                   FontSize="13" Foreground="{StaticResource FogBrush}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <DockPanel Grid.Row="5" Grid.ColumnSpan="7" Margin="0,14,0,0">
+                            <Button DockPanel.Dock="Right" x:Name="UseRecommendedButton" Style="{StaticResource QuietButton}"
+                                    Content="Use recommended" VerticalAlignment="Center" Margin="16,0,0,0"
+                                    Click="UseRecommendedButton_Click"/>
+                            <StackPanel>
+                                <TextBlock Text="This PC" FontSize="13" Foreground="{StaticResource MutedBrush}"/>
+                                <TextBlock x:Name="HardwareText" Margin="0,4,0,0" FontSize="13" TextWrapping="Wrap"
+                                           Foreground="{StaticResource FogBrush}" Text="Checking the graphics card…"/>
+                                <TextBlock x:Name="RecommendationText" Margin="0,3,0,0" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{StaticResource MutedBrush}" AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <DockPanel Grid.Row="6" Grid.ColumnSpan="7" Margin="0,18,0,0">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="RestoreGraphicsButton" Content="Restore backup" Style="{StaticResource LinkButton}"
+                                        VerticalAlignment="Center" Click="RestoreGraphicsButton_Click"/>
+                                <Button x:Name="ResetGraphicsButton" Content="Reset to defaults" Style="{StaticResource LinkButton}"
+                                        VerticalAlignment="Center" Margin="4,0,14,0" Click="ResetGraphicsButton_Click"/>
+                                <Button Content="Cancel" Style="{StaticResource QuietButton}" Margin="0,0,10,0"
+                                        Click="CloseGraphicsButton_Click"/>
+                                <Button x:Name="SaveGraphicsButton" Content="Save" Style="{StaticResource ActionButton}"
+                                        MinWidth="96" Click="SaveGraphicsButton_Click"/>
+                            </StackPanel>
+                            <TextBlock x:Name="GraphicsStatusText" TextWrapping="Wrap" FontSize="12.5"
+                                       Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       Text="More settings in game: F6."/>
+                        </DockPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Optional Forza Horizon 2 (Xbox One) HD Asset Pack importer & linker. -->
+                <Border x:Name="Xb1Panel" Background="{StaticResource SurfaceBrush}" CornerRadius="14"
+                        Visibility="Collapsed" VerticalAlignment="Top" Margin="0,0,0,16"
+                        AutomationProperties.Name="Xbox One HD Asset Pack">
+                    <StackPanel Margin="26,22">
+                        <TextBlock Text="Xbox One HD Asset Pack (Optional)" FontSize="17" FontFamily="Bahnschrift SemiBold"/>
+                        <TextBlock FontSize="13" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,0"
+                                   TextWrapping="Wrap" LineHeight="20"
+                                   Text="Bring 2K world &amp; cliff textures, high-poly .modelbin cars, 4K clouds, 16³ LUTs, and XMA2 rain/tire audio from your own Forza Horizon 2 (Xbox One) dump. Retail Pure stays 100% untouched."/>
+                        <Border Background="#0F0C14" CornerRadius="10" Padding="14,12" Margin="0,14,0,0">
+                            <StackPanel>
+                                <TextBlock x:Name="Xb1PathText" FontSize="12.5" FontFamily="Cascadia Mono, Consolas"
+                                           Foreground="{StaticResource FogBrush}" TextTrimming="CharacterEllipsis"
+                                           Text="No Xbox One dump configured"/>
+                                <TextBlock x:Name="Xb1SummaryText" FontSize="12.5" Foreground="{StaticResource MutedBrush}"
+                                           Margin="0,4,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                        <WrapPanel Margin="0,14,0,0">
+                            <Button x:Name="Xb1LinkFolderButton" Content="Use dump folder (instant)"
+                                    Style="{StaticResource ActionButton}" Margin="0,0,10,8" Click="Xb1LinkFolder_Click"/>
+                            <Button x:Name="Xb1ImportFolderButton" Content="Import folder"
+                                    Style="{StaticResource QuietButton}" Margin="0,0,10,8" Click="Xb1ImportFolder_Click"/>
+                            <Button x:Name="Xb1ImportArchiveButton" Content="Import archive (.zip/.rar/.7z)"
+                                    Style="{StaticResource QuietButton}" Margin="0,0,10,8" Click="Xb1ImportArchive_Click"/>
+                            <Button x:Name="Xb1EnableRetailNextGenButton" Content="Use Retail Next-Gen"
+                                    Style="{StaticResource QuietButton}" Margin="0,0,10,8" Click="Xb1EnableRetailNextGen_Click"/>
+                            <Button x:Name="Xb1EnableNextGenButton" Content="Use Next-Gen"
+                                    Style="{StaticResource QuietButton}" Margin="0,0,10,8" Click="Xb1EnableNextGen_Click"/>
+                            <Button x:Name="Xb1ClearButton" Content="Disconnect"
+                                    Style="{StaticResource QuietButton}" Margin="0,0,10,8" Click="Xb1Clear_Click"/>
+                            <Button Content="Done" Style="{StaticResource QuietButton}" Margin="0,0,0,8"
+                                    Click="CloseXb1Button_Click"/>
+                        </WrapPanel>
+                        <StackPanel x:Name="Xb1ProgressPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="Cancel" Style="{StaticResource LinkButton}"
+                                        Click="Xb1CancelImport_Click"/>
+                                <TextBlock x:Name="Xb1ProgressText" FontSize="12.5" Foreground="{StaticResource FogBrush}"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                            <ProgressBar x:Name="Xb1ProgressBar" Minimum="0" Maximum="100" Value="0" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <TextBlock x:Name="Xb1ActionStatusText" FontSize="12.5" Foreground="{StaticResource MutedBrush}"
+                                   Margin="0,8,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
                 </Border>
 
                 <!-- Mods: install and switch on the mods in <user>/mods. -->

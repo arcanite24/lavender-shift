@@ -26,8 +26,7 @@ public partial class MainWindow
     private async void ModsButton_Click(object sender, RoutedEventArgs e)
     {
         if (modsBusy || layout is null || mode is not (Mode.Ready or Mode.Playing)) return;
-        StopAndroidShare();
-        androidOpen = false;
+        CloseSubPanels();
         modsOpen = true;
         _modFactsShown = false;
         ShowModFacts();
