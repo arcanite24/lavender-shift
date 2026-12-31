@@ -266,6 +266,10 @@ REXCVAR_DEFINE_UINT32(lavender_native_water, 0, "Graphics",
                       "Native ForzaTech water shading (0=Retail, 1=Enhanced 4-octave)")
     .range(0, 1)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(
+    lavender_xb1_assets_root, "", "Graphics",
+    "Optional mounted FH2 Xbox One assets root (sets SHIFT_XB1_ASSETS_ROOT at boot)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
 REXCVAR_DEFINE_UINT32(
     lavender_native_renderer_compare, 0, "Graphics",
@@ -3394,6 +3398,13 @@ class BridgeState {
   static constexpr uint32_t kTargetSlots = 4;
 
   void Install(rex::system::IGraphicsSystem* gs, const MountConfig& mount) {
+    if (const std::string xb1_root = REXCVAR_GET(lavender_xb1_assets_root); !xb1_root.empty()) {
+#if defined(_WIN32)
+      _putenv_s("SHIFT_XB1_ASSETS_ROOT", xb1_root.c_str());
+#else
+      setenv("SHIFT_XB1_ASSETS_ROOT", xb1_root.c_str(), 1);
+#endif
+    }
     g_boot_zero_xenos_primed.store(false, std::memory_order_release);
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -4956,6 +4967,29 @@ class BridgeState {
         ai.track_id = out.track_id;
         ai.time_of_day_sec = out.time_of_day_sec;
         ai.dt_sec = out.dt_sec;
+        {
+          const uint32_t q = REXCVAR_GET(lavender_native_renderer_quality);
+          const bool ng_weather =
+              !IsParityStrictRetailEnabled() && (q != SHIFT_RENDER_QUALITY_RETAIL) &&
+              (q == SHIFT_RENDER_QUALITY_NEXTGEN || REXCVAR_GET(lavender_native_weather) > 0u);
+          if (ng_weather && !is_showroom_track) {
+            const uint32_t wp = REXCVAR_GET(lavender_native_weather_preset);
+            const double wov = REXCVAR_GET(lavender_native_wetness_override);
+            if (wov >= 0.0) {
+              const float w = float(std::clamp(wov, 0.0, 1.0));
+              ai.weather_rain_intensity =
+                  (w > 0.40f) ? std::clamp((w - 0.30f) / 0.70f, 0.0f, 1.0f) : 0.0f;
+              ai.weather_storm_weight =
+                  (wp == 4u) ? ai.weather_rain_intensity : (ai.weather_rain_intensity * 0.5f);
+            } else if (wp == 4u) {
+              ai.weather_rain_intensity = 1.0f;
+              ai.weather_storm_weight = 1.0f;
+            } else if (wp == 3u) {
+              ai.weather_rain_intensity = 0.55f;
+              ai.weather_storm_weight = 0.25f;
+            }
+          }
+        }
         ai.has_dyn_snapshots = have_dyn_snaps;
         ai.has_auth_mix = have_auth_mix;
         for (int c = 0; c < 22; ++c) ai.auth_category_gains[c] = auth_gains_arr[size_t(c)];

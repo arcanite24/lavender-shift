@@ -118,6 +118,7 @@ struct AudioApi {
   decltype(&shift_audio_push_showcase) push_showcase = nullptr;
   decltype(&shift_audio_trigger_firework) trigger_firework = nullptr;
   decltype(&shift_audio_set_pa_emitter) set_pa_emitter = nullptr;
+  void (*set_weather_intensity)(ShiftAudioContext*, float, float) = nullptr;
   decltype(&shift_audio_render_stereo) render_stereo = nullptr;
   decltype(&shift_audio_get_stats) get_stats = nullptr;
   decltype(&shift_audio_set_session_recording) set_session_recording = nullptr;
@@ -228,6 +229,8 @@ struct AudioApi {
         reinterpret_cast<decltype(trigger_firework)>(sym("shift_audio_trigger_firework"));
     set_pa_emitter =
         reinterpret_cast<decltype(set_pa_emitter)>(sym("shift_audio_set_pa_emitter"));
+    set_weather_intensity =
+        reinterpret_cast<decltype(set_weather_intensity)>(sym("shift_audio_set_weather_intensity"));
     render_stereo = reinterpret_cast<decltype(render_stereo)>(sym("shift_audio_render_stereo"));
     get_stats = reinterpret_cast<decltype(get_stats)>(sym("shift_audio_get_stats"));
     set_session_recording =
@@ -512,6 +515,9 @@ class AudioBridgeState {
         const float cam_t = in.is_cockpit ? 1.0f : 0.0f;
         api_.set_ambience_state(ctx_, in.in_race ? 1.0f : 0.0f, in.pre_event ? 1.0f : 0.0f,
                                 cam_t, in.in_race ? 0.85f : 0.25f);
+      }
+      if (api_.set_weather_intensity) {
+        api_.set_weather_intensity(ctx_, in.weather_rain_intensity, in.weather_storm_weight);
       }
       if (api_.set_pa_emitter) {
         if (in.has_radio_3d_source && in.radio_3d_active) {
