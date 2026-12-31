@@ -402,6 +402,46 @@ inline std::string EffectiveNextGenToggleLabel(const NextGenToggleSpec& spec, in
   return idx >= 0 ? std::string(spec.choices[size_t(idx)].label) : std::string("CUSTOM");
 }
 
+// Resolve tonemapper and max_lod fields for ShiftNativeGraphicsDesc:
+// - Strictly 0u on Retail Pure (q=4) to guarantee authentic Xbox 360 retail parity.
+// - Passed through live on all non-Retail Native presets (q=0..3, 5, 6, 7).
+inline uint8_t ResolveNativeTonemapperForPreset(uint8_t quality_preset,
+                                                uint8_t requested) noexcept {
+  if (quality_preset == 4u) return 0u;
+  return requested <= 3u ? requested : 0u;
+}
+
+inline uint8_t ResolveNativeMaxLodForPreset(uint8_t quality_preset, bool requested) noexcept {
+  if (quality_preset == 4u) return 0u;
+  return requested ? 1u : 0u;
+}
+
+inline bool IsNonRetailOverrideLocked(int quality_preset) noexcept {
+  return quality_preset == 4;
+}
+
+inline std::string EffectiveTonemapperLabel(int quality_preset, std::string_view live_value) {
+  static constexpr std::array<const char*, 4> kLabels = {
+      "HABLE (RETAIL)",
+      "AGX",
+      "GT FILMIC",
+      "PBR NEUTRAL",
+  };
+  if (quality_preset == 4) {
+    return kLabels[0];
+  }
+  const auto num = ParsePolicyNumber(live_value);
+  const int idx = (num && *num >= 0.0 && *num <= 3.0) ? int(*num) : 0;
+  return kLabels[size_t(idx)];
+}
+
+inline std::string EffectiveMaxLodLabel(int quality_preset, std::string_view live_value) {
+  if (quality_preset == 4) {
+    return "OFF";
+  }
+  return (PolicySameValue(live_value, "true") || PolicySameValue(live_value, "1")) ? "ON" : "OFF";
+}
+
 // Seed all granular + Next-Gen + 5 XB1 Asset Pack CVARs when transitioning from `prev_q` -> CUSTOM(5).
 inline std::vector<std::pair<const char*, const char*>> SeedCustomSettingsFromPreset(int prev_q,
                                                                                      bool mobile) {
@@ -420,7 +460,7 @@ inline std::vector<std::pair<const char*, const char*>> SeedCustomSettingsFromPr
                                         : "0";
   const char* xb1_seed = is_nextgen ? "true" : "false";
 
-  return {
+  std::vector<std::pair<const char*, const char*>> out = {
       {"lavender_native_ssao", ssao},
       {"lavender_native_contact_shadows",
        (is_ultra || (is_high && !mobile) || (is_med && !mobile)) ? "true" : "false"},
@@ -431,7 +471,6 @@ inline std::vector<std::pair<const char*, const char*>> SeedCustomSettingsFromPr
        (is_ultra || is_high || (is_med && !mobile)) ? "true" : "false"},
       {"lavender_native_shadow_distance", is_ultra ? "2" : is_high ? "1" : "0"},
       {"lavender_native_vrs", (is_retail_base || is_ultra) ? "false" : "true"},
-      {"lavender_native_tonemapper", "0"},
       {"lavender_native_hex_tiling", (!mobile && (is_ultra || is_high)) ? "true" : "false"},
       {"lavender_native_model_lod",
        (is_ultra || (is_retail_base && !mobile)) ? "3"
@@ -445,7 +484,6 @@ inline std::vector<std::pair<const char*, const char*>> SeedCustomSettingsFromPr
                                                  : "0"},
       {"lavender_native_car_detail",
        (is_ultra || (is_retail_base && !mobile) || (is_high && !mobile)) ? "true" : "false"},
-      {"lavender_native_max_lod", is_ultra ? "true" : "false"},
       {"lavender_native_weather", is_nextgen ? (mobile ? "2" : "3") : "0"},
       {"lavender_native_atmosphere", is_nextgen ? "2" : "0"},
       {"lavender_native_cloud_shadows", is_nextgen ? (mobile ? "1" : "2") : "0"},
@@ -461,6 +499,13 @@ inline std::vector<std::pair<const char*, const char*>> SeedCustomSettingsFromPr
       {"lavender_native_xb1_car_models", xb1_seed},
       {"lavender_native_xb1_audio", xb1_seed},
   };
+  if (is_retail) {
+    // Retail Pure locks tonemapper=Hable and max_lod=OFF; seed those explicitly on q=4 -> CUSTOM.
+    // Non-Retail presets expose TONEMAPPER and MAX LOD live, so preserve the user's live values.
+    out.emplace_back("lavender_native_tonemapper", "0");
+    out.emplace_back("lavender_native_max_lod", "false");
+  }
+  return out;
 }
 
 struct NextGenToggleStepResult {

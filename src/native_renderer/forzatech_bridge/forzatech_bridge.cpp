@@ -3374,18 +3374,22 @@ ShiftNativeGraphicsDesc BuildNativeGraphicsDesc() {
   d.shadow_distance = uint8_t(REXCVAR_GET(lavender_native_shadow_distance));
   d.velocity_blur = uint8_t(REXCVAR_GET(lavender_native_velocity_blur));
   d.vrs = REXCVAR_GET(lavender_native_vrs) ? 1u : 0u;
-  d.tonemapper = uint8_t(REXCVAR_GET(lavender_native_tonemapper));
+  d.tonemapper =
+      ResolveNativeTonemapperForPreset(q, uint8_t(REXCVAR_GET(lavender_native_tonemapper)));
   d.car_detail = REXCVAR_GET(lavender_native_car_detail) ? 1u : 0u;
   d.hex_tiling = REXCVAR_GET(lavender_native_hex_tiling) ? 1u : 0u;
   d.model_lod = uint8_t(REXCVAR_GET(lavender_native_model_lod));
   d.draw_distance = uint8_t(REXCVAR_GET(lavender_native_draw_distance));
-  d.max_lod = REXCVAR_GET(lavender_native_max_lod) ? 1u : 0u;
+  d.max_lod = ResolveNativeMaxLodForPreset(q, REXCVAR_GET(lavender_native_max_lod));
   d.rt_mode = uint8_t(REXCVAR_GET(lavender_native_renderer_rt));
   d.rt_bounces = uint8_t(REXCVAR_GET(lavender_native_rt_bounces));
   d.rt_spp = uint8_t(REXCVAR_GET(lavender_native_rt_spp));
   d.rt_denoise = REXCVAR_GET(lavender_native_rt_denoise) ? 1u : 0u;
   if (q == SHIFT_RENDER_QUALITY_RETAIL) {
-    // Strict Retail Pure isolation: never pass Next-Gen tiers, weather overrides, or XB1 asset bits.
+    // Strict Retail Pure isolation: never pass Next-Gen tiers, weather overrides, tonemapper/max_lod,
+    // or XB1 asset bits.
+    d.tonemapper = 0u;
+    d.max_lod = 0u;
     d.weather_quality = 0u;
     d.weather_preset = 0u;
     d.atmosphere_quality = 0u;

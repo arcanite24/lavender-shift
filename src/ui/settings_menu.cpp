@@ -1532,6 +1532,70 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
                             {"3", {{"lavender_native_renderer_shadow_cascades", "3"}}}}));
     rows.push_back(Toggle("BLOOM", "lavender_native_bloom"));
     rows.push_back(Toggle("DEPTH OF FIELD", "lavender_native_dof"));
+    {
+      MenuRow tm_row = Setting("TONEMAPPER",
+                               {{"HABLE (RETAIL)", {{"lavender_native_tonemapper", "0"}}},
+                                {"AGX", {{"lavender_native_tonemapper", "1"}}},
+                                {"GT FILMIC", {{"lavender_native_tonemapper", "2"}}},
+                                {"PBR NEUTRAL", {{"lavender_native_tonemapper", "3"}}}});
+      tm_row.description =
+          "HDR display tonemapper curve (live on all non-Retail Native presets; locked to HABLE "
+          "(RETAIL) on Retail Pure).";
+      auto base_adjust = std::move(tm_row.adjust);
+      tm_row.enabled = [this] {
+        std::string q_str = Live("lavender_native_renderer_quality");
+        if (q_str.empty()) q_str = Unquote(Saved("lavender_native_renderer_quality"));
+        return !ft_policy::IsNonRetailOverrideLocked(ft_policy::ParseQualityPresetInt(q_str, 4));
+      };
+      tm_row.value = [this] {
+        std::string q_str = Live("lavender_native_renderer_quality");
+        if (q_str.empty()) q_str = Unquote(Saved("lavender_native_renderer_quality"));
+        const int cur_q = ft_policy::ParseQualityPresetInt(q_str, 4);
+        std::string live_val = Live("lavender_native_tonemapper");
+        if (live_val.empty()) live_val = Unquote(Saved("lavender_native_tonemapper"));
+        return ft_policy::EffectiveTonemapperLabel(cur_q, live_val);
+      };
+      tm_row.adjust = [this, base = std::move(base_adjust)](int dir) {
+        std::string q_str = Live("lavender_native_renderer_quality");
+        if (q_str.empty()) q_str = Unquote(Saved("lavender_native_renderer_quality"));
+        if (ft_policy::IsNonRetailOverrideLocked(ft_policy::ParseQualityPresetInt(q_str, 4))) {
+          return;
+        }
+        base(dir);
+      };
+      rows.push_back(std::move(tm_row));
+    }
+    {
+      MenuRow ml_row = Setting("MAX LOD",
+                               {{"OFF", {{"lavender_native_max_lod", "false"}}},
+                                {"ON", {{"lavender_native_max_lod", "true"}}}});
+      ml_row.description =
+          "Force maximum LOD0 meshes, mip-0 textures, and extended distant hillside/foliage "
+          "reach (live on all non-Retail Native presets; locked OFF on Retail Pure).";
+      auto base_adjust = std::move(ml_row.adjust);
+      ml_row.enabled = [this] {
+        std::string q_str = Live("lavender_native_renderer_quality");
+        if (q_str.empty()) q_str = Unquote(Saved("lavender_native_renderer_quality"));
+        return !ft_policy::IsNonRetailOverrideLocked(ft_policy::ParseQualityPresetInt(q_str, 4));
+      };
+      ml_row.value = [this] {
+        std::string q_str = Live("lavender_native_renderer_quality");
+        if (q_str.empty()) q_str = Unquote(Saved("lavender_native_renderer_quality"));
+        const int cur_q = ft_policy::ParseQualityPresetInt(q_str, 4);
+        std::string live_val = Live("lavender_native_max_lod");
+        if (live_val.empty()) live_val = Unquote(Saved("lavender_native_max_lod"));
+        return ft_policy::EffectiveMaxLodLabel(cur_q, live_val);
+      };
+      ml_row.adjust = [this, base = std::move(base_adjust)](int dir) {
+        std::string q_str = Live("lavender_native_renderer_quality");
+        if (q_str.empty()) q_str = Unquote(Saved("lavender_native_renderer_quality"));
+        if (ft_policy::IsNonRetailOverrideLocked(ft_policy::ParseQualityPresetInt(q_str, 4))) {
+          return;
+        }
+        base(dir);
+      };
+      rows.push_back(std::move(ml_row));
+    }
 #if !defined(__ANDROID__)
     rows.push_back(Setting("RAY TRACING",
                            {{"OFF", {{"lavender_native_renderer_rt", "0"}}},
@@ -1563,11 +1627,6 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
       add_custom("VARIABLE RATE SHADING",
                  {{"OFF", {{"lavender_native_vrs", "false"}}},
                   {"ON (2X2 PERIPHERAL)", {{"lavender_native_vrs", "true"}}}});
-      add_custom("TONEMAPPER",
-                 {{"HABLE (RETAIL)", {{"lavender_native_tonemapper", "0"}}},
-                  {"AGX", {{"lavender_native_tonemapper", "1"}}},
-                  {"GT FILMIC", {{"lavender_native_tonemapper", "2"}}},
-                  {"PBR NEUTRAL", {{"lavender_native_tonemapper", "3"}}}});
       add_custom("SOFT SHADOWS (PCSS)",
                  {{"OFF", {{"lavender_native_shadow_pcss", "false"}}},
                   {"ON", {{"lavender_native_shadow_pcss", "true"}}}});
@@ -1593,9 +1652,6 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
       add_custom("CAR DETAIL",
                  {{"DEFAULT", {{"lavender_native_car_detail", "false"}}},
                   {"ULTRA", {{"lavender_native_car_detail", "true"}}}});
-      add_custom("MAX LOD",
-                 {{"OFF", {{"lavender_native_max_lod", "false"}}},
-                  {"ON", {{"lavender_native_max_lod", "true"}}}});
       add_custom("HEX TILING",
                  {{"OFF", {{"lavender_native_hex_tiling", "false"}}},
                   {"ON", {{"lavender_native_hex_tiling", "true"}}}});

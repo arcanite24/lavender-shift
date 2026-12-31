@@ -51,21 +51,20 @@ void TestCatalogExact17AndZeroDuplicates() {
       "XB1 HD WEATHER & TIRE AUDIO",
   };
 
-  // Remaining CUSTOM-only granular labels in settings_menu.cpp (must not overlap with the 17).
-  static constexpr std::array<const char*, 14> kCustomOnlyLabels = {
+  // Remaining CUSTOM-only granular labels in settings_menu.cpp (must not overlap with the 17;
+  // TONEMAPPER and MAX LOD are exposed on all Native presets with zero duplicates on q=5).
+  static constexpr std::array<const char*, 12> kCustomOnlyLabels = {
       "CONTACT SHADOWS",
       "SCREEN-SPACE REFLECTIONS",
       "VOLUMETRIC FOG",
       "VELOCITY MOTION BLUR",
       "VARIABLE RATE SHADING",
-      "TONEMAPPER",
       "SOFT SHADOWS (PCSS)",
       "SHADOW DISTANCE",
       "MODEL LOD",
       "DRAW DISTANCE",
       "TEXTURE RESOLUTION CAP",
       "CAR DETAIL",
-      "MAX LOD",
       "HEX TILING",
   };
 
@@ -335,6 +334,52 @@ void TestXb1AssetMaskAndAudioQualityIsolation() {
   assert(ResolveXb1AudioQualityPreset(2u, false, true) == 2u);
 }
 
+void TestTonemapperAndMaxLodAcrossPresets() {
+  // Retail Pure (q=4) strictly locks TONEMAPPER=HABLE (0) and MAX LOD=OFF (0).
+  assert(IsNonRetailOverrideLocked(4));
+  assert(ResolveNativeTonemapperForPreset(4u, 1u) == 0u);
+  assert(ResolveNativeTonemapperForPreset(4u, 2u) == 0u);
+  assert(ResolveNativeTonemapperForPreset(4u, 3u) == 0u);
+  assert(ResolveNativeMaxLodForPreset(4u, true) == 0u);
+  assert(EffectiveTonemapperLabel(4, "1") == "HABLE (RETAIL)");
+  assert(EffectiveTonemapperLabel(4, "3") == "HABLE (RETAIL)");
+  assert(EffectiveMaxLodLabel(4, "true") == "OFF");
+
+  // All non-Retail Native presets (q=0..3, 5, 6, 7) pass TONEMAPPER & MAX LOD through live!
+  for (uint8_t q : {uint8_t(0), uint8_t(1), uint8_t(2), uint8_t(3), uint8_t(5), uint8_t(6),
+                    uint8_t(7)}) {
+    assert(!IsNonRetailOverrideLocked(int(q)));
+    assert(ResolveNativeTonemapperForPreset(q, 0u) == 0u);
+    assert(ResolveNativeTonemapperForPreset(q, 1u) == 1u);
+    assert(ResolveNativeTonemapperForPreset(q, 2u) == 2u);
+    assert(ResolveNativeTonemapperForPreset(q, 3u) == 3u);
+    assert(ResolveNativeMaxLodForPreset(q, false) == 0u);
+    assert(ResolveNativeMaxLodForPreset(q, true) == 1u);
+    assert(EffectiveTonemapperLabel(int(q), "0") == "HABLE (RETAIL)");
+    assert(EffectiveTonemapperLabel(int(q), "1") == "AGX");
+    assert(EffectiveTonemapperLabel(int(q), "2") == "GT FILMIC");
+    assert(EffectiveTonemapperLabel(int(q), "3") == "PBR NEUTRAL");
+    assert(EffectiveMaxLodLabel(int(q), "false") == "OFF");
+    assert(EffectiveMaxLodLabel(int(q), "true") == "ON");
+  }
+
+  // Transitioning from q=4 -> CUSTOM seeds tonemapper=0 and max_lod=false; transitioning from
+  // q=6/q=7 -> CUSTOM preserves the player's live tonemapper and max_lod choices.
+  auto has_key = [](const std::vector<std::pair<const char*, const char*>>& kv,
+                    std::string_view key) {
+    for (const auto& [k, v] : kv) {
+      if (key == k) return true;
+    }
+    return false;
+  };
+  const auto from_retail = SeedCustomSettingsFromPreset(4, false);
+  assert(has_key(from_retail, "lavender_native_tonemapper"));
+  assert(has_key(from_retail, "lavender_native_max_lod"));
+  const auto from_ng = SeedCustomSettingsFromPreset(7, false);
+  assert(!has_key(from_ng, "lavender_native_tonemapper"));
+  assert(!has_key(from_ng, "lavender_native_max_lod"));
+}
+
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
 void TestShiftNativeGraphicsDescBinaryLayoutAndStrictRetail() {
   static_assert(sizeof(ShiftNativeGraphicsDesc) == 56u);
@@ -367,8 +412,10 @@ void TestShiftNativeGraphicsDescBinaryLayoutAndStrictRetail() {
   assert(!deb.ShouldApply(d2, 399'999'999ull));
   assert(deb.ShouldApply(d2, 400'000'000ull));
 
-  // Negative control / Retail Pure isolation: ApplyStrictRetailGraphics MUST zero xb1_asset_mask
-  // AND every Next-Gen field!
+  // Negative control / Retail Pure isolation: ApplyStrictRetailGraphics MUST zero xb1_asset_mask,
+  // tonemapper, max_lod, AND every Next-Gen field!
+  d.tonemapper = 1u;
+  d.max_lod = 1u;
   d.weather_quality = 3u;
   d.weather_preset = 4u;
   d.atmosphere_quality = 2u;
@@ -382,6 +429,8 @@ void TestShiftNativeGraphicsDescBinaryLayoutAndStrictRetail() {
   SetDescXb1AssetMask(d, uint8_t(kXb1AssetsCustomMask | kXb1AssetAll));
   ApplyStrictRetailGraphics(d);
   assert(d.quality_preset == SHIFT_RENDER_QUALITY_RETAIL);
+  assert(d.tonemapper == 0u);
+  assert(d.max_lod == 0u);
   assert(GetDescXb1AssetMask(d) == 0u);
   assert(raw[50] == 0u);
   assert(d.weather_quality == 0u);
@@ -407,6 +456,7 @@ int main() {
   TestLiveTogglesStayOnQ6AndQ7();
   TestRetailPureAutoSeedForXb1AndWeather();
   TestXb1AssetMaskAndAudioQualityIsolation();
+  TestTonemapperAndMaxLodAcrossPresets();
 #if defined(LAVENDER_SHIFT_HAS_FORZATECH_RENDER) && LAVENDER_SHIFT_HAS_FORZATECH_RENDER
   TestShiftNativeGraphicsDescBinaryLayoutAndStrictRetail();
 #endif
