@@ -5,6 +5,7 @@
 #include "native_renderer/forzatech_bridge/bridge_view_policy.h"
 #include "native_renderer/forzatech_bridge/coherent_pose_snapshot.h"
 #include "native_renderer/forzatech_bridge/fh2_world_markers.h"
+#include "native_renderer/forzatech_bridge/nextgen_graphics_policy.h"
 #include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
 #include "native_renderer/forzatech_bridge/presentation_showroom.h"
 #include "native_renderer/forzatech_bridge/readable_page_cache.h"
@@ -59,7 +60,6 @@ bool xeXamIsUIActive();
 #include <shift/forzatech_render_api.h>
 static_assert(SHIFT_FORZATECH_RENDER_ABI_VERSION >= 30u,
               "lavender-shift native render bridge requires ForzaTech Render ABI v30+");
-constexpr uint8_t kQualityRetailNextGen = 7u;
 #include "native_audio/fh2_audio_l7.h"
 #include "native_renderer/forzatech_bridge/fh2_auth_lighting.h"
 #include "native_renderer/forzatech_bridge/fh2_car_l4.h"
@@ -268,6 +268,26 @@ REXCVAR_DEFINE_UINT32(lavender_native_headlight_shadows, 0, "Graphics",
 REXCVAR_DEFINE_UINT32(lavender_native_water, 0, "Graphics",
                       "Native ForzaTech water shading (0=Retail, 1=Enhanced 4-octave)")
     .range(0, 1)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(
+    lavender_native_xb1_sky_luts, true, "Graphics",
+    "XB1 HD Asset Pack Tier 1: TimeOfDay/WeatherManager curves, 16^3 LUTs, 4K clouds, moons, lens")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(
+    lavender_native_xb1_car_pbr_vfx, true, "Graphics",
+    "XB1 HD Asset Pack Tiers 2/3A/3C: car PBR, glass/water cubemap, per-car HD textures, Particles")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(
+    lavender_native_xb1_world_textures, true, "Graphics",
+    "XB1 HD Asset Pack Tier 3B: PGZP 1K-2K BC7/BC5 world textures")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(
+    lavender_native_xb1_car_models, true, "Graphics",
+    "XB1 HD Asset Pack Tier 4: high-poly .modelbin/.materialbin car geometry")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(
+    lavender_native_xb1_audio, true, "Graphics",
+    "XB1 HD Asset Pack Audio: FSB5 XMA2 weather, tire roll/skid, and quad ambience")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(
     lavender_xb1_assets_root, "", "Graphics",
@@ -3364,7 +3384,7 @@ ShiftNativeGraphicsDesc BuildNativeGraphicsDesc() {
   d.rt_spp = uint8_t(REXCVAR_GET(lavender_native_rt_spp));
   d.rt_denoise = REXCVAR_GET(lavender_native_rt_denoise) ? 1u : 0u;
   if (q == SHIFT_RENDER_QUALITY_RETAIL) {
-    // Strict Retail Pure isolation: never pass Next-Gen tiers or weather overrides to the backend.
+    // Strict Retail Pure isolation: never pass Next-Gen tiers, weather overrides, or XB1 asset bits.
     d.weather_quality = 0u;
     d.weather_preset = 0u;
     d.atmosphere_quality = 0u;
@@ -3376,6 +3396,7 @@ ShiftNativeGraphicsDesc BuildNativeGraphicsDesc() {
     d.headlight_shadows = 0u;
     d.water_quality = 0u;
     d.wetness_override = -1.0f;
+    SetDescXb1AssetMask(d, 0u);
   } else {
     d.weather_quality = uint8_t(REXCVAR_GET(lavender_native_weather));
     d.weather_preset = uint8_t(REXCVAR_GET(lavender_native_weather_preset));
@@ -3388,6 +3409,12 @@ ShiftNativeGraphicsDesc BuildNativeGraphicsDesc() {
     d.headlight_shadows = uint8_t(REXCVAR_GET(lavender_native_headlight_shadows));
     d.water_quality = uint8_t(REXCVAR_GET(lavender_native_water));
     d.wetness_override = float(REXCVAR_GET(lavender_native_wetness_override));
+    SetDescXb1AssetMask(
+        d, BuildXb1AssetMaskForPreset(q, REXCVAR_GET(lavender_native_xb1_sky_luts),
+                                      REXCVAR_GET(lavender_native_xb1_car_pbr_vfx),
+                                      REXCVAR_GET(lavender_native_xb1_world_textures),
+                                      REXCVAR_GET(lavender_native_xb1_car_models),
+                                      REXCVAR_GET(lavender_native_xb1_audio)));
   }
   if (IsParityStrictRetailEnabled()) {
     ApplyStrictRetailGraphics(d);
@@ -4980,9 +5007,10 @@ class BridgeState {
         {
           const uint32_t q = REXCVAR_GET(lavender_native_renderer_quality);
           const bool strict_retail = IsParityStrictRetailEnabled();
-          ai.xb1_quality_preset = strict_retail ? uint32_t(SHIFT_RENDER_QUALITY_RETAIL) : q;
+          const bool xb1_audio_on = REXCVAR_GET(lavender_native_xb1_audio);
+          ai.xb1_quality_preset = ResolveXb1AudioQualityPreset(q, strict_retail, xb1_audio_on);
           const bool ng_weather =
-              !strict_retail && (q != SHIFT_RENDER_QUALITY_RETAIL) &&
+              !strict_retail && xb1_audio_on && (q != SHIFT_RENDER_QUALITY_RETAIL) &&
               (q == SHIFT_RENDER_QUALITY_NEXTGEN || q == kQualityRetailNextGen ||
                (q == SHIFT_RENDER_QUALITY_CUSTOM && REXCVAR_GET(lavender_native_weather) > 0u));
           if (ng_weather && !is_showroom_track) {
@@ -6670,6 +6698,7 @@ class BridgeState {
             gfx.velocity_blur != applied_gfx_desc_.velocity_blur ||
             gfx.hdr_aa_mode != applied_gfx_desc_.hdr_aa_mode ||
             gfx.quality_preset != applied_gfx_desc_.quality_preset ||
+            GetDescXb1AssetMask(gfx) != GetDescXb1AssetMask(applied_gfx_desc_) ||
             std::fabs(gfx.anisotropy - applied_gfx_desc_.anisotropy) > 0.05f ||
             std::fabs(gfx.mip_bias - applied_gfx_desc_.mip_bias) > 1e-3f;
         if (api_.set_graphics) {

@@ -1,5 +1,7 @@
 #include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
 
+#include "native_renderer/forzatech_bridge/nextgen_graphics_policy.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -302,6 +304,7 @@ void ApplyStrictRetailGraphics(ShiftNativeGraphicsDesc& d) {
   d.headlight_shadows = 0u;
   d.water_quality = 0u;
   d.wetness_override = -1.0f;
+  SetDescXb1AssetMask(d, 0u);
 }
 
 bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,

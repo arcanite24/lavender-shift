@@ -33,6 +33,7 @@
 #include "config/default_keys.h"
 #include "manual_save.h"
 #include "mods/mods.h"
+#include "native_renderer/forzatech_bridge/nextgen_graphics_policy.h"
 #include "save_backups.h"
 #include "save_sync.h"
 #include "ui/music.h"
@@ -1327,58 +1328,35 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
 #endif
 
     // 5. Quality Preset (300 ms debounced in forzatech_bridge.cpp).
-    const std::string saved_q = Unquote(Saved("lavender_native_renderer_quality"));
-    {
-      auto seed_custom_from = [this](const std::string& prev_q) {
+    namespace ft_policy = lavender_shift::native_renderer::forzatech_bridge;
 #if defined(__ANDROID__)
-        constexpr bool kMobile = true;
+    constexpr bool kMobile = true;
 #else
-        constexpr bool kMobile = false;
+    constexpr bool kMobile = false;
 #endif
-        auto set_both = [this](const char* key, const char* literal) {
-          config_.Set(key, literal);
-          rex::cvar::SetFlagByName(key, Unquote(literal));
-        };
-        const bool is_ultra = (prev_q == "3" || prev_q == "6");
-        const bool is_high = (prev_q == "2");
-        const bool is_med = (prev_q == "1");
-        const bool is_retail = (prev_q == "4");
-        const bool is_retail_ng = (prev_q == "7");
-        const bool is_retail_base = (is_retail || is_retail_ng);
-        const bool is_nextgen = (prev_q == "6" || is_retail_ng);
-        set_both("lavender_native_ssao",
-                 is_nextgen ? "5"
-                            : (is_ultra ? "3"
-                                        : is_high ? (kMobile ? "1" : "3")
-                                                  : (is_med && !kMobile) ? "1" : "0"));
-        set_both("lavender_native_contact_shadows",
-                 (is_ultra || (is_high && !kMobile) || (is_med && !kMobile)) ? "true" : "false");
-        set_both("lavender_native_ssr", kMobile ? "0" : is_ultra ? "2" : is_high ? "1" : "0");
-        set_both("lavender_native_volumetric_fog",
-                 kMobile ? (is_ultra ? "1" : "0") : is_ultra ? "2" : is_high ? "1" : "0");
-        set_both("lavender_native_shadow_pcss",
-                 (is_ultra || is_high || (is_med && !kMobile)) ? "true" : "false");
-        set_both("lavender_native_shadow_distance", is_ultra ? "2" : is_high ? "1" : "0");
-        set_both("lavender_native_vrs", (is_retail_base || is_ultra) ? "false" : "true");
-        set_both("lavender_native_tonemapper", "0");
-        set_both("lavender_native_hex_tiling", (!kMobile && (is_ultra || is_high)) ? "true" : "false");
-        set_both("lavender_native_model_lod",
-                 (is_ultra || (is_retail_base && !kMobile)) ? "3" : is_high ? "2" : (is_med || is_retail_base) ? "1" : "0");
-        set_both("lavender_native_draw_distance",
-                 (is_ultra || (is_retail_base && !kMobile)) ? "3" : is_high ? "2" : (is_med || is_retail_base) ? "1" : "0");
-        set_both("lavender_native_car_detail",
-                 (is_ultra || (is_retail && !kMobile) || (is_high && !kMobile)) ? "true" : "false");
-        set_both("lavender_native_max_lod", is_ultra ? "true" : "false");
-        set_both("lavender_native_weather", is_nextgen ? (kMobile ? "2" : "3") : "0");
-        set_both("lavender_native_atmosphere", is_nextgen ? "2" : "0");
-        set_both("lavender_native_cloud_shadows", is_nextgen ? (kMobile ? "1" : "2") : "0");
-        set_both("lavender_native_pbr_ibl", is_nextgen ? "2" : "0");
-        set_both("lavender_native_foliage", is_nextgen ? "2" : "0");
-        set_both("lavender_native_hdr_aa", is_nextgen ? "1" : "0");
-        set_both("lavender_native_bloom_grading", is_nextgen ? "2" : "0");
-        set_both("lavender_native_headlight_shadows", is_nextgen ? (kMobile ? "1" : "2") : "0");
-        set_both("lavender_native_water", is_nextgen ? "1" : "0");
-      };
+    auto focus_by_label = [](MenuScreen& screen, std::string_view label, size_t fallback_idx) {
+      const auto& screen_rows = screen.rows();
+      for (size_t i = 0; i < screen_rows.size(); ++i) {
+        if (screen_rows[i].label == label) {
+          screen.SetFocus(i);
+          return;
+        }
+      }
+      if (!screen_rows.empty()) {
+        screen.SetFocus(std::min(fallback_idx, screen_rows.size() - 1));
+      }
+    };
+    auto set_both = [this](const char* key, const char* literal) {
+      config_.Set(key, literal);
+      rex::cvar::SetFlagByName(key, Unquote(literal));
+    };
+    auto seed_custom_from = [set_both](const std::string& prev_q) {
+      const int pq = ft_policy::ParseQualityPresetInt(prev_q, 4);
+      for (const auto& [key, literal] : ft_policy::SeedCustomSettingsFromPreset(pq, kMobile)) {
+        set_both(key, literal);
+      }
+    };
+    {
       const size_t q_idx = rows.size();
       MenuRow q_row = Setting("QUALITY PRESET",
                               {{"RETAIL PURE", {{"lavender_native_renderer_quality", "4"}}},
@@ -1389,38 +1367,77 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
                                {"ULTRA", {{"lavender_native_renderer_quality", "3"}}},
                                {"NEXT-GEN", {{"lavender_native_renderer_quality", "6"}}},
                                {"CUSTOM", {{"lavender_native_renderer_quality", "5"}}}});
+      q_row.description =
+          "Master rendering preset. RETAIL PURE isolates 100% Xbox 360 retail shading with all "
+          "Next-Gen shaders & XB1 assets OFF. NEXT-GEN and RETAIL NEXT-GEN activate all XB1 "
+          "upgrades. Adjusting any individual Next-Gen shader toggle auto-seeds CUSTOM.";
       auto base_adjust = std::move(q_row.adjust);
       q_row.adjust = [self = shared_from_this(), base = std::move(base_adjust), seed_custom_from,
-                      q_idx](int dir) {
+                      set_both, focus_by_label, q_idx](int dir) {
         const std::string prev_q = Unquote(self->Saved("lavender_native_renderer_quality"));
         base(dir);
         const std::string new_q = Unquote(self->Saved("lavender_native_renderer_quality"));
         if (new_q == "5" && prev_q != "5") {
           seed_custom_from(prev_q);
           self->Save();
+        } else if ((new_q == "6" || new_q == "7") && prev_q != "6" && prev_q != "7") {
+          for (const char* xb1_key : ft_policy::kXb1AssetCvars) {
+            set_both(xb1_key, "true");
+          }
+          self->Save();
         }
         auto next = self->Graphics();
-        next->SetFocus(q_idx);
+        focus_by_label(*next, "QUALITY PRESET", q_idx);
         self->host_ui_.ReplaceTop(std::move(next));
       };
       rows.push_back(std::move(q_row));
     }
-    // Live Weather Preset & Surface Wetness controls on NEXT-GEN & RETAIL NEXT-GEN
-    // (strictly hidden on Retail Pure..Ultra; Custom exposes them in its own section).
-    if (SameValue(saved_q, "6") || SameValue(saved_q, "7")) {
-      rows.push_back(Setting("WEATHER PRESET",
-                             {{"DRY", {{"lavender_native_weather_preset", "0"}}},
-                              {"DYNAMIC", {{"lavender_native_weather_preset", "1"}}},
-                              {"OVERCAST", {{"lavender_native_weather_preset", "2"}}},
-                              {"RAIN", {{"lavender_native_weather_preset", "3"}}},
-                              {"STORM", {{"lavender_native_weather_preset", "4"}}}}));
-      rows.push_back(Setting("SURFACE WETNESS",
-                             {{"AUTO (WEATHER)", {{"lavender_native_wetness_override", "-1.0"}}},
-                              {"0% DRY", {{"lavender_native_wetness_override", "0.0"}}},
-                              {"25% DAMP", {{"lavender_native_wetness_override", "0.25"}}},
-                              {"50% WET", {{"lavender_native_wetness_override", "0.5"}}},
-                              {"75% PUDDLES", {{"lavender_native_wetness_override", "0.75"}}},
-                              {"100% SOAKED", {{"lavender_native_wetness_override", "1.0"}}}}));
+
+    // 5b. All 17 Individual Next-Gen Graphics & XB1 HD Asset Pack Toggles (always visible under
+    //     Native ForzaTech; displays true effective preset values on non-Custom presets and
+    //     auto-seeds CUSTOM seamlessly when overriding a shader/AO tier or enabling from q=0..4).
+    for (const ft_policy::NextGenToggleSpec& spec : ft_policy::NextGenToggleCatalog()) {
+      const auto* flag = rex::cvar::GetFlagInfo(spec.cvar);
+      if (!flag) {
+        REXLOG_WARN("Settings: {} offers unknown setting {}", spec.label, spec.cvar);
+      } else if (flag->lifecycle != rex::cvar::Lifecycle::kHotReload) {
+        REXLOG_WARN("Settings: {} sets {}, which does not apply live", spec.label, spec.cvar);
+      }
+      const size_t row_idx = rows.size();
+      MenuRow row;
+      row.label = spec.label;
+      row.description = spec.description;
+      row.value = [this, &spec] {
+        std::string q_str = Live("lavender_native_renderer_quality");
+        if (q_str.empty()) q_str = Unquote(Saved("lavender_native_renderer_quality"));
+        const int cur_q = ft_policy::ParseQualityPresetInt(q_str, 4);
+        std::string live_val = Live(spec.cvar);
+        if (live_val.empty()) live_val = Unquote(Saved(spec.cvar));
+        return ft_policy::EffectiveNextGenToggleLabel(spec, cur_q, kMobile, live_val);
+      };
+      row.adjust = [self = shared_from_this(), &spec, set_both, focus_by_label, row_idx](int dir) {
+        auto get_live = [self](const char* key) -> std::string {
+          std::string v = Live(key);
+          if (v.empty()) v = Unquote(self->Saved(key));
+          return v;
+        };
+        const ft_policy::NextGenToggleStepResult step =
+            ft_policy::ApplyNextGenToggleAdjust(spec, dir, kMobile, get_live, set_both);
+        std::string values = std::string(spec.cvar) + "=" + step.chosen_literal;
+        if (step.switched_to_custom) {
+          values += " lavender_native_renderer_quality=5";
+        }
+        diagnostics::RecordEvent("settings.changed", {{"row", spec.label},
+                                                      {"choice", step.chosen_label},
+                                                      {"values", values}});
+        self->Save();
+        if (step.switched_to_custom) {
+          auto next = self->Graphics();
+          focus_by_label(*next, spec.label, row_idx);
+          self->host_ui_.ReplaceTop(std::move(next));
+        }
+      };
+      rows.push_back(std::move(row));
     }
 
     // 6. Smart AA Coupling (lock MSAA + Post-Process AA while temporal upscaler owns AA).
@@ -1477,13 +1494,6 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
         }
         rows.push_back(Setting(label, std::move(choices)));
       };
-      add_custom("GTAO / SSAO",
-                 {{"OFF", {{"lavender_native_ssao", "0"}}},
-                  {"LOW", {{"lavender_native_ssao", "1"}}},
-                  {"MEDIUM", {{"lavender_native_ssao", "2"}}},
-                  {"HIGH", {{"lavender_native_ssao", "3"}}},
-                  {"ULTRA", {{"lavender_native_ssao", "4"}}},
-                  {"VB-GTAO (SOTA)", {{"lavender_native_ssao", "5"}}}});
       add_custom("CONTACT SHADOWS",
                  {{"OFF", {{"lavender_native_contact_shadows", "false"}}},
                   {"ON", {{"lavender_native_contact_shadows", "true"}}}});
@@ -1538,56 +1548,6 @@ std::unique_ptr<MenuScreen> SettingsPages::Graphics() {
       add_custom("HEX TILING",
                  {{"OFF", {{"lavender_native_hex_tiling", "false"}}},
                   {"ON", {{"lavender_native_hex_tiling", "true"}}}});
-      add_custom("DYNAMIC WEATHER",
-                 {{"OFF (RETAIL)", {{"lavender_native_weather", "0"}}},
-                  {"WETNESS ONLY", {{"lavender_native_weather", "1"}}},
-                  {"PUDDLES + SSR", {{"lavender_native_weather", "2"}}},
-                  {"FULL (RAIN/BEADS)", {{"lavender_native_weather", "3"}}}});
-      add_custom("WEATHER PRESET",
-                 {{"DRY", {{"lavender_native_weather_preset", "0"}}},
-                  {"DYNAMIC", {{"lavender_native_weather_preset", "1"}}},
-                  {"OVERCAST", {{"lavender_native_weather_preset", "2"}}},
-                  {"RAIN", {{"lavender_native_weather_preset", "3"}}},
-                  {"STORM", {{"lavender_native_weather_preset", "4"}}}});
-      add_custom("SURFACE WETNESS",
-                 {{"AUTO (WEATHER)", {{"lavender_native_wetness_override", "-1.0"}}},
-                  {"0% DRY", {{"lavender_native_wetness_override", "0.0"}}},
-                  {"25% DAMP", {{"lavender_native_wetness_override", "0.25"}}},
-                  {"50% WET", {{"lavender_native_wetness_override", "0.5"}}},
-                  {"75% PUDDLES", {{"lavender_native_wetness_override", "0.75"}}},
-                  {"100% SOAKED", {{"lavender_native_wetness_override", "1.0"}}}});
-      add_custom("ATMOSPHERE SKY",
-                 {{"RETAIL", {{"lavender_native_atmosphere", "0"}}},
-                  {"RAYLEIGH + MIE", {{"lavender_native_atmosphere", "1"}}},
-                  {"FULL (+AIRGLOW/BOW)", {{"lavender_native_atmosphere", "2"}}}});
-      add_custom("CLOUD SHADOWS",
-                 {{"OFF", {{"lavender_native_cloud_shadows", "0"}}},
-                  {"SINGLE LAYER", {{"lavender_native_cloud_shadows", "1"}}},
-                  {"DUAL LAYER", {{"lavender_native_cloud_shadows", "2"}}}});
-      add_custom("PBR / IBL UPGRADE",
-                 {{"RETAIL", {{"lavender_native_pbr_ibl", "0"}}},
-                  {"SHADOW CLAMP + FRESNEL", {{"lavender_native_pbr_ibl", "1"}}},
-                  {"FULL (DUAL CLEARCOAT)", {{"lavender_native_pbr_ibl", "2"}}}});
-      add_custom("FOLIAGE SSS & WIND",
-                 {{"RETAIL", {{"lavender_native_foliage", "0"}}},
-                  {"BACKLIT SSS", {{"lavender_native_foliage", "1"}}},
-                  {"SSS + 4-HARMONIC WIND", {{"lavender_native_foliage", "2"}}}});
-      add_custom("HDR AA RESOLVE",
-                 {{"LINEAR MSAA", {{"lavender_native_hdr_aa", "0"}}},
-                  {"TONEMAP MSAA (XB1)", {{"lavender_native_hdr_aa", "1"}}},
-                  {"TAA NATIVE", {{"lavender_native_hdr_aa", "2"}}},
-                  {"UPSCALER NATIVE AA", {{"lavender_native_hdr_aa", "3"}}}});
-      add_custom("BLOOM & GRADING",
-                 {{"RETAIL", {{"lavender_native_bloom_grading", "0"}}},
-                  {"DUAL-BAND HUE CAP", {{"lavender_native_bloom_grading", "1"}}},
-                  {"FULL (+WET/COCKPIT)", {{"lavender_native_bloom_grading", "2"}}}});
-      add_custom("HEADLIGHT SHADOWS",
-                 {{"OFF", {{"lavender_native_headlight_shadows", "0"}}},
-                  {"PLAYER ONLY (2)", {{"lavender_native_headlight_shadows", "1"}}},
-                  {"PLAYER + NEAREST (4)", {{"lavender_native_headlight_shadows", "2"}}}});
-      add_custom("WATER SHADING",
-                 {{"RETAIL", {{"lavender_native_water", "0"}}},
-                  {"ENHANCED (4-OCTAVE)", {{"lavender_native_water", "1"}}}});
     }
     rows.push_back(Setting("BYPASS STAGE",
                            {{"STAGE 1 (GPU SKIP)", {{"lavender_native_renderer_bypass_stage", "1"}}},

@@ -401,6 +401,7 @@ if(NOT ANDROID)
         host_config_tests
         fh2_car_l4_tests
         fh2_l8_promotion_tests
+        nextgen_graphics_policy_tests
         fh2_ui4_bridge_tests
         cpu_profiler_tests
         session_recorder_tests
@@ -518,6 +519,29 @@ if(NOT ANDROID)
     )
     target_include_directories(fh2_l8_promotion_tests PRIVATE src)
     add_test(NAME fh2_l8_promotion_tests COMMAND fh2_l8_promotion_tests)
+
+    add_executable(nextgen_graphics_policy_tests
+        tests/native_renderer/nextgen_graphics_policy_test.cpp
+        src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
+    )
+    target_include_directories(nextgen_graphics_policy_tests PRIVATE src)
+    if(LAVENDER_SHIFT_HAS_FORZATECH_RENDER)
+        target_include_directories(nextgen_graphics_policy_tests PRIVATE
+            "${LAVENDER_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include")
+        target_compile_definitions(nextgen_graphics_policy_tests PRIVATE
+            LAVENDER_SHIFT_HAS_FORZATECH_RENDER=1)
+    endif()
+    target_link_libraries(nextgen_graphics_policy_tests PRIVATE rex::runtime)
+    if(WIN32)
+        add_custom_command(TARGET nextgen_graphics_policy_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DSOURCE=$<TARGET_FILE:rex::runtime>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:nextgen_graphics_policy_tests>/$<TARGET_FILE_NAME:rex::runtime>"
+                -P "${LAVENDER_SHIFT_STAGE_FILE_SCRIPT}"
+            COMMENT "Staging rexruntime.dll beside nextgen_graphics_policy_tests"
+            VERBATIM)
+    endif()
+    add_test(NAME nextgen_graphics_policy_tests COMMAND nextgen_graphics_policy_tests)
 
     add_executable(fh2_ui4_bridge_tests
         tests/native_renderer/ui4_command_recorder_test.cpp

@@ -187,6 +187,11 @@ void ApplyHardwarePresetNow(const HardwarePreset& preset, config::HostConfig& co
       {"lavender_native_bloom_grading", "0"},
       {"lavender_native_headlight_shadows", "0"},
       {"lavender_native_water", "0"},
+      {"lavender_native_xb1_sky_luts", "true"},
+      {"lavender_native_xb1_car_pbr_vfx", "true"},
+      {"lavender_native_xb1_world_textures", "true"},
+      {"lavender_native_xb1_car_models", "true"},
+      {"lavender_native_xb1_audio", "true"},
   };
   for (const auto& [name, literal] : kNextGenReset) {
     rex::cvar::SetFlagByName(name, literal);

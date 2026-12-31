@@ -47,6 +47,8 @@ struct MenuRow {
   // highlighted while `restart_pending` reports a saved change not yet live.
   bool restart_required = false;
   std::function<bool()> restart_pending;
+  // Optional right-hand description card body shown in the FH2 UI4 Settings screen.
+  std::string description;
 
   bool is_enabled() const { return !enabled || enabled(); }
 };
